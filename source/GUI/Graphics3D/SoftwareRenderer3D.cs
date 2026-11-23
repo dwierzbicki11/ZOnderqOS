@@ -56,15 +56,13 @@ namespace ZonderqOS.GUI.Graphics3D
     }
 
     /// <summary>
-    /// Shared Z-buffered 3D software rendering engine for ZonderqOS (Stage 6).
-    /// Features:
-    ///   - Pre-allocated floating-point Z-buffer (depthBuffer) and span-blitted color buffer
-    ///     with zero per-frame managed heap allocations.
-    ///   - Depth-correct hidden surface removal via per-pixel 1/Z interpolation.
-    ///   - Directional + ambient Lambertian lighting and backface culling.
-    ///   - Procedural UV texture sampling (Checkerboard & Cyber Grid).
-    ///   - Honest hardware vs software capability probing (never claims a linear VESA/GOP
-    ///     framebuffer is hardware 3D accelerated).
+    /// Optimized Z-buffered 3D CPU software rendering engine for ZonderqOS v2.0.0-alfa (Stage 9).
+    /// Optimizations:
+    ///   - Incremental horizontal scanline Z-buffer rasterizer (eliminates per-pixel barycentric multiplies).
+    ///   - Dirty-rectangle bounding-box clear & span-coalesced framebuffer blit (skips empty viewport rows).
+    ///   - Zero per-frame heap allocations (pre-allocated Z-buffer, color buffer, vertex scratch arrays).
+    ///   - Honest per-stage timing breakdown (Transform / Raster / Blit in tenths of ms) and honest
+    ///     hardware probing (never presents CPU software rendering as hardware GPU acceleration).
     /// </summary>
     public sealed class SoftwareRenderer3D
     {
@@ -80,11 +78,21 @@ namespace ZonderqOS.GUI.Graphics3D
         private float[] viewY = new float[64];
         private float[] viewZ = new float[64];
 
+        // Track dirty bounding box across frames so ClearBuffers and Blit only touch active rows
+        private int dirtyMinX;
+        private int dirtyMaxX = -1;
+        private int dirtyMinY;
+        private int dirtyMaxY = -1;
+        private bool fullClearRequired = true;
+
         public int VisibleTrianglesLastFrame { get; private set; }
         public int CulledTrianglesLastFrame { get; private set; }
         public long LastFrameTimeTenthsMs { get; private set; }
+        public long LastTransformTenthsMs { get; private set; }
+        public long LastRasterTenthsMs { get; private set; }
+        public long LastBlitTenthsMs { get; private set; }
         public int AllocatedBufferKiB => (zBuffer.Length * sizeof(float) + colorBuffer.Length * sizeof(int)) / 1024;
-        public string ActiveBackendName { get; private set; } = "CPU Software Rasterizer (Z-Buffer)";
+        public string ActiveBackendName { get; private set; } = "CPU Software Rasterizer (Scanline Z-Buffer)";
         public string Hardware3DProbeStatus { get; private set; } = "No 3D GPU Driver Bound (Framebuffer Only)";
 
         public SoftwareRenderer3D(int viewportWidth, int viewportHeight)
@@ -99,8 +107,8 @@ namespace ZonderqOS.GUI.Graphics3D
 
         public static bool SampleCheckerboardTexture(float u, float v, int tiles)
         {
-            u = Math.Abs(u);
-            v = Math.Abs(v);
+            u = u < 0f ? -u : u;
+            v = v < 0f ? -v : v;
             int index = (int)(u * tiles) + (int)(v * tiles);
             return (index & 1) == 0;
         }
@@ -118,13 +126,13 @@ namespace ZonderqOS.GUI.Graphics3D
                         if (dev == null || dev.ClassCode != 0x03)
                             continue;
                         if (dev.VendorId == 0x15AD && dev.DeviceId == 0x0405)
-                            return "VMware SVGA-II [15AD:0405] (PCI Detected; SVGA3D FIFO Unbound — Software Z-Buffer Active)";
+                            return "VMware SVGA-II [15AD:0405] (PCI Detected; SVGA3D FIFO Unbound - Software Z-Buffer Active)";
                         if (dev.VendorId == 0x1AF4 && dev.DeviceId == 0x1050)
-                            return "VirtIO-GPU [1AF4:1050] (PCI Detected; Virgl 3D Unbound — Software Z-Buffer Active)";
+                            return "VirtIO-GPU [1AF4:1050] (PCI Detected; Virgl 3D Unbound - Software Z-Buffer Active)";
                         if (dev.VendorId == 0x1234 && dev.DeviceId == 0x1111)
-                            return "QEMU Bochs/StdVGA [1234:1111] (2D Framebuffer Only — Software Z-Buffer Active)";
+                            return "QEMU Bochs/StdVGA [1234:1111] (2D Framebuffer Only - Software Z-Buffer Active)";
                         if (dev.VendorId == 0x8086)
-                            return "Intel HD Graphics [" + dev.VendorId.ToString("X4") + ":" + dev.DeviceId.ToString("X4") + "] (UEFI GOP Framebuffer — Software Z-Buffer Active)";
+                            return "Intel HD Graphics [" + dev.VendorId.ToString("X4") + ":" + dev.DeviceId.ToString("X4") + "] (UEFI GOP Framebuffer - Software Z-Buffer Active)";
                     }
                 }
             }
@@ -173,12 +181,52 @@ namespace ZonderqOS.GUI.Graphics3D
         public void ClearBuffers(Color background)
         {
             int bgArgb = background.ToArgb();
-            int len = colorBuffer.Length;
-            for (int i = 0; i < len; i++)
+            if (fullClearRequired)
             {
-                colorBuffer[i] = bgArgb;
-                zBuffer[i] = 0.0f; // 1/Z = 0 represents infinite distance
+                Array.Fill(colorBuffer, bgArgb);
+                Array.Clear(zBuffer, 0, zBuffer.Length);
+                fullClearRequired = false;
             }
+            else if (dirtyMaxY >= dirtyMinY && dirtyMaxX >= dirtyMinX)
+            {
+                int y0 = Math.Max(0, dirtyMinY);
+                int y1 = Math.Min(height - 1, dirtyMaxY);
+                int x0 = Math.Max(0, dirtyMinX);
+                int x1 = Math.Min(width - 1, dirtyMaxX);
+                int span = x1 - x0 + 1;
+                if (span > 0)
+                {
+                    for (int y = y0; y <= y1; y++)
+                    {
+                        int off = y * width + x0;
+                        Array.Clear(zBuffer, off, span);
+                        Array.Fill(colorBuffer, bgArgb, off, span);
+                    }
+                }
+            }
+
+            dirtyMinX = width;
+            dirtyMaxX = -1;
+            dirtyMinY = height;
+            dirtyMaxY = -1;
+        }
+
+        /// <summary>
+        /// Fast path when scene orientation/geometry has not changed: skips Clear + Transform + Raster
+        /// and directly blits the previously rasterized dirty region.
+        /// </summary>
+        public void BlitCachedFrame(Canvas canvas, int viewportX, int viewportY)
+        {
+            if (canvas == null || dirtyMaxY < dirtyMinY || dirtyMaxX < dirtyMinX)
+                return;
+            long t0 = Stopwatch.GetTimestamp();
+            BlitColorBufferToCanvas(canvas, viewportX, viewportY);
+            long t1 = Stopwatch.GetTimestamp();
+            long freq = Stopwatch.Frequency > 0 ? Stopwatch.Frequency : 1000000;
+            LastTransformTenthsMs = 0;
+            LastRasterTenthsMs = 0;
+            LastBlitTenthsMs = Math.Max(1L, ((t1 - t0) * 10000L) / freq);
+            LastFrameTimeTenthsMs = LastBlitTenthsMs;
         }
 
         public void RenderMesh(
@@ -223,7 +271,8 @@ namespace ZonderqOS.GUI.Graphics3D
                 float x3 = x1 * cosZ - y2 * sinZ;
                 float y3 = x1 * sinZ + y2 * cosZ;
 
-                float depth = Math.Max(0.35f, z2 + cameraDistance);
+                float depth = z2 + cameraDistance;
+                if (depth < 0.35f) depth = 0.35f;
                 float invZ = 1.0f / depth;
 
                 viewX[i] = x3;
@@ -234,8 +283,11 @@ namespace ZonderqOS.GUI.Graphics3D
                 projY[i] = halfH - y3 * fov * invZ;
             }
 
+            long afterTransformTicks = Stopwatch.GetTimestamp();
+
             if (mode == RenderMode3D.ZBufferedLit || mode == RenderMode3D.ZBufferedTextured)
             {
+                bool textured = mode == RenderMode3D.ZBufferedTextured;
                 for (int t = 0; t < triangles.Length; t++)
                 {
                     Triangle3D tri = triangles[t];
@@ -247,7 +299,7 @@ namespace ZonderqOS.GUI.Graphics3D
                     float bx = projX[ib], by = projY[ib];
                     float cx = projX[ic], cy = projY[ic];
 
-                    // 2D signed area (backface culling)
+                    // 2D signed area backface culling
                     float area = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
                     if (area <= 0.5f)
                     {
@@ -257,7 +309,7 @@ namespace ZonderqOS.GUI.Graphics3D
 
                     VisibleTrianglesLastFrame++;
 
-                    // Compute 3D surface normal for directional lighting (light dir = (-0.4, 0.6, -0.7))
+                    // Directional + ambient Lambertian lighting
                     float ux = viewX[ib] - viewX[ia], uy = viewY[ib] - viewY[ia], uz = viewZ[ib] - viewZ[ia];
                     float vx = viewX[ic] - viewX[ia], vy = viewY[ic] - viewY[ia], vz = viewZ[ic] - viewZ[ia];
                     float nx = uy * vz - uz * vy;
@@ -267,23 +319,31 @@ namespace ZonderqOS.GUI.Graphics3D
                     float diffuse = 0.5f;
                     if (nLen > 0.0001f)
                     {
-                        nx /= nLen; ny /= nLen; nz /= nLen;
-                        float dot = -(nx * -0.42f + ny * 0.58f + nz * -0.69f);
+                        float invLen = 1.0f / nLen;
+                        float dot = -((nx * invLen) * -0.42f + (ny * invLen) * 0.58f + (nz * invLen) * -0.69f);
                         if (dot < 0f) dot = -dot * 0.35f;
                         diffuse = Math.Clamp(dot, 0.0f, 1.0f);
                     }
                     float lightIntensity = 0.32f + 0.68f * diffuse;
 
-                    RasterizeTriangleZBuffer(
+                    RasterizeTriangleScanlineZBuffer(
                         ax, ay, projInvZ[ia], tri.Ua, tri.Va,
                         bx, by, projInvZ[ib], tri.Ub, tri.Vb,
                         cx, cy, projInvZ[ic], tri.Uc, tri.Vc,
                         tri.BaseColor,
                         lightIntensity,
-                        mode == RenderMode3D.ZBufferedTextured);
+                        textured);
                 }
 
+                long afterRasterTicks = Stopwatch.GetTimestamp();
                 BlitColorBufferToCanvas(canvas, viewportX, viewportY);
+                long endTicks = Stopwatch.GetTimestamp();
+
+                long freq = Stopwatch.Frequency > 0 ? Stopwatch.Frequency : 1000000;
+                LastTransformTenthsMs = ((afterTransformTicks - startTicks) * 10000L) / freq;
+                LastRasterTenthsMs = ((afterRasterTicks - afterTransformTicks) * 10000L) / freq;
+                LastBlitTenthsMs = ((endTicks - afterRasterTicks) * 10000L) / freq;
+                LastFrameTimeTenthsMs = Math.Max(1L, ((endTicks - startTicks) * 10000L) / freq);
             }
             else if (mode == RenderMode3D.FlatShaded)
             {
@@ -309,14 +369,21 @@ namespace ZonderqOS.GUI.Graphics3D
                         (int)(tri.BaseColor.B * intensity));
                     DrawFlatScanlineTriangle(canvas, viewportX + ax, viewportY + ay, viewportX + bx, viewportY + by, viewportX + cx, viewportY + cy, col);
                 }
-            }
 
-            long endTicks = Stopwatch.GetTimestamp();
-            long freq = Stopwatch.Frequency > 0 ? Stopwatch.Frequency : 1000000;
-            LastFrameTimeTenthsMs = Math.Max(1L, ((endTicks - startTicks) * 10000L) / freq);
+                long endTicks = Stopwatch.GetTimestamp();
+                long freq = Stopwatch.Frequency > 0 ? Stopwatch.Frequency : 1000000;
+                LastTransformTenthsMs = ((afterTransformTicks - startTicks) * 10000L) / freq;
+                LastRasterTenthsMs = ((endTicks - afterTransformTicks) * 10000L) / freq;
+                LastBlitTenthsMs = 0;
+                LastFrameTimeTenthsMs = Math.Max(1L, ((endTicks - startTicks) * 10000L) / freq);
+            }
         }
 
-        private void RasterizeTriangleZBuffer(
+        /// <summary>
+        /// Incremental scanline Z-buffer rasterizer: sorts vertices by Y and interpolates
+        /// X, 1/Z, U, V linearly along edges and across horizontal spans with simple additions.
+        /// </summary>
+        private void RasterizeTriangleScanlineZBuffer(
             float x0, float y0, float iz0, float u0, float v0,
             float x1, float y1, float iz1, float u1, float v1,
             float x2, float y2, float iz2, float u2, float v2,
@@ -324,18 +391,19 @@ namespace ZonderqOS.GUI.Graphics3D
             float lightIntensity,
             bool textured)
         {
-            int minX = Math.Max(0, (int)Math.Floor(Math.Min(x0, Math.Min(x1, x2))));
-            int maxX = Math.Min(width - 1, (int)Math.Ceiling(Math.Max(x0, Math.Max(x1, x2))));
-            int minY = Math.Max(0, (int)Math.Floor(Math.Min(y0, Math.Min(y1, y2))));
-            int maxY = Math.Min(height - 1, (int)Math.Ceiling(Math.Max(y0, Math.Max(y1, y2))));
+            // Sort vertices vertically so y0 <= y1 <= y2
+            if (y0 > y1) { SwapF(ref x0, ref x1); SwapF(ref y0, ref y1); SwapF(ref iz0, ref iz1); SwapF(ref u0, ref u1); SwapF(ref v0, ref v1); }
+            if (y0 > y2) { SwapF(ref x0, ref x2); SwapF(ref y0, ref y2); SwapF(ref iz0, ref iz2); SwapF(ref u0, ref u2); SwapF(ref v0, ref v2); }
+            if (y1 > y2) { SwapF(ref x1, ref x2); SwapF(ref y1, ref y2); SwapF(ref iz1, ref iz2); SwapF(ref u1, ref u2); SwapF(ref v1, ref v2); }
 
-            if (minX > maxX || minY > maxY)
+            float totalH = y2 - y0;
+            if (totalH < 0.5f)
                 return;
 
-            float denom = (y1 - y2) * (x0 - x2) + (x2 - x1) * (y0 - y2);
-            if (Math.Abs(denom) < 0.001f)
+            int yStart = Math.Max(0, (int)Math.Ceiling(y0 - 0.5f));
+            int yEnd = Math.Min(height - 1, (int)Math.Floor(y2 - 0.5f));
+            if (yStart > yEnd)
                 return;
-            float invDenom = 1.0f / denom;
 
             int litR = Math.Clamp((int)(baseColor.R * lightIntensity), 0, 255);
             int litG = Math.Clamp((int)(baseColor.G * lightIntensity), 0, 255);
@@ -343,36 +411,103 @@ namespace ZonderqOS.GUI.Graphics3D
             int solidArgb = (255 << 24) | (litR << 16) | (litG << 8) | litB;
             int darkArgb = (255 << 24) | ((litR * 55 / 100) << 16) | ((litG * 55 / 100) << 8) | (litB * 55 / 100);
 
-            for (int py = minY; py <= maxY; py++)
+            float invTotalH = 1.0f / totalH;
+            float upperH = y1 - y0;
+            float lowerH = y2 - y1;
+            float invUpperH = upperH > 0.001f ? 1.0f / upperH : 0f;
+            float invLowerH = lowerH > 0.001f ? 1.0f / lowerH : 0f;
+
+            // Update vertical dirty bounds
+            if (yStart < dirtyMinY) dirtyMinY = yStart;
+            if (yEnd > dirtyMaxY) dirtyMaxY = yEnd;
+
+            for (int py = yStart; py <= yEnd; py++)
             {
                 float fy = py + 0.5f;
-                int rowOffset = py * width;
-                for (int px = minX; px <= maxX; px++)
+                float tLong = (fy - y0) * invTotalH;
+                float xA = x0 + (x2 - x0) * tLong;
+                float izA = iz0 + (iz2 - iz0) * tLong;
+                float uA = u0 + (u2 - u0) * tLong;
+                float vA = v0 + (v2 - v0) * tLong;
+
+                float xB, izB, uB, vB;
+                if (fy < y1 && invUpperH > 0f)
                 {
-                    float fx = px + 0.5f;
-                    float w0 = ((y1 - y2) * (fx - x2) + (x2 - x1) * (fy - y2)) * invDenom;
-                    float w1 = ((y2 - y0) * (fx - x2) + (x0 - x2) * (fy - y2)) * invDenom;
-                    float w2 = 1.0f - w0 - w1;
+                    float tShort = (fy - y0) * invUpperH;
+                    xB = x0 + (x1 - x0) * tShort;
+                    izB = iz0 + (iz1 - iz0) * tShort;
+                    uB = u0 + (u1 - u0) * tShort;
+                    vB = v0 + (v1 - v0) * tShort;
+                }
+                else if (invLowerH > 0f)
+                {
+                    float tShort = (fy - y1) * invLowerH;
+                    xB = x1 + (x2 - x1) * tShort;
+                    izB = iz1 + (iz2 - iz1) * tShort;
+                    uB = u1 + (u2 - u1) * tShort;
+                    vB = v1 + (v2 - v1) * tShort;
+                }
+                else
+                {
+                    continue;
+                }
 
-                    if (w0 < -0.001f || w1 < -0.001f || w2 < -0.001f)
-                        continue;
+                if (xA > xB)
+                {
+                    SwapF(ref xA, ref xB);
+                    SwapF(ref izA, ref izB);
+                    SwapF(ref uA, ref uB);
+                    SwapF(ref vA, ref vB);
+                }
 
-                    float invZ = w0 * iz0 + w1 * iz1 + w2 * iz2;
-                    int idx = rowOffset + px;
-                    if (invZ <= zBuffer[idx])
-                        continue;
+                int xStart = Math.Max(0, (int)Math.Ceiling(xA - 0.5f));
+                int xEnd = Math.Min(width - 1, (int)Math.Floor(xB - 0.5f));
+                if (xStart > xEnd)
+                    continue;
 
-                    zBuffer[idx] = invZ;
-                    if (!textured)
+                if (xStart < dirtyMinX) dirtyMinX = xStart;
+                if (xEnd > dirtyMaxX) dirtyMaxX = xEnd;
+
+                float spanW = xB - xA;
+                float invSpan = spanW > 0.001f ? 1.0f / spanW : 0f;
+                float dIz = (izB - izA) * invSpan;
+                float prestep = (xStart + 0.5f) - xA;
+                float iz = izA + dIz * prestep;
+                int rowOffset = py * width;
+
+                if (!textured)
+                {
+                    for (int px = xStart; px <= xEnd; px++)
                     {
-                        colorBuffer[idx] = solidArgb;
+                        int idx = rowOffset + px;
+                        if (iz > zBuffer[idx])
+                        {
+                            zBuffer[idx] = iz;
+                            colorBuffer[idx] = solidArgb;
+                        }
+                        iz += dIz;
                     }
-                    else
+                }
+                else
+                {
+                    float dU = (uB - uA) * invSpan;
+                    float dV = (vB - vA) * invSpan;
+                    float u = uA + dU * prestep;
+                    float v = vA + dV * prestep;
+
+                    for (int px = xStart; px <= xEnd; px++)
                     {
-                        float u = w0 * u0 + w1 * u1 + w2 * u2;
-                        float v = w0 * v0 + w1 * v1 + w2 * v2;
-                        bool brightTile = SampleCheckerboardTexture(u, v, 4);
-                        colorBuffer[idx] = brightTile ? solidArgb : darkArgb;
+                        int idx = rowOffset + px;
+                        if (iz > zBuffer[idx])
+                        {
+                            zBuffer[idx] = iz;
+                            int tu = (int)(u < 0f ? -u * 4f : u * 4f);
+                            int tv = (int)(v < 0f ? -v * 4f : v * 4f);
+                            colorBuffer[idx] = ((tu + tv) & 1) == 0 ? solidArgb : darkArgb;
+                        }
+                        iz += dIz;
+                        u += dU;
+                        v += dV;
                     }
                 }
             }
@@ -380,28 +515,46 @@ namespace ZonderqOS.GUI.Graphics3D
 
         private void BlitColorBufferToCanvas(Canvas canvas, int viewportX, int viewportY)
         {
-            for (int y = 0; y < height; y++)
+            if (dirtyMaxY < dirtyMinY || dirtyMaxX < dirtyMinX)
+                return;
+
+            int y0 = Math.Max(0, dirtyMinY);
+            int y1 = Math.Min(height - 1, dirtyMaxY);
+            int x0 = Math.Max(0, dirtyMinX);
+            int x1 = Math.Min(width - 1, dirtyMaxX);
+
+            for (int y = y0; y <= y1; y++)
             {
                 int py = viewportY + y;
                 if (py < 0 || py >= canvas.Height)
                     continue;
 
                 int rowOffset = y * width;
-                int x = 0;
-                while (x < width)
+                int x = x0;
+                while (x <= x1)
                 {
+                    if (zBuffer[rowOffset + x] <= 0.0f)
+                    {
+                        x++;
+                        continue;
+                    }
+
                     int argb = colorBuffer[rowOffset + x];
                     int runStart = x++;
-                    while (x < width && colorBuffer[rowOffset + x] == argb)
+                    while (x <= x1 && zBuffer[rowOffset + x] > 0.0f && colorBuffer[rowOffset + x] == argb)
                         x++;
-
-                    // Skip background clear runs if desired, or draw contiguous horizontal spans
-                    if (zBuffer[rowOffset + runStart] <= 0.0f)
-                        continue;
 
                     int px = viewportX + runStart;
                     int runLen = x - runStart;
-                    canvas.DrawFilledRectangle(Color.FromArgb(argb), px, py, runLen, 1);
+                    if (px < 0)
+                    {
+                        runLen += px;
+                        px = 0;
+                    }
+                    if (px + runLen > canvas.Width)
+                        runLen = (int)canvas.Width - px;
+                    if (runLen > 0)
+                        canvas.DrawFilledRectangle(Color.FromArgb(argb), px, py, runLen, 1);
                 }
             }
         }
@@ -435,6 +588,11 @@ namespace ZonderqOS.GUI.Graphics3D
         private static void Swap(ref int a, ref int b)
         {
             int t = a; a = b; b = t;
+        }
+
+        private static void SwapF(ref float a, ref float b)
+        {
+            float t = a; a = b; b = t;
         }
 
         private void EnsureVertexScratch(int count)

@@ -48,6 +48,7 @@ namespace ZonderqOS.GUI.Apps
         private Edge[] edges;
         private int[] screenXBuffer = new int[32];
         private int[] screenYBuffer = new int[32];
+        private bool sceneDirty = true;
 
         public Demo3DApp(int x, int y, Action onClose) : base("3D Demoscene")
         {
@@ -93,6 +94,7 @@ namespace ZonderqOS.GUI.Apps
                 rotX += 0.025f;
                 rotY += 0.035f;
                 rotZ += 0.015f;
+                sceneDirty = true;
             }
 
             frameCount++;
@@ -116,11 +118,13 @@ namespace ZonderqOS.GUI.Apps
         private void CycleRenderMode()
         {
             renderMode = (RenderMode3D)(((int)renderMode + 1) % 4);
+            sceneDirty = true;
         }
 
         private void LoadShape(int shape)
         {
             currentShape = shape;
+            sceneDirty = true;
 
             if (shape == 0) // Cube
             {
@@ -310,6 +314,7 @@ namespace ZonderqOS.GUI.Apps
                         rotY += dx * 0.015f;
                         rotX += dy * 0.015f;
                         isDragging = true;
+                        sceneDirty = true;
                     }
                     lastMouseX = mouseX;
                     lastMouseY = mouseY;
@@ -386,49 +391,66 @@ namespace ZonderqOS.GUI.Apps
 
             if (renderMode != RenderMode3D.Wireframe && faces != null && faces.Length > 0)
             {
-                renderer.ClearBuffers(viewportBg);
-                renderer.RenderMesh(
-                    canvas, vpX, vpY, vertices, faces,
-                    rotX, rotY, rotZ, 3.6f, 175.0f, renderMode);
+                if (sceneDirty || renderMode == RenderMode3D.FlatShaded)
+                {
+                    renderer.ClearBuffers(viewportBg);
+                    renderer.RenderMesh(
+                        canvas, vpX, vpY, vertices, faces,
+                        rotX, rotY, rotZ, 3.6f, 175.0f, renderMode);
+                    sceneDirty = false;
+                }
+                else
+                {
+                    renderer.BlitCachedFrame(canvas, vpX, vpY);
+                }
             }
             else if (edges != null && vertices != null)
             {
                 RenderWireframe(canvas, vpX, vpY);
             }
 
-            // Telemetry Overlay (Top Left of Viewport)
-            SmallTextRenderer.Draw(canvas, "3D SOFTWARE ENGINE (Z-BUFFER)", vpX + 10, vpY + 10, SystemTheme.Accent);
-            SmallTextRenderer.Draw(canvas, "FPS: ", vpX + 10, vpY + 24, mutedColor);
-            SmallTextRenderer.DrawUInt(canvas, (ulong)Math.Max(0, currentFps), vpX + 40, vpY + 24, Color.WhiteSmoke);
-            SmallTextRenderer.Draw(canvas, "Frame: ", vpX + 74, vpY + 24, mutedColor);
-            SmallTextRenderer.DrawFixedDecimal2(canvas,
-                (ulong)(renderer.LastFrameTimeTenthsMs / 10),
-                (ulong)((renderer.LastFrameTimeTenthsMs % 10) * 10),
-                " ms", vpX + 116, vpY + 24, Color.WhiteSmoke);
+            // Telemetry Overlay (Top Left of Viewport, Noto Sans AA, zero heap allocations)
+            Color hudFg = Color.FromArgb(236, 242, 248);
+            Color hudMuted = Color.FromArgb(148, 166, 184);
+            ModernFontAtlas.DrawTextClipped(canvas, "3D SOFTWARE ENGINE (CPU SCANLINE Z-BUFFER)",
+                vpX + 10, vpY + 8, ViewportWidth - 20, ModernFontSize.Small, SystemTheme.Accent, viewportBg);
 
-            SmallTextRenderer.Draw(canvas, "Tris: ", vpX + 10, vpY + 38, mutedColor);
-            SmallTextRenderer.DrawUInt(canvas, (ulong)Math.Max(0, renderer.VisibleTrianglesLastFrame), vpX + 46, vpY + 38, mutedColor);
-            SmallTextRenderer.Draw(canvas, "Z-Buf: ", vpX + 92, vpY + 38, mutedColor);
-            SmallTextRenderer.DrawUIntWithSuffix(canvas, (ulong)renderer.AllocatedBufferKiB, "KiB", vpX + 134, vpY + 38, mutedColor);
+            ModernFontAtlas.DrawText(canvas, "FPS:", vpX + 10, vpY + 24, ModernFontSize.Small, hudMuted, viewportBg);
+            int fpsW = ModernFontAtlas.DrawUInt(canvas, (ulong)Math.Max(0, currentFps), "", vpX + 38, vpY + 24, ModernFontSize.Small, hudFg, viewportBg);
+            ModernFontAtlas.DrawText(canvas, "Frame:", vpX + 46 + fpsW, vpY + 24, ModernFontSize.Small, hudMuted, viewportBg);
+            int fValX = vpX + 86 + fpsW;
+            int fmW = ModernFontAtlas.DrawUInt(canvas, (ulong)(renderer.LastFrameTimeTenthsMs / 10), ".", fValX, vpY + 24, ModernFontSize.Small, hudFg, viewportBg);
+            ModernFontAtlas.DrawUInt(canvas, (ulong)(renderer.LastFrameTimeTenthsMs % 10), " ms", fValX + fmW, vpY + 24, ModernFontSize.Small, hudFg, viewportBg);
+
+            ModernFontAtlas.DrawText(canvas, "Tris:", vpX + 10, vpY + 40, ModernFontSize.Small, hudMuted, viewportBg);
+            int triW = ModernFontAtlas.DrawUInt(canvas, (ulong)Math.Max(0, renderer.VisibleTrianglesLastFrame), "", vpX + 38, vpY + 40, ModernFontSize.Small, hudFg, viewportBg);
+            ModernFontAtlas.DrawText(canvas, "Z-Buf:", vpX + 48 + triW, vpY + 40, ModernFontSize.Small, hudMuted, viewportBg);
+            ModernFontAtlas.DrawUInt(canvas, (ulong)renderer.AllocatedBufferKiB, " KiB", vpX + 86 + triW, vpY + 40, ModernFontSize.Small, hudFg, viewportBg);
+
+            ModernFontAtlas.DrawText(canvas, "Xfm/Rst/Blt (0.1ms):", vpX + 10, vpY + 56, ModernFontSize.Small, hudMuted, viewportBg);
+            int bx = vpX + 124;
+            bx += ModernFontAtlas.DrawUInt(canvas, (ulong)Math.Max(0, renderer.LastTransformTenthsMs), "/", bx, vpY + 56, ModernFontSize.Small, hudFg, viewportBg);
+            bx += ModernFontAtlas.DrawUInt(canvas, (ulong)Math.Max(0, renderer.LastRasterTenthsMs), "/", bx, vpY + 56, ModernFontSize.Small, hudFg, viewportBg);
+            ModernFontAtlas.DrawUInt(canvas, (ulong)Math.Max(0, renderer.LastBlitTenthsMs), "", bx, vpY + 56, ModernFontSize.Small, hudFg, viewportBg);
 
             int btnY = contentY + 330;
             int btnH = 26;
 
-            DrawBtn(canvas, "CUBE", contentX + 14, btnY, 74, btnH, currentShape == 0);
-            DrawBtn(canvas, "PYRAMID", contentX + 94, btnY, 74, btnH, currentShape == 1);
-            DrawBtn(canvas, "DIAMOND", contentX + 174, btnY, 74, btnH, currentShape == 2);
-            DrawBtn(canvas, "TORUS", contentX + 254, btnY, 74, btnH, currentShape == 3);
+            DrawBtn(canvas, "Cube", contentX + 14, btnY, 74, btnH, currentShape == 0);
+            DrawBtn(canvas, "Pyramid", contentX + 94, btnY, 74, btnH, currentShape == 1);
+            DrawBtn(canvas, "Diamond", contentX + 174, btnY, 74, btnH, currentShape == 2);
+            DrawBtn(canvas, "Torus", contentX + 254, btnY, 74, btnH, currentShape == 3);
 
-            string modeLabel = renderMode == RenderMode3D.Wireframe ? "MODE: WIREFRAME" :
-                               renderMode == RenderMode3D.FlatShaded ? "MODE: FLAT" :
-                               renderMode == RenderMode3D.ZBufferedLit ? "MODE: Z-BUF LIT" : "MODE: TEXTURED";
+            string modeLabel = renderMode == RenderMode3D.Wireframe ? "Wireframe" :
+                               renderMode == RenderMode3D.FlatShaded ? "Flat Shaded" :
+                               renderMode == RenderMode3D.ZBufferedLit ? "Z-Buf Lit" : "Textured";
             DrawBtn(canvas, modeLabel, contentX + 336, btnY, 124, btnH, renderMode != RenderMode3D.Wireframe);
 
-            string rotLabel = isRotating ? "ROTATE: ON" : "ROTATE: OFF";
+            string rotLabel = isRotating ? "Rotate: ON" : "Rotate: OFF";
             DrawBtn(canvas, rotLabel, contentX + 14, btnY + 32, 94, 22, isRotating);
 
-            SmallTextRenderer.Draw(canvas, "Drag mouse to rotate  |  Space: Rotate  |  Tab: Mode",
-                contentX + 118, btnY + 37, mutedColor);
+            ModernFontAtlas.DrawTextClipped(canvas, "Drag mouse to rotate  |  Space: Rotate  |  Tab: Mode",
+                contentX + 116, btnY + 35, Math.Max(40, contentWidth - 126), ModernFontSize.Small, mutedColor, surface);
         }
 
         private void RenderWireframe(Canvas canvas, int vpX, int vpY)
@@ -471,11 +493,11 @@ namespace ZonderqOS.GUI.Apps
 
         private static void DrawBtn(Canvas canvas, string text, int x, int y, int w, int h, bool active)
         {
-            Color bg = active ? SystemTheme.AccentSoft : SystemTheme.PanelSurface;
-            Color border = active ? SystemTheme.Accent : SystemTheme.Border;
-            canvas.DrawFilledRectangle(bg, x, y, w, h);
-            canvas.DrawRectangle(border, x, y, w, h);
-            SmallTextRenderer.DrawCentered(canvas, text, x, y + (h - 7) / 2, w, active ? SystemTheme.Accent : SystemTheme.TextPrimary);
+            Color bg = active ? SystemTheme.SurfaceSelected : SystemTheme.ButtonBackground;
+            Color border = active ? SystemTheme.AccentBorder : SystemTheme.Border;
+            UiPainter.RoundedPanel(canvas, x, y, w, h, UiMetrics.TileRadius, bg, border);
+            ModernFontAtlas.DrawTextCentered(canvas, text, x + 2, y + (h - 14) / 2, w - 4,
+                ModernFontSize.Small, active ? SystemTheme.Accent : SystemTheme.PrimaryText, bg);
         }
     }
 }
