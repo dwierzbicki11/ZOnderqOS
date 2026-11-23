@@ -23,6 +23,8 @@ namespace ZonderqOS.Storage
         public string VolumeLabel { get; set; } = string.Empty;
         public string MountPoint { get; set; } = string.Empty;
         public bool IsProtectedSystemPartition { get; set; }
+        public bool HasFreeSpaceInfo { get; set; }
+        public ulong FreeMegabytes { get; set; }
     }
 
     public sealed class DiskCatalogEntry
@@ -60,8 +62,14 @@ namespace ZonderqOS.Storage
     public static class DiskCatalog
     {
         public const ulong MinInstallableMegabytes = 68UL;
-        private static readonly Guid GptEfiSystemPartitionGuid =
+        public static readonly Guid GptEfiSystemPartitionGuid =
             new Guid("C12A7328-F81F-11D2-BA4B-00A0C93EC93B");
+        public static readonly Guid GptLinuxFilesystemGuid =
+            new Guid("0FC63DAF-8483-4772-8E79-3D69D8477DE4");
+        public static readonly Guid GptLinuxSwapGuid =
+            new Guid("0657FD6D-A4AB-43C4-84E5-0933C84B4F4F");
+        public static readonly Guid GptMicrosoftReservedGuid =
+            new Guid("E3C9E316-0B5C-4DB8-817D-F92DF00215AE");
 
         public static List<DiskCatalogEntry> DiscoverPhysicalDisks()
         {
@@ -357,8 +365,13 @@ namespace ZonderqOS.Storage
                             continue;
 
                         ulong sizeMb = SaturatingMultiply(p.BlockCount, p.BlockSize) / (1024UL * 1024UL);
-                        string fs = FilesystemSignatureProbe.ProbePartitionFilesystem(p, out string label);
+                        string fs = FilesystemSignatureProbe.ProbePartitionFilesystem(p, out string label, out bool hasFreeInfo, out ulong freeMb);
                         string partType = ResolvePartitionTypeDescription(device, p, isGpt, isMbr);
+                        if ((fs == "Unknown" || fs == "Unformatted") &&
+                            partType.IndexOf("Swap", StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            fs = "Linux Swap";
+                        }
                         string mountPoint = ZonderqOS.GUI.StorageMountManager.GetMountPoint(i) ?? string.Empty;
                         bool isProtected = mountPoint == "/" ||
                                            string.Equals(label, DataVolumePolicy.RequiredLabel, StringComparison.OrdinalIgnoreCase) &&
@@ -377,7 +390,9 @@ namespace ZonderqOS.Storage
                             Filesystem = fs,
                             VolumeLabel = label,
                             MountPoint = mountPoint,
-                            IsProtectedSystemPartition = isProtected
+                            IsProtectedSystemPartition = isProtected,
+                            HasFreeSpaceInfo = hasFreeInfo,
+                            FreeMegabytes = freeMb
                         };
                         partSummaries.Add(summary);
 
@@ -437,6 +452,12 @@ namespace ZonderqOS.Storage
                         {
                             if (entries[i].PartitionType == GptEfiSystemPartitionGuid)
                                 return "EFI System (ESP)";
+                            if (entries[i].PartitionType == GptLinuxSwapGuid)
+                                return "Linux Swap";
+                            if (entries[i].PartitionType == GptLinuxFilesystemGuid)
+                                return "Linux Filesystem";
+                            if (entries[i].PartitionType == GptMicrosoftReservedGuid)
+                                return "Microsoft Reserved";
                             if (entries[i].PartitionType == Gpt.BasicDataPartitionType)
                                 return "Basic Data";
                             return "GPT Partition";
@@ -458,6 +479,7 @@ namespace ZonderqOS.Storage
                                 case 0x0E:
                                 case 0x06: return "FAT16";
                                 case 0x07: return "NTFS/exFAT (0x07)";
+                                case 0x82: return "Linux Swap (0x82)";
                                 case 0x83: return "Linux (0x83)";
                                 case 0xEF: return "EFI System (0xEF)";
                                 default: return "MBR 0x" + id.ToString("X2");

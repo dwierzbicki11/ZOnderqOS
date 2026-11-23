@@ -138,9 +138,79 @@ namespace ZonderqOS.Storage
             return label;
         }
 
+        public static bool HasLinuxSwapSignature(byte[] page0Sector7)
+        {
+            if (page0Sector7 == null || page0Sector7.Length < 512)
+                return false;
+
+            // Linux swap v1/v2 magic sits at byte offset 4086 of the 4 KiB page (= offset 502 of 512B sector 7).
+            const int off = 502;
+            bool isSwap2 =
+                page0Sector7[off + 0] == (byte)'S' && page0Sector7[off + 1] == (byte)'W' &&
+                page0Sector7[off + 2] == (byte)'A' && page0Sector7[off + 3] == (byte)'P' &&
+                page0Sector7[off + 4] == (byte)'S' && page0Sector7[off + 5] == (byte)'P' &&
+                page0Sector7[off + 6] == (byte)'A' && page0Sector7[off + 7] == (byte)'C' &&
+                page0Sector7[off + 8] == (byte)'E' && page0Sector7[off + 9] == (byte)'2';
+            if (isSwap2)
+                return true;
+
+            return
+                page0Sector7[off + 0] == (byte)'S' && page0Sector7[off + 1] == (byte)'W' &&
+                page0Sector7[off + 2] == (byte)'A' && page0Sector7[off + 3] == (byte)'P' &&
+                page0Sector7[off + 4] == (byte)'-' && page0Sector7[off + 5] == (byte)'S' &&
+                page0Sector7[off + 6] == (byte)'P' && page0Sector7[off + 7] == (byte)'A' &&
+                page0Sector7[off + 8] == (byte)'C' && page0Sector7[off + 9] == (byte)'E';
+        }
+
+        public static bool TryReadExt4FreeMegabytes(byte[] superblock1024, out ulong freeMegabytes)
+        {
+            freeMegabytes = 0;
+            if (superblock1024 == null || superblock1024.Length < 512)
+                return false;
+            if (superblock1024[56] != 0x53 || superblock1024[57] != 0xEF)
+                return false;
+
+            uint logBlockSize = BitConverter.ToUInt32(superblock1024, 24);
+            if (logBlockSize > 6)
+                return false;
+
+            ulong blockSize = 1024UL << (int)logBlockSize;
+            ulong freeBlocks = BitConverter.ToUInt32(superblock1024, 12);
+            uint incompat = BitConverter.ToUInt32(superblock1024, 96);
+            if ((incompat & 0x80U) != 0 && superblock1024.Length >= 348)
+            {
+                ulong freeHi = BitConverter.ToUInt32(superblock1024, 344);
+                freeBlocks |= (freeHi << 32);
+            }
+
+            if (freeBlocks == 0)
+            {
+                freeMegabytes = 0;
+                return true;
+            }
+
+            ulong mibPerBlockShift = blockSize / 1024UL; // KiB per block
+            ulong totalKiB = freeBlocks > (ulong.MaxValue / mibPerBlockShift)
+                ? ulong.MaxValue
+                : freeBlocks * mibPerBlockShift;
+            freeMegabytes = totalKiB / 1024UL;
+            return true;
+        }
+
         public static string ProbePartitionFilesystem(Partition partition, out string volumeLabel)
         {
+            return ProbePartitionFilesystem(partition, out volumeLabel, out _, out _);
+        }
+
+        public static string ProbePartitionFilesystem(
+            Partition partition,
+            out string volumeLabel,
+            out bool hasFreeSpaceInfo,
+            out ulong freeMegabytes)
+        {
             volumeLabel = string.Empty;
+            hasFreeSpaceInfo = false;
+            freeMegabytes = 0;
             if (partition == null || partition.BlockCount == 0 || partition.BlockSize < 512 || partition.BlockSize > 4096)
                 return "Unknown";
 
@@ -159,14 +229,32 @@ namespace ZonderqOS.Storage
                     partition.ReadBlock(extLba, 1UL, rawExt);
                     if (extOffset + 64 <= rawExt.Length)
                     {
-                        extSb = new byte[64];
-                        Array.Copy(rawExt, extOffset, extSb, 0, 64);
+                        extSb = new byte[512];
+                        int copyLen = Math.Min(512, rawExt.Length - extOffset);
+                        Array.Copy(rawExt, extOffset, extSb, 0, copyLen);
                     }
                 }
 
                 string fs = DetectFilesystemName(sector0, extSb);
                 if (fs == "FAT32" || fs == "FAT16" || fs == "FAT12")
+                {
                     volumeLabel = ExtractFatVolumeLabel(sector0);
+                }
+                else if (fs == "EXT2/3/4" && extSb != null)
+                {
+                    if (TryReadExt4FreeMegabytes(extSb, out ulong extFreeMb))
+                    {
+                        hasFreeSpaceInfo = true;
+                        freeMegabytes = extFreeMb;
+                    }
+                }
+                else if ((fs == "Unknown" || fs == "Unformatted") && partition.BlockSize == 512UL && partition.BlockCount > 8UL)
+                {
+                    byte[] sec7 = new byte[512];
+                    partition.ReadBlock(7UL, 1UL, sec7);
+                    if (HasLinuxSwapSignature(sec7))
+                        fs = "Linux Swap";
+                }
 
                 return fs;
             }

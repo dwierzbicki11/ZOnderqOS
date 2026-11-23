@@ -485,8 +485,256 @@ namespace UniversalInstallerSmoke
                 "limine.conf missing backed-up BOOTX64_PREV.EFI chainload entry!");
             Assert(VfsManager.TryUnmount("/mnt/testg_sys_v"), "Unmount testg_sys_v failed");
 
+            // =========================================================================
+            // TEST H: ASUS X540LA GPT Partition Manager Scenario (ESP + Kali EXT4 + Inactive Swap)
+            //   - Verifies Swap & EXT4 free-space detection
+            //   - Verifies EXT4 offline shrink is explicitly BLOCKED (never fakes GPT resize!)
+            //   - Verifies ESP deletion/overwrite is BLOCKED
+            //   - Verifies Dry Run writes 0 bytes (exact SHA-256 unchanged)
+            //   - Verifies missing destructive confirmation is BLOCKED (0 bytes written)
+            //   - Verifies wrong disk confirmation is BLOCKED (0 bytes written)
+            //   - Verifies custom user-chosen size (80 MiB out of 104 MiB Swap -> 24 MiB left unallocated)
+            //   - Verifies Kali EXT4 stays byte-for-byte identical & shared ESP preserved!
+            // =========================================================================
+            Console.WriteLine("[Test H] Preparing ASUS X540LA-style GPT disk (ESP + Kali EXT4 + Inactive Linux Swap)...");
+            var asusGptDisk = new VirtualTestDisk("ahci2-sandisk-asus-gpt", 260);
+            Gpt.Create(asusGptDisk);
+            // Part 1: 40 MiB ESP (LBA 2048..83967)
+            SeedGptPartition(asusGptDisk, 0, DiskCatalog.GptEfiSystemPartitionGuid, 2048UL, 81920UL, "EFI System");
+            // Part 2: 100 MiB Kali Linux EXT4 (LBA 83968..288767) with realistic EXT4 superblock + free blocks
+            SeedGptPartition(asusGptDisk, 1, DiskCatalog.GptLinuxFilesystemGuid, 83968UL, 204800UL, "Kali Linux");
+            // Part 3: 104 MiB Inactive Linux Swap (LBA 288768..501759) with SWAPSPACE2 signature
+            SeedGptPartition(asusGptDisk, 2, DiskCatalog.GptLinuxSwapGuid, 288768UL, 212992UL, "Linux Swap");
+
+            // Seed EXT4 superblock magic 0xEF53 + block size 4096 (log=2) + 12800 free blocks (~50 MiB free)
+            int kaliExtOff = (int)(83968UL * 512UL + 1024UL);
+            asusGptDisk.RawBytes[kaliExtOff + 56] = 0x53;
+            asusGptDisk.RawBytes[kaliExtOff + 57] = 0xEF;
+            BitConverter.GetBytes(12800U).CopyTo(asusGptDisk.RawBytes, kaliExtOff + 12); // s_free_blocks_count_lo
+            BitConverter.GetBytes(2U).CopyTo(asusGptDisk.RawBytes, kaliExtOff + 24);     // s_log_block_size = 2 (4 KiB)
+            for (int k = 0; k < 4096; k++)
+                asusGptDisk.RawBytes[83968 * 512 + 4096 + k] = (byte)((k * 29 + 7) & 0xFF);
+
+            // Seed Linux Swap SWAPSPACE2 signature at page0 offset 4086 (sector 7 offset 502)
+            Encoding.ASCII.GetBytes("SWAPSPACE2").CopyTo(asusGptDisk.RawBytes, (int)(288768UL * 512UL + 4086UL));
+
+            StorageManager.RegisterDevice(asusGptDisk);
+            StorageManager.RescanPartitions(asusGptDisk);
+
+            // Format ESP on ASUS GPT disk and seed Kali GRUB
+            Partition asusEsp = null;
+            foreach (Partition p in StorageManager.Partitions)
+            {
+                if (p != null && object.ReferenceEquals(p.Host, asusGptDisk) && p.StartSector == 2048UL)
+                {
+                    asusEsp = p;
+                    break;
+                }
+            }
+            Assert(asusEsp != null, "[Test H] ASUS GPT ESP partition not discovered");
+            Assert(DiskFormattingEngine.FormatAndVerifyFat32(asusEsp, "ASUS_ESP", false, out string asusEspErr),
+                "[Test H] Format ASUS ESP failed: " + asusEspErr);
+            Assert(VfsManager.RegisterFileSystem("testh_esp_seed", new FatFileSystemType(asusEsp)), "[Test H] Register testh_esp_seed failed");
+            VfsManager.TryCreateDirectory("/mnt/testh_esp", VfsMode.Directory);
+            Assert(VfsManager.TryMount("testh_esp_seed", ReadOnlySpan<char>.Empty, MountFlags.None, "/mnt/testh_esp", out _), "[Test H] Mount testh_esp failed");
+            VfsManager.TryCreateDirectory("/mnt/testh_esp/EFI", VfsMode.Directory);
+            VfsManager.TryCreateDirectory("/mnt/testh_esp/EFI/kali", VfsMode.Directory);
+            WriteSeedVfsFile("/mnt/testh_esp/EFI/kali/grubx64.efi", kaliGrubBytes);
+            Assert(VfsManager.TryUnmount("/mnt/testh_esp"), "[Test H] Unmount testh_esp failed");
+
+            List<DiskCatalogEntry> catalogH = DiskCatalog.DiscoverPhysicalDisks();
+            DiskCatalogEntry asusEntry = null;
+            for (int i = 0; i < catalogH.Count; i++)
+            {
+                if (object.ReferenceEquals(catalogH[i].Device, asusGptDisk))
+                {
+                    asusEntry = catalogH[i];
+                    break;
+                }
+            }
+            Assert(asusEntry != null && asusEntry.CanInstall, "[Test H] ASUS GPT disk should be eligible");
+            DiskLayoutMap asusMap = PartitionManagerEngine.InspectDiskLayout(asusEntry);
+            Assert(asusMap.IsGpt && asusMap.HasExistingEfiPartition, "[Test H] Expected GPT disk with existing ESP");
+
+            DiskRegion espReg = null, kaliReg = null, swapReg = null;
+            for (int i = 0; i < asusMap.Regions.Count; i++)
+            {
+                var r = asusMap.Regions[i];
+                if (r.IsEfiSystem) espReg = r;
+                else if (r.Filesystem == "EXT2/3/4") kaliReg = r;
+                else if (r.IsLinuxSwap) swapReg = r;
+            }
+            Assert(espReg != null && kaliReg != null && swapReg != null, "[Test H] Expected ESP, Kali EXT4, and Linux Swap regions");
+            Assert(kaliReg.HasFreeSpaceInfo && kaliReg.FreeMegabytes == 50UL, "[Test H] Expected read-only EXT4 free space = 50 MiB, got " + kaliReg.FreeMegabytes);
+
+            // H1: EXT4 shrink MUST be explicitly BLOCKED (never fake GPT boundary shrink!)
+            ResizeCapabilityResult extCap = PartitionManagerEngine.CheckOfflineResizeCapability(kaliReg);
+            Assert(!extCap.CanResize && extCap.IsBlocked && extCap.Reason.Contains("BLOCKED") && extCap.Reason.Contains("EXT2/3/4"),
+                "[Test H1] EXT4 shrink must be explicitly blocked with honest reason!");
+
+            // H2: ESP deletion/overwrite MUST be blocked
+            var badEspPlan = new PartitionPlan { Operation = PartitionOperationKind.DeleteOnly, TargetRegionStartLba = espReg.StartLba };
+            PartitionPlanPreview badEspPreview = PartitionManagerEngine.BuildPlanPreview(asusEntry, asusMap, badEspPlan);
+            Assert(!badEspPreview.IsValid, "[Test H2] ESP deletion must be rejected");
+
+            // Snapshot full disk SHA-256 & Kali EXT4 SHA-256 BEFORE Dry Run / Negative checks
+            string asusFullHashBefore = asusGptDisk.ComputeFullDiskSha256();
+            byte[] kaliSliceBefore = new byte[204800 * 512];
+            Array.Copy(asusGptDisk.RawBytes, 83968 * 512, kaliSliceBefore, 0, kaliSliceBefore.Length);
+            var shaKaliH = new Sha256Digest();
+            shaKaliH.BlockUpdate(kaliSliceBefore, 0, kaliSliceBefore.Length);
+            byte[] kaliHashHBeforeBytes = new byte[32];
+            shaKaliH.DoFinal(kaliHashHBeforeBytes, 0);
+            string kaliHashHBefore = BitConverter.ToString(kaliHashHBeforeBytes).Replace("-", "").ToLowerInvariant();
+
+            // H3: True Dry Run (0 bytes written!) with user-chosen custom size 80 MiB out of 104 MiB Swap
+            var customSwapPlan = new PartitionPlan
+            {
+                Operation = PartitionOperationKind.DeleteAndCreateCustomSize,
+                TargetRegionStartLba = swapReg.StartLba,
+                TargetRegionSectorCount = swapReg.SectorCount,
+                RequestedSizeMegabytes = 80UL, // Custom user size (< 104 MiB Swap -> leaves ~24 MiB unallocated!)
+                FormatTargetAsFat32 = true,
+                PreserveExistingEfiPartition = true,
+                UserConfirmedDestructiveAction = false // intentionally false first to test H4!
+            };
+            char[] hPass = "StrongPass2026".ToCharArray();
+            var dryReq = new InstallationRequest
+            {
+                TargetDiskToken = asusEntry.IdentityToken,
+                TypedDiskConfirmation = asusEntry.DiskId,
+                CustomPartitionPlan = customSwapPlan,
+                DryRun = true,
+                Username = "zonderq",
+                Hostname = "asus-x540la",
+                PasswordBuffer = (char[])hPass.Clone(),
+                PasswordLength = hPass.Length,
+                ConfirmPasswordBuffer = (char[])hPass.Clone(),
+                ConfirmPasswordLength = hPass.Length,
+                TestKernelElfOverride = BuildSyntheticElfKernel(256 * 1024)
+            };
+            Assert(SystemInstallerEngine.ExecuteInstallation(dryReq, new InstallerStepTracker(), null, out string dryErr),
+                "[Test H3] Dry Run should succeed: " + dryErr);
+            Assert(asusGptDisk.ComputeFullDiskSha256() == asusFullHashBefore,
+                "[Test H3] Dry Run MUST NOT write a single byte to disk!");
+
+            // H4: Missing explicit destructive confirmation MUST be blocked (0 bytes written!)
+            Assert(!DiskFormattingEngine.PrepareDiskFromPartitionPlan(
+                asusEntry.IdentityToken, asusEntry.DiskId, customSwapPlan, dryRun: false, null, out _, out _, out string noConfErr),
+                "[Test H4] Destructive plan without UserConfirmedDestructiveAction must fail");
+            Assert(asusGptDisk.ComputeFullDiskSha256() == asusFullHashBefore,
+                "[Test H4] Unconfirmed destructive plan wrote to disk!");
+
+            // H5: Wrong disk confirmation ID MUST be blocked (0 bytes written!)
+            customSwapPlan.UserConfirmedDestructiveAction = true;
+            Assert(!DiskFormattingEngine.PrepareDiskFromPartitionPlan(
+                asusEntry.IdentityToken, "DISK-99", customSwapPlan, dryRun: false, null, out _, out _, out string wrongDiskErr),
+                "[Test H5] Wrong disk confirmation must fail");
+            Assert(asusGptDisk.ComputeFullDiskSha256() == asusFullHashBefore,
+                "[Test H5] Wrong disk confirmation wrote to disk!");
+
+            // H6: Execute real user-confirmed custom-size installation (80 MiB ZonderqOS carved from 104 MiB Swap)
+            var realCustomReq = new InstallationRequest
+            {
+                TargetDiskToken = asusEntry.IdentityToken,
+                TypedDiskConfirmation = asusEntry.DiskId,
+                CustomPartitionPlan = customSwapPlan,
+                DryRun = false,
+                Username = "zonderq",
+                Hostname = "asus-x540la",
+                PasswordBuffer = (char[])hPass.Clone(),
+                PasswordLength = hPass.Length,
+                ConfirmPasswordBuffer = (char[])hPass.Clone(),
+                ConfirmPasswordLength = hPass.Length,
+                TestKernelElfOverride = BuildSyntheticElfKernel(256 * 1024)
+            };
+            Assert(SystemInstallerEngine.ExecuteInstallation(realCustomReq, new InstallerStepTracker(), null, out string realCustErr),
+                "[Test H6] Custom-size GPT installation failed: " + realCustErr);
+
+            // Verify Kali EXT4 is 100% byte-for-byte untouched!
+            byte[] kaliSliceAfter = new byte[204800 * 512];
+            Array.Copy(asusGptDisk.RawBytes, 83968 * 512, kaliSliceAfter, 0, kaliSliceAfter.Length);
+            shaKaliH.Reset();
+            shaKaliH.BlockUpdate(kaliSliceAfter, 0, kaliSliceAfter.Length);
+            byte[] kaliHashHAfterBytes = new byte[32];
+            shaKaliH.DoFinal(kaliHashHAfterBytes, 0);
+            string kaliHashHAfter = BitConverter.ToString(kaliHashHAfterBytes).Replace("-", "").ToLowerInvariant();
+            Assert(kaliHashHBefore == kaliHashHAfter, "[Test H6] Kali EXT4 partition was modified!");
+
+            // Verify exact 80 MiB custom size created (163840 sectors) and remaining space stays unallocated!
+            List<GptPartitionEntry> finalGpt = Gpt.Parse(asusGptDisk);
+            Assert(finalGpt.Count == 3, "[Test H6] Expected exactly 3 GPT partitions (no extra partitions created), got " + finalGpt.Count);
+            bool foundCustom80 = false;
+            for (int i = 0; i < finalGpt.Count; i++)
+            {
+                if (finalGpt[i].StartSector == swapReg.StartLba && finalGpt[i].SectorCount == 80UL * 2048UL)
+                    foundCustom80 = true;
+            }
+            Assert(foundCustom80, "[Test H6] Expected exact user-chosen 80 MiB partition at Swap start LBA (leaving 24 MiB unallocated)!");
+            Console.WriteLine("[Test H] ASUS X540LA GPT Partition Manager suite PASSED (Kali EXT4 SHA-256 unchanged: " + kaliHashHAfter + ")");
+
             Console.WriteLine("=== ALL UNIVERSAL INSTALLER SMOKE TESTS PASSED ===");
             return 0;
+        }
+
+        private static void SeedGptPartition(VirtualTestDisk disk, int slot, Guid typeGuid, ulong startLba, ulong sectorCount, string name)
+        {
+            byte[] hdr = new byte[512];
+            disk.ReadBlock(1UL, 1UL, hdr);
+            uint headerSize = BitConverter.ToUInt32(hdr, 12);
+            ulong myLba = BitConverter.ToUInt64(hdr, 24);
+            ulong altLba = BitConverter.ToUInt64(hdr, 32);
+            ulong partEntryLba = BitConverter.ToUInt64(hdr, 72);
+            uint numEntries = BitConverter.ToUInt32(hdr, 80);
+            uint entrySize = BitConverter.ToUInt32(hdr, 84);
+            ulong totalBytes = (ulong)numEntries * (ulong)entrySize;
+            ulong tableSectors = (totalBytes + 511UL) / 512UL;
+            byte[] table = new byte[tableSectors * 512UL];
+            disk.ReadBlock(partEntryLba, tableSectors, table);
+
+            int off = slot * (int)entrySize;
+            Array.Copy(typeGuid.ToByteArray(), 0, table, off, 16);
+            Array.Copy(Guid.NewGuid().ToByteArray(), 0, table, off + 16, 16);
+            BitConverter.GetBytes(startLba).CopyTo(table, off + 32);
+            BitConverter.GetBytes(startLba + sectorCount - 1UL).CopyTo(table, off + 40);
+            for (int i = 0; i < 36; i++)
+            {
+                ushort ch = i < name.Length ? (ushort)name[i] : (ushort)0;
+                table[off + 56 + i * 2] = (byte)(ch & 0xFF);
+                table[off + 56 + i * 2 + 1] = (byte)((ch >> 8) & 0xFF);
+            }
+
+            uint entriesCrc = TestCrc32(table, 0, (int)totalBytes);
+            disk.WriteBlock(partEntryLba, tableSectors, table);
+            BitConverter.GetBytes(entriesCrc).CopyTo(hdr, 88);
+            BitConverter.GetBytes(0U).CopyTo(hdr, 16);
+            BitConverter.GetBytes(TestCrc32(hdr, 0, (int)headerSize)).CopyTo(hdr, 16);
+            disk.WriteBlock(myLba, 1UL, hdr);
+
+            if (altLba > 0 && altLba < disk.BlockCount)
+            {
+                byte[] bhdr = new byte[512];
+                disk.ReadBlock(altLba, 1UL, bhdr);
+                ulong bEntries = BitConverter.ToUInt64(bhdr, 72);
+                if (bEntries > 0 && bEntries + tableSectors <= altLba)
+                    disk.WriteBlock(bEntries, tableSectors, table);
+                BitConverter.GetBytes(entriesCrc).CopyTo(bhdr, 88);
+                BitConverter.GetBytes(0U).CopyTo(bhdr, 16);
+                BitConverter.GetBytes(TestCrc32(bhdr, 0, (int)headerSize)).CopyTo(bhdr, 16);
+                disk.WriteBlock(altLba, 1UL, bhdr);
+            }
+        }
+
+        private static uint TestCrc32(byte[] data, int offset, int length)
+        {
+            uint crc = 0xFFFFFFFFU;
+            for (int i = 0; i < length; i++)
+            {
+                crc ^= data[offset + i];
+                for (int b = 0; b < 8; b++)
+                    crc = (crc & 1U) != 0 ? ((crc >> 1) ^ 0xEDB88320U) : (crc >> 1);
+            }
+            return ~crc;
         }
 
         private static void WriteSeedVfsFile(string path, byte[] data)

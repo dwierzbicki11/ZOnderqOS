@@ -233,6 +233,529 @@ namespace ZonderqOS.Storage
         ///   - Formats ONLY the target ZONDERQDATA partition as FAT32 and leaves any existing ESP untouched
         ///     (PreserveExistingEfiPartition = true).
         /// </summary>
+        /// <summary>
+        /// Executes a user-controlled PartitionPlan (custom GiB size, create in free space,
+        /// reuse existing partition, delete+recarve inactive partition, standalone delete/format,
+        /// or full-disk erase). Supports true Dry Run with zero disk writes.
+        /// </summary>
+        public static bool PrepareDiskFromPartitionPlan(
+            DiskIdentityToken token,
+            string typedConfirmation,
+            PartitionPlan plan,
+            bool dryRun,
+            Action<int, string> progressCallback,
+            out PreparedInstallPartitions prepared,
+            out PartitionPlanPreview preview,
+            out string error)
+        {
+            prepared = null;
+            preview = null;
+            error = null;
+
+            if (!EnsureRootPrivilege(out error))
+                return false;
+
+            if (plan == null || plan.Operation == PartitionOperationKind.None)
+            {
+                error = "No partition operation was selected.";
+                return false;
+            }
+
+            if (token == null || token.DeviceReference == null)
+            {
+                error = "Target disk identity token is missing.";
+                return false;
+            }
+
+            if (!dryRun && !InstallerInputValidator.ValidateDiskConfirmation(token.DiskId, typedConfirmation))
+            {
+                error = "Disk confirmation ID does not match the selected target disk.";
+                return false;
+            }
+
+            if (!DiskCatalog.VerifyIdentityBeforeWrite(token, out error))
+                return false;
+
+            IBlockDevice device = token.DeviceReference;
+            if (device.BlockSize != 512UL)
+            {
+                error = "Only 512-byte logical sector disks are currently supported (found " + device.BlockSize + " B).";
+                return false;
+            }
+
+            DiskCatalogEntry entry = DiskCatalog.InspectDevice(device, 0, 0);
+            entry.DiskId = token.DiskId;
+            entry.IdentityToken = token;
+
+            if (!PartitionManagerEngine.DryRunValidate(entry, plan, out preview, out error))
+                return false;
+
+            if (dryRun)
+            {
+                progressCallback?.Invoke(100, "Dry Run completed (0 bytes written)");
+                return true;
+            }
+
+            if (preview.IsDestructive && !plan.UserConfirmedDestructiveAction)
+            {
+                error = "Destructive partition operation requires explicit user confirmation.";
+                return false;
+            }
+
+            if (plan.Operation == PartitionOperationKind.EraseWholeDiskAutomatic)
+            {
+                return PrepareDiskForInstallation(
+                    token,
+                    typedConfirmation,
+                    InstallationPartitionLayout.DualEfiAndSystem,
+                    false,
+                    progressCallback,
+                    out prepared,
+                    out error);
+            }
+
+            try
+            {
+                progressCallback?.Invoke(8, "Preparing disk");
+                bool isGpt = Gpt.IsGpt(device);
+                ulong existingEspStart = 0;
+
+                if (plan.Operation == PartitionOperationKind.DeleteOnly)
+                {
+                    bool deleted = isGpt
+                        ? DeleteGptPartitionByStart(device, preview.ResolvedStartLba, out error)
+                        : DeleteMbrPartitionByStart(device, preview.ResolvedStartLba, out error);
+                    if (!deleted)
+                        return false;
+                    device.Flush();
+                    StorageManager.RescanPartitions(device);
+                    progressCallback?.Invoke(100, "Partition deleted");
+                    return true;
+                }
+
+                if (plan.Operation == PartitionOperationKind.FormatFat32Only)
+                {
+                    Partition part = FindDevicePartitionByStart(device, preview.ResolvedStartLba);
+                    if (part == null)
+                    {
+                        error = "Selected partition at LBA " + preview.ResolvedStartLba + " was not found.";
+                        return false;
+                    }
+                    if (!FormatAndVerifyFat32(part, plan.TargetVolumeLabel ?? DataVolumePolicy.RequiredLabel, false, out error))
+                        return false;
+                    device.Flush();
+                    progressCallback?.Invoke(100, "Partition formatted as FAT32");
+                    return true;
+                }
+
+                // CreateInFreeSpace, UseExistingPartition, or DeleteAndCreateCustomSize
+                bool createNewSlot = plan.Operation == PartitionOperationKind.CreateInFreeSpace;
+                bool ok = isGpt
+                    ? ApplyCustomGptPartition(
+                        device,
+                        createNewSlot,
+                        plan.TargetRegionStartLba,
+                        preview.ResolvedStartLba,
+                        preview.ResolvedSectorCount,
+                        out existingEspStart,
+                        out error)
+                    : ApplyCustomMbrPartition(
+                        device,
+                        createNewSlot,
+                        plan.TargetRegionStartLba,
+                        preview.ResolvedStartLba,
+                        preview.ResolvedSectorCount,
+                        out existingEspStart,
+                        out error);
+
+                if (!ok)
+                    return false;
+
+                progressCallback?.Invoke(18, "Creating partitions");
+                device.Flush();
+                StorageManager.RescanPartitions(device);
+
+                Partition sysPartition = FindDevicePartitionByStart(device, preview.ResolvedStartLba);
+                Partition efiPartition = existingEspStart != 0 ? FindDevicePartitionByStart(device, existingEspStart) : null;
+                if (sysPartition == null)
+                {
+                    error = "Failed to discover ZonderqOS target partition at LBA " + preview.ResolvedStartLba + " after rescan.";
+                    return false;
+                }
+
+                progressCallback?.Invoke(32, "Formatting filesystem");
+                if (plan.FormatTargetAsFat32)
+                {
+                    if (!FormatAndVerifyFat32(sysPartition, DataVolumePolicy.RequiredLabel, true, out error))
+                        return false;
+                }
+
+                prepared = new PreparedInstallPartitions
+                {
+                    Device = device,
+                    Layout = InstallationPartitionLayout.DualBootAlongsideExistingOs,
+                    EfiPartition = efiPartition,
+                    SystemPartition = sysPartition,
+                    PreserveExistingEfiPartition = efiPartition != null
+                };
+                return true;
+            }
+            catch (Exception ex)
+            {
+                error = "Custom partition preparation exception: " + ex.Message;
+                return false;
+            }
+        }
+
+        private static Partition FindDevicePartitionByStart(IBlockDevice device, ulong startLba)
+        {
+            var allPartitions = StorageManager.Partitions;
+            if (allPartitions == null)
+                return null;
+            for (int i = 0; i < allPartitions.Count; i++)
+            {
+                Partition p = allPartitions[i];
+                if (p != null && object.ReferenceEquals(p.Host, device) && p.StartSector == startLba)
+                    return p;
+            }
+            return null;
+        }
+
+        private static bool DeleteMbrPartitionByStart(IBlockDevice device, ulong startLba, out string error)
+        {
+            error = null;
+            byte[] mbr = new byte[512];
+            device.ReadBlock(0UL, 1UL, mbr);
+            if (mbr[510] != 0x55 || mbr[511] != 0xAA)
+            {
+                error = "Invalid MBR signature.";
+                return false;
+            }
+
+            for (int slot = 0; slot < 4; slot++)
+            {
+                int off = 446 + slot * 16;
+                byte partType = mbr[off + 4];
+                uint start = BitConverter.ToUInt32(mbr, off + 8);
+                if (partType != 0 && start == startLba)
+                {
+                    if (partType == 0xEF)
+                    {
+                        error = "Refusing to delete EFI System Partition (0xEF).";
+                        return false;
+                    }
+                    Array.Clear(mbr, off, 16);
+                    device.WriteBlock(0UL, 1UL, mbr);
+                    return true;
+                }
+            }
+
+            error = "MBR partition at LBA " + startLba + " not found.";
+            return false;
+        }
+
+        private static bool DeleteGptPartitionByStart(IBlockDevice device, ulong startLba, out string error)
+        {
+            error = null;
+            int blockSize = (int)device.BlockSize;
+            byte[] primaryHdr = new byte[blockSize];
+            device.ReadBlock(1UL, 1UL, primaryHdr);
+
+            uint headerSize = BitConverter.ToUInt32(primaryHdr, 12);
+            ulong myLba = BitConverter.ToUInt64(primaryHdr, 24);
+            ulong altLba = BitConverter.ToUInt64(primaryHdr, 32);
+            ulong lastUsable = BitConverter.ToUInt64(primaryHdr, 48);
+            ulong partEntryLba = BitConverter.ToUInt64(primaryHdr, 72);
+            uint numEntries = BitConverter.ToUInt32(primaryHdr, 80);
+            uint entrySize = BitConverter.ToUInt32(primaryHdr, 84);
+
+            if (entrySize < 128 || entrySize > 512 || numEntries == 0 || numEntries > 1024 || headerSize < 92 || headerSize > (uint)blockSize)
+            {
+                error = "Unsupported GPT geometry.";
+                return false;
+            }
+
+            ulong totalTableBytes = (ulong)numEntries * (ulong)entrySize;
+            ulong tableSectors = (totalTableBytes + (ulong)blockSize - 1UL) / (ulong)blockSize;
+            byte[] tableBytes = new byte[tableSectors * (ulong)blockSize];
+            device.ReadBlock(partEntryLba, tableSectors, tableBytes);
+
+            int targetSlot = -1;
+            for (int i = 0; i < (int)numEntries; i++)
+            {
+                int off = i * (int)entrySize;
+                ulong firstLba = BitConverter.ToUInt64(tableBytes, off + 32);
+                if (firstLba != startLba)
+                    continue;
+
+                byte[] typeGuidBytes = new byte[16];
+                Array.Copy(tableBytes, off, typeGuidBytes, 0, 16);
+                if (new Guid(typeGuidBytes) == DualBootManager.GptEfiSystemPartitionGuid)
+                {
+                    error = "Refusing to delete GPT EFI System Partition.";
+                    return false;
+                }
+                targetSlot = i;
+                break;
+            }
+
+            if (targetSlot < 0)
+            {
+                error = "GPT partition at LBA " + startLba + " not found.";
+                return false;
+            }
+
+            Array.Clear(tableBytes, targetSlot * (int)entrySize, (int)entrySize);
+            WriteGptTableAndHeaders(device, primaryHdr, headerSize, myLba, altLba, lastUsable, partEntryLba, tableSectors, totalTableBytes, tableBytes);
+            return true;
+        }
+
+        private static bool ApplyCustomMbrPartition(
+            IBlockDevice device,
+            bool createNewSlot,
+            ulong existingStartLba,
+            ulong newStartLba,
+            ulong newSectorCount,
+            out ulong existingEspStartLba,
+            out string error)
+        {
+            existingEspStartLba = 0;
+            error = null;
+
+            byte[] mbr = new byte[512];
+            device.ReadBlock(0UL, 1UL, mbr);
+            if (mbr[510] != 0x55 || mbr[511] != 0xAA)
+            {
+                error = "Target disk does not have a valid MBR signature (0x55AA).";
+                return false;
+            }
+
+            if (newStartLba > uint.MaxValue || newSectorCount > uint.MaxValue)
+            {
+                error = "Requested MBR partition exceeds 32-bit LBA (2 TiB) limit.";
+                return false;
+            }
+
+            int firstFreeSlot = -1;
+            int targetSlot = -1;
+            bool anyActive = false;
+
+            for (int slot = 0; slot < 4; slot++)
+            {
+                int off = 446 + slot * 16;
+                byte bootFlag = mbr[off + 0];
+                byte partType = mbr[off + 4];
+                uint start = BitConverter.ToUInt32(mbr, off + 8);
+                uint count = BitConverter.ToUInt32(mbr, off + 12);
+
+                if (partType == 0 || start == 0 || count == 0)
+                {
+                    if (firstFreeSlot < 0) firstFreeSlot = slot;
+                    continue;
+                }
+
+                if ((bootFlag & 0x80) != 0) anyActive = true;
+                if (partType == 0xEF && existingEspStartLba == 0) existingEspStartLba = start;
+                if (!createNewSlot && start == existingStartLba) targetSlot = slot;
+            }
+
+            int writeSlot = createNewSlot ? firstFreeSlot : targetSlot;
+            if (writeSlot < 0)
+            {
+                error = createNewSlot
+                    ? "No free primary MBR partition slot available."
+                    : "Selected MBR partition at LBA " + existingStartLba + " was not found.";
+                return false;
+            }
+
+            int slotOff = 446 + writeSlot * 16;
+            if (!createNewSlot && mbr[slotOff + 4] == 0xEF)
+            {
+                error = "Refusing to overwrite EFI System Partition (0xEF).";
+                return false;
+            }
+
+            mbr[slotOff + 0] = anyActive ? (byte)0x00 : (byte)0x80;
+            SetChsTuple(mbr, slotOff + 1, newStartLba);
+            mbr[slotOff + 4] = 0x0C; // FAT32 LBA
+            SetChsTuple(mbr, slotOff + 5, newStartLba + newSectorCount - 1UL);
+            WriteUInt32LE(mbr, slotOff + 8, (uint)newStartLba);
+            WriteUInt32LE(mbr, slotOff + 12, (uint)newSectorCount);
+
+            EnsureMbrSignatureForDualBoot(device, mbr);
+            device.WriteBlock(0UL, 1UL, mbr);
+            return true;
+        }
+
+        private static bool ApplyCustomGptPartition(
+            IBlockDevice device,
+            bool createNewSlot,
+            ulong existingStartLba,
+            ulong newStartLba,
+            ulong newSectorCount,
+            out ulong existingEspStartLba,
+            out string error)
+        {
+            existingEspStartLba = 0;
+            error = null;
+
+            int blockSize = (int)device.BlockSize;
+            byte[] primaryHdr = new byte[blockSize];
+            device.ReadBlock(1UL, 1UL, primaryHdr);
+
+            uint headerSize = BitConverter.ToUInt32(primaryHdr, 12);
+            ulong myLba = BitConverter.ToUInt64(primaryHdr, 24);
+            ulong altLba = BitConverter.ToUInt64(primaryHdr, 32);
+            ulong lastUsable = BitConverter.ToUInt64(primaryHdr, 48);
+            ulong partEntryLba = BitConverter.ToUInt64(primaryHdr, 72);
+            uint numEntries = BitConverter.ToUInt32(primaryHdr, 80);
+            uint entrySize = BitConverter.ToUInt32(primaryHdr, 84);
+
+            if (entrySize < 128 || entrySize > 512 || numEntries == 0 || numEntries > 1024 || headerSize < 92 || headerSize > (uint)blockSize)
+            {
+                error = "Unsupported GPT geometry.";
+                return false;
+            }
+
+            ulong totalTableBytes = (ulong)numEntries * (ulong)entrySize;
+            ulong tableSectors = (totalTableBytes + (ulong)blockSize - 1UL) / (ulong)blockSize;
+            byte[] tableBytes = new byte[tableSectors * (ulong)blockSize];
+            device.ReadBlock(partEntryLba, tableSectors, tableBytes);
+
+            int firstFreeSlot = -1;
+            int targetSlot = -1;
+            ulong newLastLba = newStartLba + newSectorCount - 1UL;
+            if (newLastLba > lastUsable)
+            {
+                error = "Requested GPT partition end LBA exceeds last usable LBA.";
+                return false;
+            }
+
+            for (int i = 0; i < (int)numEntries; i++)
+            {
+                int off = i * (int)entrySize;
+                bool empty = true;
+                for (int b = 0; b < 16; b++)
+                {
+                    if (tableBytes[off + b] != 0) { empty = false; break; }
+                }
+                if (empty)
+                {
+                    if (firstFreeSlot < 0) firstFreeSlot = i;
+                    continue;
+                }
+
+                byte[] typeGuidBytes = new byte[16];
+                Array.Copy(tableBytes, off, typeGuidBytes, 0, 16);
+                Guid typeGuid = new Guid(typeGuidBytes);
+                ulong firstLba = BitConverter.ToUInt64(tableBytes, off + 32);
+                ulong lastLba = BitConverter.ToUInt64(tableBytes, off + 40);
+
+                if (typeGuid == DualBootManager.GptEfiSystemPartitionGuid && existingEspStartLba == 0)
+                    existingEspStartLba = firstLba;
+
+                if (!createNewSlot && firstLba == existingStartLba)
+                {
+                    if (typeGuid == DualBootManager.GptEfiSystemPartitionGuid)
+                    {
+                        error = "Refusing to overwrite GPT EFI System Partition.";
+                        return false;
+                    }
+                    targetSlot = i;
+                }
+                else
+                {
+                    // Overlap guard against every untouched partition on the disk!
+                    if (newStartLba <= lastLba && newLastLba >= firstLba)
+                    {
+                        error = "Requested partition range overlaps existing GPT partition at LBA " + firstLba + ".";
+                        return false;
+                    }
+                }
+            }
+
+            int writeSlot = createNewSlot ? firstFreeSlot : targetSlot;
+            if (writeSlot < 0)
+            {
+                error = createNewSlot
+                    ? "No empty GPT partition slot available."
+                    : "Selected GPT partition at LBA " + existingStartLba + " was not found.";
+                return false;
+            }
+
+            int slotOff = writeSlot * (int)entrySize;
+            byte[] basicTypeBytes = Gpt.BasicDataPartitionType.ToByteArray();
+            Array.Copy(basicTypeBytes, 0, tableBytes, slotOff, 16);
+
+            bool uniqueZero = true;
+            for (int b = 0; b < 16; b++)
+            {
+                if (tableBytes[slotOff + 16 + b] != 0) { uniqueZero = false; break; }
+            }
+            if (uniqueZero)
+            {
+                WriteUInt64LE(tableBytes, slotOff + 16, 0x5A4F4E4445525144UL ^ newStartLba);
+                WriteUInt64LE(tableBytes, slotOff + 24, 0x4455414C424F4F54UL ^ newLastLba);
+            }
+
+            WriteUInt64LE(tableBytes, slotOff + 32, newStartLba);
+            WriteUInt64LE(tableBytes, slotOff + 40, newLastLba);
+            WriteUInt64LE(tableBytes, slotOff + 48, 0UL);
+
+            const string gptPartName = "ZonderqOS Data";
+            for (int c = 0; c < 36; c++)
+            {
+                ushort ch = c < gptPartName.Length ? (ushort)gptPartName[c] : (ushort)0;
+                tableBytes[slotOff + 56 + c * 2] = (byte)(ch & 0xFF);
+                tableBytes[slotOff + 56 + c * 2 + 1] = (byte)((ch >> 8) & 0xFF);
+            }
+
+            WriteGptTableAndHeaders(device, primaryHdr, headerSize, myLba, altLba, lastUsable, partEntryLba, tableSectors, totalTableBytes, tableBytes);
+            return true;
+        }
+
+        private static void WriteGptTableAndHeaders(
+            IBlockDevice device,
+            byte[] primaryHdr,
+            uint headerSize,
+            ulong myLba,
+            ulong altLba,
+            ulong lastUsable,
+            ulong partEntryLba,
+            ulong tableSectors,
+            ulong totalTableBytes,
+            byte[] tableBytes)
+        {
+            uint entriesCrc = ComputeCrc32(tableBytes, 0, (int)totalTableBytes);
+            device.WriteBlock(partEntryLba, tableSectors, tableBytes);
+
+            WriteUInt32LE(primaryHdr, 88, entriesCrc);
+            WriteUInt32LE(primaryHdr, 16, 0U);
+            uint primaryHdrCrc = ComputeCrc32(primaryHdr, 0, (int)headerSize);
+            WriteUInt32LE(primaryHdr, 16, primaryHdrCrc);
+            device.WriteBlock(myLba, 1UL, primaryHdr);
+
+            if (altLba > lastUsable && altLba < device.BlockCount)
+            {
+                try
+                {
+                    byte[] backupHdr = new byte[(int)device.BlockSize];
+                    device.ReadBlock(altLba, 1UL, backupHdr);
+                    ulong backupEntriesLba = BitConverter.ToUInt64(backupHdr, 72);
+                    if (backupEntriesLba > lastUsable && backupEntriesLba + tableSectors <= altLba)
+                        device.WriteBlock(backupEntriesLba, tableSectors, tableBytes);
+                    WriteUInt32LE(backupHdr, 88, entriesCrc);
+                    WriteUInt32LE(backupHdr, 16, 0U);
+                    uint backupCrc = ComputeCrc32(backupHdr, 0, (int)headerSize);
+                    WriteUInt32LE(backupHdr, 16, backupCrc);
+                    device.WriteBlock(altLba, 1UL, backupHdr);
+                }
+                catch
+                {
+                }
+            }
+        }
+
         public static bool PrepareDiskForDualBoot(
             DiskIdentityToken token,
             string typedConfirmation,

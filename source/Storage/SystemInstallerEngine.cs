@@ -16,6 +16,8 @@ namespace ZonderqOS.Storage
         public string TypedDiskConfirmation { get; set; } = string.Empty;
         public InstallationPartitionLayout PartitionLayout { get; set; } = InstallationPartitionLayout.DualEfiAndSystem;
         public ulong DualBootTargetPartitionStartLba { get; set; }
+        public PartitionPlan CustomPartitionPlan { get; set; }
+        public bool DryRun { get; set; }
         public bool ZeroFillHeaderRegion { get; set; }
         public string Username { get; set; } = string.Empty;
         public string Hostname { get; set; } = "zonderq-pc";
@@ -171,14 +173,51 @@ namespace ZonderqOS.Storage
                     return false;
                 }
 
+                // True Dry Run: validate full partition plan & disk identity with ZERO disk writes
+                if (request.DryRun)
+                {
+                    NotifyProgress(0, 50);
+                    if (request.CustomPartitionPlan != null)
+                    {
+                        if (!DiskFormattingEngine.PrepareDiskFromPartitionPlan(
+                            request.TargetDiskToken,
+                            request.TypedDiskConfirmation,
+                            request.CustomPartitionPlan,
+                            dryRun: true,
+                            progressCallback: null,
+                            out _,
+                            out _,
+                            out error))
+                        {
+                            tracker.Fail(error);
+                            onProgressUpdated?.Invoke();
+                            return false;
+                        }
+                    }
+                    else if (!DiskCatalog.VerifyIdentityBeforeWrite(request.TargetDiskToken, out error))
+                    {
+                        tracker.Fail(error);
+                        onProgressUpdated?.Invoke();
+                        return false;
+                    }
+
+                    tracker.CompleteStep(0);
+                    tracker.CompleteAll();
+                    onProgressUpdated?.Invoke();
+                    return true;
+                }
+
                 // Steps 0, 1, 2: Preparing disk, Creating partitions, Formatting filesystem
                 NotifyProgress(0, 5);
                 PreparedInstallPartitions prepared;
-                bool prepSuccess = request.PartitionLayout == InstallationPartitionLayout.DualBootAlongsideExistingOs
-                    ? DiskFormattingEngine.PrepareDiskForDualBoot(
+                bool prepSuccess;
+                if (request.CustomPartitionPlan != null)
+                {
+                    prepSuccess = DiskFormattingEngine.PrepareDiskFromPartitionPlan(
                         request.TargetDiskToken,
                         request.TypedDiskConfirmation,
-                        request.DualBootTargetPartitionStartLba,
+                        request.CustomPartitionPlan,
+                        dryRun: false,
                         (pct, stepName) =>
                         {
                             if (pct < 15) NotifyProgress(0, pct);
@@ -186,20 +225,38 @@ namespace ZonderqOS.Storage
                             else NotifyProgress(2, pct);
                         },
                         out prepared,
-                        out error)
-                    : DiskFormattingEngine.PrepareDiskForInstallation(
-                        request.TargetDiskToken,
-                        request.TypedDiskConfirmation,
-                        request.PartitionLayout,
-                        request.ZeroFillHeaderRegion,
-                        (pct, stepName) =>
-                        {
-                            if (pct < 15) NotifyProgress(0, pct);
-                            else if (pct < 26) NotifyProgress(1, pct);
-                            else NotifyProgress(2, pct);
-                        },
-                        out prepared,
+                        out _,
                         out error);
+                }
+                else
+                {
+                    prepSuccess = request.PartitionLayout == InstallationPartitionLayout.DualBootAlongsideExistingOs
+                        ? DiskFormattingEngine.PrepareDiskForDualBoot(
+                            request.TargetDiskToken,
+                            request.TypedDiskConfirmation,
+                            request.DualBootTargetPartitionStartLba,
+                            (pct, stepName) =>
+                            {
+                                if (pct < 15) NotifyProgress(0, pct);
+                                else if (pct < 26) NotifyProgress(1, pct);
+                                else NotifyProgress(2, pct);
+                            },
+                            out prepared,
+                            out error)
+                        : DiskFormattingEngine.PrepareDiskForInstallation(
+                            request.TargetDiskToken,
+                            request.TypedDiskConfirmation,
+                            request.PartitionLayout,
+                            request.ZeroFillHeaderRegion,
+                            (pct, stepName) =>
+                            {
+                                if (pct < 15) NotifyProgress(0, pct);
+                                else if (pct < 26) NotifyProgress(1, pct);
+                                else NotifyProgress(2, pct);
+                            },
+                            out prepared,
+                            out error);
+                }
 
                 if (!prepSuccess)
                 {

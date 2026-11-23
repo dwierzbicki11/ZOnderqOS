@@ -35,26 +35,26 @@ namespace ZonderqOS.GUI.Apps
             "1. WELCOME",
             "2. HARDWARE",
             "3. TARGET DISK",
-            "4. INSTALL TYPE",
+            "4. PARTITIONS",
             "5. USER ACCOUNT",
             "6. INSTALLING",
             "7. COMPLETE"
         };
 
-        private static readonly Color Surface = Color.FromArgb(16, 22, 29);
-        private static readonly Color HeaderBg = Color.FromArgb(22, 30, 39);
-        private static readonly Color Panel = Color.FromArgb(25, 34, 44);
-        private static readonly Color PanelAlt = Color.FromArgb(30, 41, 53);
-        private static readonly Color PanelHover = Color.FromArgb(37, 51, 66);
-        private static readonly Color PanelSelected = Color.FromArgb(34, 62, 86);
-        private static readonly Color Border = Color.FromArgb(52, 68, 84);
-        private static readonly Color Accent = Color.FromArgb(42, 148, 238);
-        private static readonly Color TextColor = Color.FromArgb(234, 240, 246);
-        private static readonly Color Muted = Color.FromArgb(136, 154, 170);
-        private static readonly Color Good = Color.FromArgb(72, 192, 124);
-        private static readonly Color Warning = Color.FromArgb(230, 176, 68);
-        private static readonly Color Danger = Color.FromArgb(220, 82, 88);
-        private static readonly Color DangerBg = Color.FromArgb(46, 22, 26);
+        private static Color Surface => SystemTheme.WindowBackground;
+        private static Color HeaderBg => SystemTheme.WindowTitlebar;
+        private static Color Panel => SystemTheme.Surface;
+        private static Color PanelAlt => SystemTheme.SurfaceElevated;
+        private static Color PanelHover => SystemTheme.SurfaceHover;
+        private static Color PanelSelected => SystemTheme.SurfaceSelected;
+        private static Color Border => SystemTheme.Border;
+        private static Color Accent => SystemTheme.Accent;
+        private static Color TextColor => SystemTheme.PrimaryText;
+        private static Color Muted => SystemTheme.MutedText;
+        private static Color Good => SystemTheme.Success;
+        private static Color Warning => SystemTheme.Warning;
+        private static Color Danger => SystemTheme.Error;
+        private static Color DangerBg => SystemTheme.IsLightTheme ? Color.FromArgb(252, 232, 234) : Color.FromArgb(46, 22, 26);
 
         private readonly Action closeCallback;
         private readonly InstallerStepTracker stepTracker = new InstallerStepTracker();
@@ -73,13 +73,21 @@ namespace ZonderqOS.GUI.Apps
         private int selectedDiskIndex = -1; // Never auto-select a disk for formatting
         private int diskScrollOffset;
 
-        // Installation type & explicit Erase Disk confirmation modal (Screen 4)
-        private int installModeIndex; // 0 = Erase Disk and Install (Automatic), 1 = Advanced Installation, 2 = Dual-Boot Alongside Existing OS
+        // Integrated Graphical Partition Manager state (Screen 4)
+        private int installModeIndex;
         private InstallationPartitionLayout chosenLayout = InstallationPartitionLayout.DualEfiAndSystem;
         private DualBootDiskInspection currentDualBootInfo;
-        private int dualBootCandidateIndex = -1; // -1 = Use Free Unallocated Space, 0..N-1 = CandidateTargetPartitions[i]
+        private int dualBootCandidateIndex = -1;
         private ulong chosenDualBootPartitionLba;
         private bool zeroFillExtendedHeader;
+        private DiskLayoutMap currentLayoutMap;
+        private int selectedRegionIndex = -1; // Never auto-select Swap or any foreign partition!
+        private int regionScrollOffset;
+        private PartitionPlan currentPartitionPlan = new PartitionPlan();
+        private PartitionPlanPreview currentPlanPreview;
+        private ulong requestedSizeMegabytes;
+        private string lastDryRunSummary = string.Empty;
+        private bool lastDryRunPassed;
         private bool showEraseWarningModal;
         private readonly char[] confirmDiskIdChars = new char[MaxTextFieldChars];
         private int confirmDiskIdLength;
@@ -252,16 +260,18 @@ namespace ZonderqOS.GUI.Apps
                     break;
 
                 case ScreenInstallType:
-                    if (key.Key == ConsoleKeyEx.UpArrow || key.Key == ConsoleKeyEx.LeftArrow)
-                    {
-                        installModeIndex = (installModeIndex + 2) % 3;
-                        ApplyInstallModeSelection();
-                    }
-                    else if (key.Key == ConsoleKeyEx.DownArrow || key.Key == ConsoleKeyEx.RightArrow)
-                    {
-                        installModeIndex = (installModeIndex + 1) % 3;
-                        ApplyInstallModeSelection();
-                    }
+                    if (key.Key == ConsoleKeyEx.UpArrow)
+                        MoveRegionSelection(-1);
+                    else if (key.Key == ConsoleKeyEx.DownArrow)
+                        MoveRegionSelection(1);
+                    else if (key.Key == ConsoleKeyEx.LeftArrow)
+                        AdjustRequestedSize(-1024L);
+                    else if (key.Key == ConsoleKeyEx.RightArrow)
+                        AdjustRequestedSize(1024L);
+                    else if (key.Key == ConsoleKeyEx.D)
+                        RunPartitionDryRun();
+                    else if (key.Key == ConsoleKeyEx.R)
+                        TryShrinkOrResizeSelectedRegion();
                     else if (key.Key == ConsoleKeyEx.Enter)
                         OpenEraseConfirmationModal();
                     else if (key.Key == ConsoleKeyEx.Backspace)
@@ -582,100 +592,314 @@ namespace ZonderqOS.GUI.Apps
             }
         }
 
+        private void RefreshPartitionManagerForSelectedDisk()
+        {
+            RefreshDualBootInspectionForSelectedDisk();
+            selectedRegionIndex = -1;
+            regionScrollOffset = 0;
+            requestedSizeMegabytes = 0;
+            lastDryRunSummary = string.Empty;
+            lastDryRunPassed = false;
+            currentPartitionPlan = new PartitionPlan { Operation = PartitionOperationKind.None };
+
+            if (selectedDiskIndex >= 0 && selectedDiskIndex < disks.Length)
+            {
+                currentLayoutMap = PartitionManagerEngine.InspectDiskLayout(disks[selectedDiskIndex]);
+                currentPlanPreview = PartitionManagerEngine.BuildPlanPreview(disks[selectedDiskIndex], currentLayoutMap, currentPartitionPlan);
+            }
+            else
+            {
+                currentLayoutMap = null;
+                currentPlanPreview = null;
+            }
+        }
+
+        private void MoveRegionSelection(int delta)
+        {
+            if (currentLayoutMap == null || currentLayoutMap.Regions.Count == 0)
+                return;
+
+            int count = currentLayoutMap.Regions.Count;
+            if (selectedRegionIndex < 0)
+                selectedRegionIndex = 0;
+            else
+                selectedRegionIndex = Math.Max(0, Math.Min(count - 1, selectedRegionIndex + delta));
+
+            if (selectedRegionIndex < regionScrollOffset)
+                regionScrollOffset = selectedRegionIndex;
+            if (selectedRegionIndex >= regionScrollOffset + 5)
+                regionScrollOffset = selectedRegionIndex - 4;
+
+            OnRegionSelected(selectedRegionIndex);
+        }
+
+        private void OnRegionSelected(int index)
+        {
+            if (currentLayoutMap == null || index < 0 || index >= currentLayoutMap.Regions.Count)
+                return;
+
+            selectedRegionIndex = index;
+            DiskRegion r = currentLayoutMap.Regions[index];
+            requestedSizeMegabytes = r.SizeMegabytes >= PartitionManagerEngine.MinZonderqMegabytes
+                ? r.SizeMegabytes
+                : PartitionManagerEngine.MinZonderqMegabytes;
+            lastDryRunSummary = string.Empty;
+            lastDryRunPassed = false;
+
+            if (r.IsUnallocated && r.SizeMegabytes >= PartitionManagerEngine.MinZonderqMegabytes)
+            {
+                SelectPartitionOperation(PartitionOperationKind.CreateInFreeSpace);
+            }
+            else if (r.IsEfiSystem)
+            {
+                currentPartitionPlan = new PartitionPlan { Operation = PartitionOperationKind.None };
+                RebuildPlanPreview();
+                SetStatus("Protected EFI System Partition (ESP) cannot be deleted or overwritten.", Warning);
+            }
+            else if (r.IsMounted)
+            {
+                currentPartitionPlan = new PartitionPlan { Operation = PartitionOperationKind.None };
+                RebuildPlanPreview();
+                SetStatus("Mounted partition (" + r.MountPoint + ") cannot be modified.", Danger);
+            }
+            else
+            {
+                // Never auto-arm destructive formatting on Swap or Foreign OS — wait for user action click!
+                currentPartitionPlan = new PartitionPlan { Operation = PartitionOperationKind.None };
+                RebuildPlanPreview();
+                string freeInfo = r.HasFreeSpaceInfo ? (" (" + PartitionManagerEngine.FormatSize(r.FreeMegabytes) + " free)") : string.Empty;
+                SetStatus("Selected Part #" + r.PartitionNumber + ": " + r.PartitionType + " / " + r.Filesystem +
+                    ", " + PartitionManagerEngine.FormatSize(r.SizeMegabytes) + freeInfo + ". Choose an action below.", Accent);
+            }
+        }
+
+        private void SelectPartitionOperation(PartitionOperationKind op)
+        {
+            if (selectedDiskIndex < 0 || selectedDiskIndex >= disks.Length || currentLayoutMap == null)
+                return;
+
+            lastDryRunSummary = string.Empty;
+            lastDryRunPassed = false;
+
+            if (op == PartitionOperationKind.EraseWholeDiskAutomatic)
+            {
+                currentPartitionPlan = new PartitionPlan
+                {
+                    Operation = PartitionOperationKind.EraseWholeDiskAutomatic,
+                    PreserveExistingEfiPartition = false
+                };
+                RebuildPlanPreview();
+                SetStatus("Selected: Erase Disk and Install ZonderqOS (Explicit confirmation required).", Warning);
+                return;
+            }
+
+            if (selectedRegionIndex < 0 || selectedRegionIndex >= currentLayoutMap.Regions.Count)
+            {
+                SetStatus("Select a partition or unallocated region first.", Warning);
+                return;
+            }
+
+            DiskRegion r = currentLayoutMap.Regions[selectedRegionIndex];
+            ulong clampedReq = requestedSizeMegabytes;
+            if (clampedReq < PartitionManagerEngine.MinZonderqMegabytes)
+                clampedReq = PartitionManagerEngine.MinZonderqMegabytes;
+            if (clampedReq > r.SizeMegabytes)
+                clampedReq = r.SizeMegabytes;
+            requestedSizeMegabytes = clampedReq;
+
+            currentPartitionPlan = new PartitionPlan
+            {
+                Operation = op,
+                TargetRegionStartLba = r.StartLba,
+                TargetRegionSectorCount = r.SectorCount,
+                RequestedSizeMegabytes = clampedReq,
+                FormatTargetAsFat32 = true,
+                PreserveExistingEfiPartition = true
+            };
+
+            RebuildPlanPreview();
+            if (currentPlanPreview != null && currentPlanPreview.IsValid)
+                SetStatus("Plan updated: " + op + " (" + PartitionManagerEngine.FormatSize(currentPlanPreview.ResolvedSizeMegabytes) + "). Click Dry Run or Continue.", Good);
+            else if (currentPlanPreview != null)
+                SetStatus(currentPlanPreview.ValidationError, Danger);
+        }
+
+        private void TryShrinkOrResizeSelectedRegion()
+        {
+            if (currentLayoutMap == null || selectedRegionIndex < 0 || selectedRegionIndex >= currentLayoutMap.Regions.Count)
+            {
+                SetStatus("Select a partition or unallocated space first to check Resize / Shrink.", Warning);
+                return;
+            }
+
+            DiskRegion r = currentLayoutMap.Regions[selectedRegionIndex];
+            ResizeCapabilityResult cap = PartitionManagerEngine.CheckOfflineResizeCapability(r);
+            if (!cap.CanResize || cap.IsBlocked)
+            {
+                SetStatus(cap.Reason, Danger);
+                return;
+            }
+
+            if (r.IsUnallocated)
+                SelectPartitionOperation(PartitionOperationKind.CreateInFreeSpace);
+            else
+                SelectPartitionOperation(PartitionOperationKind.DeleteAndCreateCustomSize);
+            SetStatus(cap.Reason + " Use slider or -1/+1 GiB to choose exact size.", Good);
+        }
+
+        private void AdjustRequestedSize(long deltaMegabytes)
+        {
+            if (currentLayoutMap == null || selectedRegionIndex < 0 || selectedRegionIndex >= currentLayoutMap.Regions.Count)
+                return;
+
+            DiskRegion r = currentLayoutMap.Regions[selectedRegionIndex];
+            if (r.SizeMegabytes < PartitionManagerEngine.MinZonderqMegabytes)
+                return;
+
+            long next = (long)requestedSizeMegabytes + deltaMegabytes;
+            if (next < (long)PartitionManagerEngine.MinZonderqMegabytes)
+                next = (long)PartitionManagerEngine.MinZonderqMegabytes;
+            if (next > (long)r.SizeMegabytes)
+                next = (long)r.SizeMegabytes;
+
+            requestedSizeMegabytes = (ulong)next;
+            if (currentPartitionPlan != null &&
+                (currentPartitionPlan.Operation == PartitionOperationKind.CreateInFreeSpace ||
+                 currentPartitionPlan.Operation == PartitionOperationKind.DeleteAndCreateCustomSize))
+            {
+                currentPartitionPlan.RequestedSizeMegabytes = requestedSizeMegabytes;
+                RebuildPlanPreview();
+            }
+            SetStatus("Target ZonderqOS size: " + PartitionManagerEngine.FormatSize(requestedSizeMegabytes) +
+                " of " + PartitionManagerEngine.FormatSize(r.SizeMegabytes), Accent);
+        }
+
+        private void RebuildPlanPreview()
+        {
+            if (selectedDiskIndex < 0 || selectedDiskIndex >= disks.Length || currentLayoutMap == null)
+            {
+                currentPlanPreview = null;
+                return;
+            }
+            currentPlanPreview = PartitionManagerEngine.BuildPlanPreview(disks[selectedDiskIndex], currentLayoutMap, currentPartitionPlan);
+        }
+
+        private void RunPartitionDryRun()
+        {
+            if (selectedDiskIndex < 0 || selectedDiskIndex >= disks.Length)
+            {
+                SetStatus("No target disk selected.", Danger);
+                return;
+            }
+
+            bool ok = PartitionManagerEngine.DryRunValidate(
+                disks[selectedDiskIndex],
+                currentPartitionPlan,
+                out PartitionPlanPreview dryPreview,
+                out string err);
+            currentPlanPreview = dryPreview;
+            lastDryRunPassed = ok;
+            lastDryRunSummary = ok
+                ? "DRY RUN PASS (0 bytes written): " + PartitionManagerEngine.FormatSize(dryPreview.ResolvedSizeMegabytes) + " ready."
+                : "DRY RUN BLOCKED: " + (err ?? "Invalid partition plan.");
+            SetStatus(lastDryRunSummary, ok ? Good : Danger);
+        }
+
         private void HandleInstallTypeMouse(int mx, int my, int cx, int cy, int cw, int ch)
         {
-            int cardX = cx + 24;
-            int cardW = cw - 48;
-            int card1Y = cy + 100;
-            int card2Y = cy + 174;
-            int card3Y = cy + 248;
+            int px = cx + 16;
+            int pw = cw - 32;
 
-            if (Hit(mx, my, cardX, card1Y, cardW, 68))
+            // Partition table rows (5 visible rows starting at cy + 178, rowH = 28)
+            int tableY = cy + 178;
+            int rowH = 28;
+            if (currentLayoutMap != null)
             {
-                installModeIndex = 0;
-                ApplyInstallModeSelection();
+                for (int row = 0; row < 5; row++)
+                {
+                    int idx = regionScrollOffset + row;
+                    if (idx >= currentLayoutMap.Regions.Count)
+                        break;
+                    if (Hit(mx, my, px, tableY + row * rowH, pw, rowH))
+                    {
+                        OnRegionSelected(idx);
+                        return;
+                    }
+                }
+            }
+
+            // Size slider & buttons row at cy + 332
+            int sliderY = cy + 332;
+            int trackX = px + 140;
+            int trackW = pw - 420;
+            if (trackW > 60 && Hit(mx, my, trackX, sliderY, trackW, 26) &&
+                currentLayoutMap != null && selectedRegionIndex >= 0 && selectedRegionIndex < currentLayoutMap.Regions.Count)
+            {
+                DiskRegion r = currentLayoutMap.Regions[selectedRegionIndex];
+                if (r.SizeMegabytes >= PartitionManagerEngine.MinZonderqMegabytes)
+                {
+                    ulong range = r.SizeMegabytes - PartitionManagerEngine.MinZonderqMegabytes;
+                    ulong frac = (ulong)Math.Max(0, Math.Min(trackW, mx - trackX));
+                    requestedSizeMegabytes = PartitionManagerEngine.MinZonderqMegabytes + (range * frac) / (ulong)trackW;
+                    if (currentPartitionPlan != null &&
+                        (currentPartitionPlan.Operation == PartitionOperationKind.CreateInFreeSpace ||
+                         currentPartitionPlan.Operation == PartitionOperationKind.DeleteAndCreateCustomSize))
+                    {
+                        currentPartitionPlan.RequestedSizeMegabytes = requestedSizeMegabytes;
+                        RebuildPlanPreview();
+                    }
+                    SetStatus("Target size set via slider: " + PartitionManagerEngine.FormatSize(requestedSizeMegabytes), Accent);
+                }
                 return;
             }
 
-            if (Hit(mx, my, cardX, card2Y, cardW, 68))
+            int btnRight = px + pw - 266;
+            if (Hit(mx, my, btnRight, sliderY, 62, 26)) { AdjustRequestedSize(-1024L); return; }
+            if (Hit(mx, my, btnRight + 68, sliderY, 62, 26)) { AdjustRequestedSize(1024L); return; }
+            if (Hit(mx, my, btnRight + 136, sliderY, 62, 26))
             {
-                installModeIndex = 1;
-                ApplyInstallModeSelection();
+                requestedSizeMegabytes = PartitionManagerEngine.MinZonderqMegabytes;
+                AdjustRequestedSize(0);
+                return;
+            }
+            if (Hit(mx, my, btnRight + 204, sliderY, 62, 26) && currentLayoutMap != null &&
+                selectedRegionIndex >= 0 && selectedRegionIndex < currentLayoutMap.Regions.Count)
+            {
+                requestedSizeMegabytes = currentLayoutMap.Regions[selectedRegionIndex].SizeMegabytes;
+                AdjustRequestedSize(0);
                 return;
             }
 
-            if (Hit(mx, my, cardX, card3Y, cardW, 68))
+            // Action toolbar at cy + 370 (6 buttons)
+            int actY = cy + 370;
+            int actW = (pw - 30) / 6;
+            if (Hit(mx, my, px, actY, actW, 34))
             {
-                installModeIndex = 2;
-                ApplyInstallModeSelection();
+                if (currentLayoutMap != null && selectedRegionIndex >= 0 && selectedRegionIndex < currentLayoutMap.Regions.Count)
+                {
+                    DiskRegion r = currentLayoutMap.Regions[selectedRegionIndex];
+                    SelectPartitionOperation(r.IsUnallocated
+                        ? PartitionOperationKind.CreateInFreeSpace
+                        : PartitionOperationKind.UseExistingPartition);
+                }
+                else
+                {
+                    SetStatus("Select a partition or free space region first.", Warning);
+                }
                 return;
             }
+            if (Hit(mx, my, px + (actW + 6) * 1, actY, actW, 34)) { TryShrinkOrResizeSelectedRegion(); return; }
+            if (Hit(mx, my, px + (actW + 6) * 2, actY, actW, 34)) { SelectPartitionOperation(PartitionOperationKind.DeleteOnly); return; }
+            if (Hit(mx, my, px + (actW + 6) * 3, actY, actW, 34)) { SelectPartitionOperation(PartitionOperationKind.FormatFat32Only); return; }
+            if (Hit(mx, my, px + (actW + 6) * 4, actY, actW, 34)) { SelectPartitionOperation(PartitionOperationKind.EraseWholeDiskAutomatic); return; }
+            if (Hit(mx, my, px + (actW + 6) * 5, actY, actW, 34)) { RunPartitionDryRun(); return; }
 
-            if (installModeIndex == 1)
-            {
-                int optY = cy + 324;
-                if (Hit(mx, my, cardX, optY, 280, 42))
-                {
-                    chosenLayout = InstallationPartitionLayout.DualEfiAndSystem;
-                    SetStatus("Advanced Layout: Dual Partition (64 MB EFI System + ZONDERQDATA).", Accent);
-                    return;
-                }
-                if (Hit(mx, my, cardX + 296, optY, 280, 42))
-                {
-                    chosenLayout = InstallationPartitionLayout.SingleSystemPartition;
-                    SetStatus("Advanced Layout: Single Unified FAT32 Partition (ZONDERQDATA).", Accent);
-                    return;
-                }
-                if (Hit(mx, my, cardX + 592, optY, 280, 42))
-                {
-                    zeroFillExtendedHeader = !zeroFillExtendedHeader;
-                    SetStatus(zeroFillExtendedHeader
-                        ? "Format Mode: Extended Header Wipe enabled (4096 sectors)."
-                        : "Format Mode: Standard Quick Partition & FAT32 Initialization.", Accent);
-                    return;
-                }
-            }
-            else if (installModeIndex == 2 && currentDualBootInfo != null)
-            {
-                int optY = cy + 324;
-                if (Hit(mx, my, cardX, optY, 420, 42))
-                {
-                    if (currentDualBootInfo.CanAllocateFromFreeSpace)
-                    {
-                        dualBootCandidateIndex = -1;
-                        chosenDualBootPartitionLba = 0UL;
-                        SetStatus("Dual-Boot Target: Using " + currentDualBootInfo.FreeSpaceMegabytes + " MB unallocated free space.", Good);
-                    }
-                    else
-                    {
-                        SetStatus("No unallocated free space >= 64 MB; select an existing partition on the right.", Warning);
-                    }
-                    return;
-                }
-                if (Hit(mx, my, cardX + 436, optY, 440, 42))
-                {
-                    int count = currentDualBootInfo.CandidateTargetPartitions.Count;
-                    if (count > 0)
-                    {
-                        dualBootCandidateIndex = (dualBootCandidateIndex + 1) % count;
-                        DualBootCandidatePartition cand = currentDualBootInfo.CandidateTargetPartitions[dualBootCandidateIndex];
-                        chosenDualBootPartitionLba = cand.StartLba;
-                        SetStatus("Dual-Boot Target Partition: Part #" + cand.PartitionNumber + " (LBA " + cand.StartLba + ", " + cand.SizeMegabytes + " MB, " + cand.FilesystemType + ").", Accent);
-                    }
-                    else
-                    {
-                        SetStatus("No eligible existing non-ESP partitions found on this disk.", Warning);
-                    }
-                    return;
-                }
-            }
-
-            int footerY = cy + ch - 52;
-            if (Hit(mx, my, cx + 16, footerY, 130, 38))
+            int footerY = cy + ch - 74;
+            if (Hit(mx, my, cx + 16, footerY, 130, 36))
             {
                 GoToScreen(ScreenSelectDisk);
             }
-            else if (Hit(mx, my, cx + cw - 226, footerY, 210, 38))
+            else if (Hit(mx, my, cx + cw - 226, footerY, 210, 36))
             {
                 OpenEraseConfirmationModal();
             }
@@ -827,11 +1051,18 @@ namespace ZonderqOS.GUI.Apps
                 return;
             }
 
+            RebuildPlanPreview();
+            if (currentPlanPreview == null || !currentPlanPreview.IsValid)
+            {
+                SetStatus(currentPlanPreview != null ? currentPlanPreview.ValidationError : "Select a partition action before continuing.", Danger);
+                return;
+            }
+
             Array.Clear(confirmDiskIdChars, 0, confirmDiskIdChars.Length);
             confirmDiskIdLength = 0;
             cachedConfirmDiskIdText = string.Empty;
             showEraseWarningModal = true;
-            SetStatus("Type " + selected.DiskId + " to confirm erasing all partitions on the selected disk.", Warning);
+            SetStatus("Review operation plan and type '" + selected.DiskId + "' to confirm.", Warning);
         }
 
         private void TryConfirmEraseModal()
@@ -848,9 +1079,36 @@ namespace ZonderqOS.GUI.Apps
                 return;
             }
 
+            if (currentPartitionPlan != null)
+                currentPartitionPlan.UserConfirmedDestructiveAction = true;
+
             showEraseWarningModal = false;
+
+            // Standalone DeleteOnly or FormatFat32Only executes immediately on confirmation and refreshes disk map
+            if (currentPartitionPlan != null &&
+                (currentPartitionPlan.Operation == PartitionOperationKind.DeleteOnly ||
+                 currentPartitionPlan.Operation == PartitionOperationKind.FormatFat32Only))
+            {
+                bool opOk = DiskFormattingEngine.PrepareDiskFromPartitionPlan(
+                    selected.IdentityToken,
+                    typed,
+                    currentPartitionPlan,
+                    dryRun: false,
+                    progressCallback: null,
+                    out _,
+                    out _,
+                    out string opErr);
+                RefreshHardwareAndDisks();
+                RefreshPartitionManagerForSelectedDisk();
+                SetStatus(opOk
+                    ? "Partition operation completed. Disk layout refreshed."
+                    : ("Partition operation failed: " + opErr),
+                    opOk ? Good : Danger);
+                return;
+            }
+
             GoToScreen(ScreenUserSetup);
-            SetStatus("Disk erase confirmed for " + selected.DiskId + ". Configure your user account.", Good);
+            SetStatus("Partition plan confirmed for " + selected.DiskId + ". Configure your user account.", Good);
         }
 
         private void TryBeginInstallation()
@@ -926,6 +1184,9 @@ namespace ZonderqOS.GUI.Apps
                 DualBootTargetPartitionStartLba = chosenLayout == InstallationPartitionLayout.DualBootAlongsideExistingOs
                     ? chosenDualBootPartitionLba
                     : 0UL,
+                CustomPartitionPlan = (currentPartitionPlan != null && currentPartitionPlan.Operation != PartitionOperationKind.None)
+                    ? currentPartitionPlan
+                    : null,
                 ZeroFillHeaderRegion = zeroFillExtendedHeader,
                 Username = username,
                 Hostname = hostname,
@@ -988,8 +1249,8 @@ namespace ZonderqOS.GUI.Apps
                     SetStatus("Select the destination disk for ZonderqOS installation.", Accent);
                     break;
                 case ScreenInstallType:
-                    RefreshDualBootInspectionForSelectedDisk();
-                    SetStatus("Choose installation mode and review disk layout.", Accent);
+                    RefreshPartitionManagerForSelectedDisk();
+                    SetStatus("Partition Manager: select a partition or free space, set size, and run Dry Run or Continue.", Accent);
                     break;
                 case ScreenUserSetup:
                     SetStatus("Create the primary administrator account and computer name.", Accent);
@@ -1276,200 +1537,300 @@ namespace ZonderqOS.GUI.Apps
             SmallTextRenderer.DrawClipped(canvas, string.IsNullOrWhiteSpace(val) ? "Unknown" : val, x + 108, y, Math.Max(40, w - 110), valCol);
         }
 
+        private static Color RegionColor(DiskRegion r)
+        {
+            if (r == null || r.IsUnallocated) return Color.FromArgb(64, 76, 90);
+            if (r.IsTargetZonderq) return Color.FromArgb(46, 184, 114);
+            if (r.IsEfiSystem) return Color.FromArgb(52, 132, 224);
+            if (r.IsLinuxSwap) return Color.FromArgb(224, 162, 54);
+            if (r.IsForeignOs && (r.Filesystem ?? string.Empty).StartsWith("EXT", StringComparison.OrdinalIgnoreCase))
+                return Color.FromArgb(132, 92, 214);
+            if (r.IsForeignOs) return Color.FromArgb(48, 172, 194);
+            return Color.FromArgb(88, 128, 168);
+        }
+
+        private void RenderDiskMapBar(Canvas canvas, int x, int y, int w, int h, string label, List<DiskRegion> regions, ulong totalMb)
+        {
+            ModernFontAtlas.DrawText(canvas, label, x, y + 3, ModernFontSize.Small, Muted, Surface);
+            int barX = x + 108;
+            int barW = Math.Max(40, w - 108);
+            UiPainter.RoundedPanel(canvas, barX, y, barW, h, 4, PanelAlt, Border);
+
+            if (regions == null || regions.Count == 0 || totalMb == 0)
+            {
+                ModernFontAtlas.DrawTextCentered(canvas, "No layout", barX, y + 4, barW, ModernFontSize.Small, Muted, PanelAlt);
+                return;
+            }
+
+            int curX = barX + 2;
+            int availW = barW - 4;
+            int innerH = h - 4;
+            for (int i = 0; i < regions.Count; i++)
+            {
+                DiskRegion r = regions[i];
+                int segW = (i == regions.Count - 1)
+                    ? Math.Max(8, (barX + barW - 2) - curX)
+                    : Math.Max(14, (int)((r.SizeMegabytes * (ulong)availW) / Math.Max(1UL, totalMb)));
+                if (curX + segW > barX + barW - 2)
+                    segW = Math.Max(1, (barX + barW - 2) - curX);
+                if (segW <= 0)
+                    break;
+
+                Color segCol = RegionColor(r);
+                canvas.DrawFilledRectangle(segCol, curX, y + 2, segW - 1, innerH);
+                if (segW >= 54)
+                {
+                    string tag = r.IsUnallocated ? "Free"
+                        : r.IsTargetZonderq ? "ZonderqOS"
+                        : r.IsEfiSystem ? "ESP"
+                        : r.IsLinuxSwap ? "Swap"
+                        : r.Filesystem;
+                    ModernFontAtlas.DrawTextClipped(canvas, tag + " " + PartitionManagerEngine.FormatSize(r.SizeMegabytes),
+                        curX + 4, y + 4, segW - 8, ModernFontSize.Small, Color.White, segCol);
+                }
+                curX += segW;
+            }
+        }
+
         private void RenderInstallTypeScreen(Canvas canvas, int cx, int cy, int cw, int ch)
         {
-            SmallTextRenderer.Draw(canvas, "INSTALLATION TYPE", cx + 24, cy + 62, TextColor);
-            SmallTextRenderer.Draw(canvas,
-                "Choose how ZonderqOS should prepare and partition the selected disk:",
-                cx + 24, cy + 80, Muted);
+            int px = cx + 16;
+            int pw = cw - 32;
 
-            int cardX = cx + 24;
-            int cardW = cw - 48;
+            DiskCatalogEntry d = (selectedDiskIndex >= 0 && selectedDiskIndex < disks.Length)
+                ? disks[selectedDiskIndex]
+                : null;
+            string header = d != null
+                ? ("PARTITION MANAGER - " + d.DiskId + " (" + d.Model + ", " + d.FormattedCapacity + ", " + d.PartitionTableType + ")")
+                : "PARTITION MANAGER";
+            ModernFontAtlas.DrawTextClipped(canvas, header, px, cy + 56, pw, ModernFontSize.Subheading, TextColor, Surface);
 
-            // Option 1: Erase Disk and Install ZonderqOS
-            bool opt1 = installModeIndex == 0;
-            canvas.DrawFilledRectangle(opt1 ? PanelSelected : Panel, cardX, cy + 100, cardW, 68);
-            canvas.DrawRectangle(opt1 ? Accent : Border, cardX, cy + 100, cardW, 68);
-            canvas.DrawFilledRectangle(opt1 ? Accent : Muted, cardX, cy + 100, 4, 68);
-            SmallTextRenderer.Draw(canvas,
-                (opt1 ? "[*] " : "[ ] ") + "1. Erase Disk and Install ZonderqOS (Recommended - Automatic)",
-                cardX + 18, cy + 112, TextColor);
-            SmallTextRenderer.Draw(canvas,
-                "Automatically removes all existing partitions on the selected disk, creates the EFI System Partition",
-                cardX + 42, cy + 132, Muted);
-            SmallTextRenderer.Draw(canvas,
-                "and ZonderqOS System Partition (FAT32 ZONDERQDATA), and installs Limine + BootGuard.",
-                cardX + 42, cy + 148, Muted);
+            // Visual Disk Layout Bars: BEFORE & AFTER (Live Preview)
+            ulong totalMb = currentLayoutMap != null && currentLayoutMap.TotalMegabytes > 0
+                ? currentLayoutMap.TotalMegabytes
+                : (d != null ? d.SizeMegabytes : 1UL);
+            RenderDiskMapBar(canvas, px, cy + 84, pw, 22, "BEFORE:",
+                currentLayoutMap != null ? currentLayoutMap.Regions : null, totalMb);
+            RenderDiskMapBar(canvas, px, cy + 112, pw, 22, "AFTER (PLAN):",
+                currentPlanPreview != null && currentPlanPreview.AfterRegions.Count > 0
+                    ? currentPlanPreview.AfterRegions
+                    : (currentLayoutMap != null ? currentLayoutMap.Regions : null), totalMb);
 
-            // Option 2: Advanced Installation
-            bool opt2 = installModeIndex == 1;
-            canvas.DrawFilledRectangle(opt2 ? PanelSelected : Panel, cardX, cy + 174, cardW, 68);
-            canvas.DrawRectangle(opt2 ? Accent : Border, cardX, cy + 174, cardW, 68);
-            canvas.DrawFilledRectangle(opt2 ? Accent : Muted, cardX, cy + 174, 4, 68);
-            SmallTextRenderer.Draw(canvas,
-                (opt2 ? "[*] " : "[ ] ") + "2. Advanced Installation (Custom Partition Layout & Wipe Policy)",
-                cardX + 18, cy + 186, TextColor);
-            SmallTextRenderer.Draw(canvas,
-                "Configure Dual-Partition (ESP + ZONDERQDATA) vs Single-Partition layout, or enable extended",
-                cardX + 42, cy + 206, Muted);
-            SmallTextRenderer.Draw(canvas,
-                "header zero-filling before formatting. Protected disks remain strictly locked.",
-                cardX + 42, cy + 222, Muted);
+            // Legend + Table Header
+            ModernFontAtlas.DrawTextClipped(canvas,
+                "Choose a partition or free space (Up/Down), set GiB size (Left/Right/Slider), Dry Run (D), Shrink check (R).",
+                px, cy + 140, pw, ModernFontSize.Small, Muted, Surface);
 
-            // Option 3: Dual-Boot Alongside Existing OS
-            bool opt3 = installModeIndex == 2;
-            canvas.DrawFilledRectangle(opt3 ? PanelSelected : Panel, cardX, cy + 248, cardW, 68);
-            canvas.DrawRectangle(opt3 ? Good : Border, cardX, cy + 248, cardW, 68);
-            canvas.DrawFilledRectangle(opt3 ? Good : Muted, cardX, cy + 248, 4, 68);
-            SmallTextRenderer.Draw(canvas,
-                (opt3 ? "[*] " : "[ ] ") + "3. Dual-Boot Alongside Existing OS (Preserve Kali Linux / Windows / ESP)",
-                cardX + 18, cy + 260, TextColor);
-            SmallTextRenderer.Draw(canvas,
-                "Preserves all existing OS partitions and shares the EFI System Partition. Allocates ZONDERQDATA from",
-                cardX + 42, cy + 280, Muted);
-            SmallTextRenderer.Draw(canvas,
-                "free space (or a selected partition) and adds Kali Linux / Windows / GRUB to the Limine boot menu.",
-                cardX + 42, cy + 296, Muted);
+            int hdrY = cy + 158;
+            canvas.DrawFilledRectangle(PanelAlt, px, hdrY, pw, 20);
+            canvas.DrawRectangle(Border, px, hdrY, pw, 20);
+            ModernFontAtlas.DrawText(canvas, "#", px + 8, hdrY + 3, ModernFontSize.Small, Muted, PanelAlt);
+            ModernFontAtlas.DrawText(canvas, "TYPE", px + 44, hdrY + 3, ModernFontSize.Small, Muted, PanelAlt);
+            ModernFontAtlas.DrawText(canvas, "FILESYSTEM", px + 210, hdrY + 3, ModernFontSize.Small, Muted, PanelAlt);
+            ModernFontAtlas.DrawText(canvas, "SIZE / FREE", px + 340, hdrY + 3, ModernFontSize.Small, Muted, PanelAlt);
+            ModernFontAtlas.DrawText(canvas, "STATUS", px + 530, hdrY + 3, ModernFontSize.Small, Muted, PanelAlt);
 
-            if (opt2)
+            // Partition & Unallocated Space Table (5 visible rows)
+            int tableY = cy + 178;
+            int rowH = 28;
+            canvas.DrawFilledRectangle(Panel, px, tableY, pw, rowH * 5);
+            canvas.DrawRectangle(Border, px, tableY, pw, rowH * 5);
+
+            if (currentLayoutMap != null && currentLayoutMap.Regions.Count > 0)
             {
-                int optY = cy + 324;
-                bool dual = chosenLayout == InstallationPartitionLayout.DualEfiAndSystem;
-                DrawButton(canvas, cardX, optY, 280, 42,
-                    dual ? "[*] Dual: ESP + ZONDERQDATA" : "[ ] Dual: ESP + ZONDERQDATA",
-                    null, dual ? Accent : Muted, dual);
-                DrawButton(canvas, cardX + 296, optY, 280, 42,
-                    !dual ? "[*] Single: ZONDERQDATA" : "[ ] Single: ZONDERQDATA",
-                    null, !dual ? Accent : Muted, !dual);
-                DrawButton(canvas, cardX + 592, optY, 280, 42,
-                    zeroFillExtendedHeader ? "[*] Extended Header Wipe" : "[ ] Quick Format (Default)",
-                    null, zeroFillExtendedHeader ? Warning : Good, false);
+                for (int row = 0; row < 5; row++)
+                {
+                    int idx = regionScrollOffset + row;
+                    if (idx >= currentLayoutMap.Regions.Count)
+                        break;
+                    DiskRegion r = currentLayoutMap.Regions[idx];
+                    int ry = tableY + row * rowH;
+                    bool sel = idx == selectedRegionIndex;
+                    Color rowBg = sel ? PanelSelected : ((row & 1) == 0 ? Panel : PanelAlt);
+                    canvas.DrawFilledRectangle(rowBg, px + 1, ry + 1, pw - 2, rowH - 2);
+                    canvas.DrawFilledRectangle(RegionColor(r), px + 1, ry + 1, 4, rowH - 2);
+                    if (sel)
+                        canvas.DrawRectangle(Accent, px + 1, ry + 1, pw - 2, rowH - 2);
+
+                    string numText = r.IsUnallocated ? "FREE" : ("P" + r.PartitionNumber);
+                    string sizeText = PartitionManagerEngine.FormatSize(r.SizeMegabytes);
+                    if (r.HasFreeSpaceInfo)
+                        sizeText += " (" + PartitionManagerEngine.FormatSize(r.FreeMegabytes) + " free)";
+                    Color stCol = r.IsEfiSystem || r.IsMounted ? Warning
+                        : r.IsUnallocated ? Good
+                        : r.IsLinuxSwap ? Accent
+                        : Muted;
+
+                    ModernFontAtlas.DrawText(canvas, numText, px + 8, ry + 7, ModernFontSize.Small, TextColor, rowBg);
+                    ModernFontAtlas.DrawTextClipped(canvas, r.PartitionType, px + 44, ry + 7, 160, ModernFontSize.Small, TextColor, rowBg);
+                    ModernFontAtlas.DrawTextClipped(canvas, r.Filesystem, px + 210, ry + 7, 124, ModernFontSize.Small, TextColor, rowBg);
+                    ModernFontAtlas.DrawTextClipped(canvas, sizeText, px + 340, ry + 7, 184, ModernFontSize.Small, TextColor, rowBg);
+                    ModernFontAtlas.DrawTextClipped(canvas, r.Status, px + 530, ry + 7, Math.Max(40, pw - 540), ModernFontSize.Small, stCol, rowBg);
+                }
             }
-            else if (opt3 && currentDualBootInfo != null)
+            else
             {
-                int optY = cy + 324;
-                bool useFree = dualBootCandidateIndex < 0 && currentDualBootInfo.CanAllocateFromFreeSpace;
-                string freeLabel = currentDualBootInfo.CanAllocateFromFreeSpace
-                    ? ((useFree ? "[*] " : "[ ] ") + "Free Space (" + currentDualBootInfo.FreeSpaceMegabytes + " MB)")
-                    : "[Unavailable] Free Space (< 64 MB)";
-                DrawButton(canvas, cardX, optY, 420, 42,
-                    freeLabel, null, useFree ? Good : Muted, useFree);
-
-                string partLabel;
-                bool usePart = dualBootCandidateIndex >= 0 && dualBootCandidateIndex < currentDualBootInfo.CandidateTargetPartitions.Count;
-                if (usePart)
-                {
-                    DualBootCandidatePartition cand = currentDualBootInfo.CandidateTargetPartitions[dualBootCandidateIndex];
-                    partLabel = "[*] Part #" + cand.PartitionNumber + " (" + cand.SizeMegabytes + " MB " + cand.FilesystemType + ") [Click to cycle]";
-                }
-                else if (currentDualBootInfo.CandidateTargetPartitions.Count > 0)
-                {
-                    partLabel = "[ ] Select Existing Partition (" + currentDualBootInfo.CandidateTargetPartitions.Count + " available)";
-                }
-                else
-                {
-                    partLabel = "[None] No Eligible Existing Partitions";
-                }
-                DrawButton(canvas, cardX + 436, optY, 440, 42,
-                    partLabel, null, usePart ? Accent : Muted, usePart);
+                ModernFontAtlas.DrawText(canvas, "No partitions or usable regions detected.", px + 16, tableY + 20, ModernFontSize.Body, Warning, Panel);
             }
 
-            // Target disk summary preview
-            if (selectedDiskIndex >= 0 && selectedDiskIndex < disks.Length)
+            // Size Slider & +/- GiB Controls
+            int sliderY = cy + 332;
+            ulong maxMb = (currentLayoutMap != null && selectedRegionIndex >= 0 && selectedRegionIndex < currentLayoutMap.Regions.Count)
+                ? currentLayoutMap.Regions[selectedRegionIndex].SizeMegabytes
+                : 0UL;
+            string sizeLabel = maxMb >= PartitionManagerEngine.MinZonderqMegabytes
+                ? ("Size: " + PartitionManagerEngine.FormatSize(requestedSizeMegabytes))
+                : "Size: N/A";
+            ModernFontAtlas.DrawTextClipped(canvas, sizeLabel, px, sliderY + 5, 134, ModernFontSize.Body, TextColor, Surface);
+
+            int trackX = px + 140;
+            int trackW = pw - 420;
+            if (trackW > 60)
             {
-                DiskCatalogEntry d = disks[selectedDiskIndex];
-                int sumY = cy + 378;
-                canvas.DrawFilledRectangle(PanelAlt, cardX, sumY, cardW, 84);
-                canvas.DrawRectangle(Border, cardX, sumY, cardW, 84);
-                SmallTextRenderer.Draw(canvas,
-                    "TARGET DISK: " + d.DiskId + " (" + d.Model + ", " + d.FormattedCapacity + ")",
-                    cardX + 16, sumY + 14, Warning);
-
-                string plannedDesc;
-                if (chosenLayout == InstallationPartitionLayout.DualBootAlongsideExistingOs)
+                UiPainter.RoundedPanel(canvas, trackX, sliderY + 7, trackW, 12, 4, PanelAlt, Border);
+                if (maxMb >= PartitionManagerEngine.MinZonderqMegabytes)
                 {
-                    string targetPartDesc = chosenDualBootPartitionLba == 0
-                        ? ("New FAT32 ZONDERQDATA in unallocated space (" + (currentDualBootInfo != null ? currentDualBootInfo.FreeSpaceMegabytes : 0) + " MB)")
-                        : ("Format existing partition @ LBA " + chosenDualBootPartitionLba + " as FAT32 ZONDERQDATA");
-                    plannedDesc = "DUAL-BOOT: Preserve foreign OS (" + (currentDualBootInfo != null ? currentDualBootInfo.DetectedOsSummary : "Auto") + ") | " + targetPartDesc;
+                    ulong range = Math.Max(1UL, maxMb - PartitionManagerEngine.MinZonderqMegabytes);
+                    ulong clamped = Math.Max(PartitionManagerEngine.MinZonderqMegabytes, Math.Min(maxMb, requestedSizeMegabytes));
+                    int fillW = (int)(((clamped - PartitionManagerEngine.MinZonderqMegabytes) * (ulong)(trackW - 4)) / range);
+                    if (fillW > 0)
+                        canvas.DrawFilledRectangle(Accent, trackX + 2, sliderY + 9, fillW, 8);
+                    int knobX = trackX + Math.Max(0, Math.Min(trackW - 10, fillW));
+                    UiPainter.RoundedFill(canvas, knobX, sliderY + 3, 10, 20, 3, Accent);
                 }
-                else if (chosenLayout == InstallationPartitionLayout.DualEfiAndSystem && d.SizeMegabytes >= DiskFormattingEngine.DualLayoutMinDiskMegabytes)
-                {
-                    plannedDesc = "Partition 1: 64 MB EFI System (FAT32 ZONDERQEFI)  |  Partition 2: ZonderqOS System (FAT32 ZONDERQDATA)";
-                }
-                else
-                {
-                    plannedDesc = "Partition 1: Full-Disk ZonderqOS System Partition (FAT32 ZONDERQDATA)";
-                }
-
-                SmallTextRenderer.DrawClipped(canvas,
-                    "PLANNED LAYOUT: " + plannedDesc,
-                    cardX + 16, sumY + 38, cardW - 32, TextColor);
-                SmallTextRenderer.Draw(canvas,
-                    "OTHER DISKS: All other connected disks remain untouched and protected.",
-                    cardX + 16, sumY + 60, Good);
             }
 
-            int footerY = cy + ch - 52;
-            DrawButton(canvas, cx + 16, footerY, 130, 38, "Back", null, Muted, false);
-            DrawButton(canvas, cx + cw - 226, footerY, 210, 38, "Continue", null, Warning, true);
+            int btnRight = px + pw - 266;
+            DrawButton(canvas, btnRight, sliderY, 62, 26, "-1 GiB", null, Accent, false);
+            DrawButton(canvas, btnRight + 68, sliderY, 62, 26, "+1 GiB", null, Accent, false);
+            DrawButton(canvas, btnRight + 136, sliderY, 62, 26, "Min", null, Muted, false);
+            DrawButton(canvas, btnRight + 204, sliderY, 62, 26, "Max", null, Muted, false);
+
+            // Action Toolbar (6 buttons)
+            int actY = cy + 370;
+            int actW = (pw - 30) / 6;
+            bool isUse = currentPartitionPlan != null &&
+                         (currentPartitionPlan.Operation == PartitionOperationKind.CreateInFreeSpace ||
+                          currentPartitionPlan.Operation == PartitionOperationKind.UseExistingPartition);
+            bool isResize = currentPartitionPlan != null && currentPartitionPlan.Operation == PartitionOperationKind.DeleteAndCreateCustomSize;
+            bool isDel = currentPartitionPlan != null && currentPartitionPlan.Operation == PartitionOperationKind.DeleteOnly;
+            bool isFmt = currentPartitionPlan != null && currentPartitionPlan.Operation == PartitionOperationKind.FormatFat32Only;
+            bool isErase = currentPartitionPlan != null && currentPartitionPlan.Operation == PartitionOperationKind.EraseWholeDiskAutomatic;
+
+            DrawButton(canvas, px, actY, actW, 34, "Use / Create", null, Good, isUse);
+            DrawButton(canvas, px + (actW + 6) * 1, actY, actW, 34, "Shrink / Resize", null, Accent, isResize);
+            DrawButton(canvas, px + (actW + 6) * 2, actY, actW, 34, "Delete Part", null, Warning, isDel);
+            DrawButton(canvas, px + (actW + 6) * 3, actY, actW, 34, "Format FAT32", null, Warning, isFmt);
+            DrawButton(canvas, px + (actW + 6) * 4, actY, actW, 34, "Erase Disk", null, Danger, isErase);
+            DrawButton(canvas, px + (actW + 6) * 5, actY, actW, 34, "Dry Run (0W)", null, lastDryRunPassed ? Good : Accent, lastDryRunPassed);
+
+            // Live Plan & Boot Impact Summary Box
+            int sumY = cy + 412;
+            UiPainter.RoundedPanel(canvas, px, sumY, pw, 62, 6, PanelAlt, Border);
+            if (currentPlanPreview != null && currentPlanPreview.IsValid)
+            {
+                string opLine = currentPlanPreview.OperationsSummary.Count > 0
+                    ? currentPlanPreview.OperationsSummary[0]
+                    : "Plan ready.";
+                ModernFontAtlas.DrawTextClipped(canvas, "PLAN: " + opLine, px + 12, sumY + 8, pw - 24, ModernFontSize.Small, TextColor, PanelAlt);
+                ModernFontAtlas.DrawTextClipped(canvas, "BOOT: " + currentPlanPreview.BootImpactSummary, px + 12, sumY + 26, pw - 24, ModernFontSize.Small, Accent, PanelAlt);
+                string warnLine = !string.IsNullOrEmpty(lastDryRunSummary)
+                    ? lastDryRunSummary
+                    : (currentPlanPreview.DataLossWarnings.Count > 0 ? currentPlanPreview.DataLossWarnings[0] : "No existing OS data will be modified.");
+                Color warnCol = !string.IsNullOrEmpty(lastDryRunSummary) ? (lastDryRunPassed ? Good : Danger)
+                    : (currentPlanPreview.IsDestructive ? Warning : Good);
+                ModernFontAtlas.DrawTextClipped(canvas, warnLine, px + 12, sumY + 44, pw - 24, ModernFontSize.Small, warnCol, PanelAlt);
+            }
+            else
+            {
+                string hint = currentPlanPreview != null && !string.IsNullOrEmpty(currentPlanPreview.ValidationError)
+                    ? currentPlanPreview.ValidationError
+                    : "Select a disk region above and choose an action (no partition is auto-selected).";
+                ModernFontAtlas.DrawTextClipped(canvas, hint, px + 12, sumY + 12, pw - 24, ModernFontSize.Small, Warning, PanelAlt);
+                ModernFontAtlas.DrawTextClipped(canvas,
+                    "Option: Erase Disk and Install ZonderqOS is available via 'Erase Disk' button with explicit confirmation.",
+                    px + 12, sumY + 34, pw - 24, ModernFontSize.Small, Muted, PanelAlt);
+            }
+
+            int footerY = cy + ch - 74;
+            DrawButton(canvas, cx + 16, footerY, 130, 36, "Back", null, Muted, false);
+            bool canContinue = currentPlanPreview != null && currentPlanPreview.IsValid;
+            DrawButton(canvas, cx + cw - 226, footerY, 210, 36, "Review & Confirm", null, canContinue ? Warning : Muted, canContinue);
         }
 
         private void RenderEraseWarningModal(Canvas canvas, int cx, int cy, int cw, int ch)
         {
-            int modalW = 680;
-            int modalH = 420;
+            int modalW = 700;
+            int modalH = 440;
             int modalX = cx + (cw - modalW) / 2;
             int modalY = cy + (ch - modalH) / 2;
 
-            canvas.DrawFilledRectangle(DangerBg, modalX, modalY, modalW, modalH);
-            canvas.DrawRectangle(Danger, modalX, modalY, modalW, modalH);
-            canvas.DrawFilledRectangle(Danger, modalX, modalY, modalW, 38);
+            bool fullErase = currentPartitionPlan != null &&
+                             currentPartitionPlan.Operation == PartitionOperationKind.EraseWholeDiskAutomatic;
+            Color hdrCol = fullErase || (currentPlanPreview != null && currentPlanPreview.IsDestructive) ? Danger : Accent;
 
-            SmallTextRenderer.Draw(canvas, "WARNING: ALL DATA WILL BE DELETED", modalX + 18, modalY + 12, TextColor);
+            canvas.DrawFilledRectangle(DangerBg, modalX, modalY, modalW, modalH);
+            canvas.DrawRectangle(hdrCol, modalX, modalY, modalW, modalH);
+            canvas.DrawFilledRectangle(hdrCol, modalX, modalY, modalW, 38);
+
+            string modalTitle = fullErase
+                ? "WARNING: ALL DATA WILL BE DELETED (Erase Disk and Install ZonderqOS)"
+                : "CONFIRM PARTITION PLAN & BOOT IMPACT";
+            ModernFontAtlas.DrawTextClipped(canvas, modalTitle, modalX + 18, modalY + 10, modalW - 36, ModernFontSize.Body, Color.White, hdrCol);
 
             DiskCatalogEntry d = (selectedDiskIndex >= 0 && selectedDiskIndex < disks.Length)
                 ? disks[selectedDiskIndex]
                 : null;
 
-            int ty = modalY + 54;
-            SmallTextRenderer.Draw(canvas, "You are about to erase the selected disk.", modalX + 24, ty, TextColor);
-            ty += 22;
-            SmallTextRenderer.Draw(canvas, "This operation will delete all existing partitions, operating systems,", modalX + 24, ty, TextColor);
-            ty += 20;
-            SmallTextRenderer.Draw(canvas, "applications, and personal files on this disk.", modalX + 24, ty, TextColor);
-            ty += 22;
-            SmallTextRenderer.Draw(canvas, "This action cannot be undone. Please verify that you have selected the correct disk.", modalX + 24, ty, Warning);
-
-            ty += 30;
-            canvas.DrawFilledRectangle(Panel, modalX + 24, ty, modalW - 48, 96);
-            canvas.DrawRectangle(Border, modalX + 24, ty, modalW - 48, 96);
+            int ty = modalY + 48;
             if (d != null)
             {
-                SmallTextRenderer.Draw(canvas, "Target Identifier:   " + d.DiskId + " (" + d.DeviceName + ")", modalX + 38, ty + 14, Warning);
-                SmallTextRenderer.Draw(canvas, "Model & Capacity:    " + d.Model + "  |  " + d.FormattedCapacity, modalX + 38, ty + 36, TextColor);
-                SmallTextRenderer.DrawClipped(canvas, "Existing Partitions: " + d.PartitionsSummary + " (" + d.FilesystemsSummary + ")",
-                    modalX + 38, ty + 58, modalW - 76, TextColor);
+                string warnSub = fullErase
+                    ? "You are about to erase the selected disk. This action cannot be undone."
+                    : ("Target Disk: " + d.DiskId + " (" + d.Model + ", " + d.FormattedCapacity + ", " + d.PartitionTableType + ")");
+                ModernFontAtlas.DrawTextClipped(canvas, warnSub, modalX + 22, ty, modalW - 44, ModernFontSize.Body, Warning, DangerBg);
             }
 
-            ty += 112;
-            string expectedId = d != null ? d.DiskId : "DISK-0";
-            SmallTextRenderer.Draw(canvas,
-                "Type '" + expectedId + "' below to confirm erasing this disk:",
-                modalX + 24, ty, TextColor);
+            ty += 26;
+            canvas.DrawFilledRectangle(Panel, modalX + 22, ty, modalW - 44, 152);
+            canvas.DrawRectangle(Border, modalX + 22, ty, modalW - 44, 152);
+            int ly = ty + 10;
+            if (currentPlanPreview != null)
+            {
+                for (int i = 0; i < currentPlanPreview.OperationsSummary.Count && i < 4; i++)
+                {
+                    ModernFontAtlas.DrawTextClipped(canvas, currentPlanPreview.OperationsSummary[i],
+                        modalX + 34, ly, modalW - 68, ModernFontSize.Small, TextColor, Panel);
+                    ly += 20;
+                }
+                for (int i = 0; i < currentPlanPreview.DataLossWarnings.Count && i < 2; i++)
+                {
+                    ModernFontAtlas.DrawTextClipped(canvas, "DATA: " + currentPlanPreview.DataLossWarnings[i],
+                        modalX + 34, ly, modalW - 68, ModernFontSize.Small, Warning, Panel);
+                    ly += 20;
+                }
+                ModernFontAtlas.DrawTextClipped(canvas, "BOOT: " + currentPlanPreview.BootImpactSummary,
+                    modalX + 34, ly, modalW - 68, ModernFontSize.Small, Accent, Panel);
+            }
 
-            int inputY = ty + 22;
-            canvas.DrawFilledRectangle(Surface, modalX + 24, inputY, 320, 36);
-            canvas.DrawRectangle(Accent, modalX + 24, inputY, 320, 36);
+            ty += 166;
+            string expectedId = d != null ? d.DiskId : "DISK-0";
+            ModernFontAtlas.DrawTextClipped(canvas,
+                "Type '" + expectedId + "' below to explicitly confirm this disk operation:",
+                modalX + 22, ty, modalW - 44, ModernFontSize.Body, TextColor, DangerBg);
+
+            int inputY = ty + 26;
+            canvas.DrawFilledRectangle(Surface, modalX + 22, inputY, 320, 36);
+            canvas.DrawRectangle(Accent, modalX + 22, inputY, 320, 36);
             string typed = cachedConfirmDiskIdText;
-            SmallTextRenderer.Draw(canvas, typed, modalX + 36, inputY + 11, TextColor);
-            SmallTextRenderer.Draw(canvas, "_", modalX + 36 + SmallTextRenderer.Width(typed), inputY + 11, Accent);
+            ModernFontAtlas.DrawText(canvas, typed + "_", modalX + 34, inputY + 10, ModernFontSize.Body, TextColor, Surface);
 
             bool confirmed = d != null && InstallerInputValidator.ValidateDiskConfirmation(d.DiskId, typed);
-            int btnY = modalY + modalH - 58;
-            DrawButton(canvas, modalX + 28, btnY, 180, 40, "Cancel", null, Muted, false);
-            DrawButton(canvas, modalX + modalW - 268, btnY, 240, 40, "Erase Disk and Install", null,
-                confirmed ? Danger : Muted, confirmed);
+            int btnY = modalY + modalH - 56;
+            DrawButton(canvas, modalX + 24, btnY, 180, 40, "Cancel", null, Muted, false);
+            string confirmLabel = fullErase ? "Erase Disk and Install" : "Confirm & Continue";
+            DrawButton(canvas, modalX + modalW - 268, btnY, 244, 40, confirmLabel, null,
+                confirmed ? hdrCol : Muted, confirmed);
         }
 
         private void RenderUserSetupScreen(Canvas canvas, int cx, int cy, int cw, int ch)
