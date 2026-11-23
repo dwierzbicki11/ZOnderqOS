@@ -21,6 +21,7 @@ namespace ZonderqOS
     {
         internal int AdapterIndex { get; set; } = -1;
         public string Name { get; internal set; } = "Unavailable";
+        public string InterfaceKind { get; internal set; } = "Ethernet";
         public string MacAddress { get; internal set; } = "--";
         public bool LinkUp { get; internal set; }
         public bool Ready { get; internal set; }
@@ -28,6 +29,16 @@ namespace ZonderqOS
         public string SubnetMask { get; internal set; } = "0.0.0.0";
         public string DefaultGateway { get; internal set; } = "0.0.0.0";
         public string DnsServer { get; internal set; } = "0.0.0.0";
+        public bool DhcpEnabled { get; internal set; }
+        public string DhcpServer { get; internal set; } = "0.0.0.0";
+        public uint DhcpLeaseSeconds { get; internal set; }
+        public uint DhcpRemainingSeconds { get; internal set; }
+        public long RxPackets { get; internal set; }
+        public long TxPackets { get; internal set; }
+        public long RxBytes { get; internal set; }
+        public long TxBytes { get; internal set; }
+        public long RxErrors { get; internal set; }
+        public long TxErrors { get; internal set; }
     }
 
     /// <summary>
@@ -48,6 +59,75 @@ namespace ZonderqOS
         private static int autoConfigStarted;
         private static int hotplugDhcpInFlight;
         private static volatile bool bootInitialized;
+        private static long totalRxPackets;
+        private static long totalTxPackets;
+        private static long totalRxBytes;
+        private static long totalTxBytes;
+        private static long totalRxErrors;
+        private static long totalTxErrors;
+
+        public static long TotalRxPackets => Interlocked.Read(ref totalRxPackets);
+        public static long TotalTxPackets => Interlocked.Read(ref totalTxPackets);
+        public static long TotalRxBytes => Interlocked.Read(ref totalRxBytes);
+        public static long TotalTxBytes => Interlocked.Read(ref totalTxBytes);
+        public static long TotalRxErrors => Interlocked.Read(ref totalRxErrors);
+        public static long TotalTxErrors => Interlocked.Read(ref totalTxErrors);
+
+        public static void RecordRx(int bytes, bool ok = true)
+        {
+            if (ok)
+            {
+                Interlocked.Increment(ref totalRxPackets);
+                if (bytes > 0)
+                    Interlocked.Add(ref totalRxBytes, bytes);
+            }
+            else
+            {
+                Interlocked.Increment(ref totalRxErrors);
+            }
+        }
+
+        public static void RecordTx(int bytes, bool ok = true)
+        {
+            if (ok)
+            {
+                Interlocked.Increment(ref totalTxPackets);
+                if (bytes > 0)
+                    Interlocked.Add(ref totalTxBytes, bytes);
+            }
+            else
+            {
+                Interlocked.Increment(ref totalTxErrors);
+            }
+        }
+
+        public static string FormatTrafficCounters(long rxPackets, long rxBytes, long rxErrors,
+            long txPackets, long txBytes, long txErrors)
+        {
+            return "RX: " + rxPackets + " pkts (" + FormatTrafficBytes(rxBytes) + ", " + rxErrors + " err) | " +
+                   "TX: " + txPackets + " pkts (" + FormatTrafficBytes(txBytes) + ", " + txErrors + " err)";
+        }
+
+        public static string GetTrafficCountersSummary()
+        {
+            var dev = activeDevice;
+            if (dev != null)
+            {
+                return FormatTrafficCounters(dev.RxPackets, dev.RxBytes, dev.RxErrors,
+                    dev.TxPackets, dev.TxBytes, dev.TxErrors);
+            }
+            return FormatTrafficCounters(TotalRxPackets, TotalRxBytes, TotalRxErrors,
+                TotalTxPackets, TotalTxBytes, TotalTxErrors);
+        }
+
+        private static string FormatTrafficBytes(long bytes)
+        {
+            if (bytes < 1024L)
+                return Math.Max(0L, bytes) + " B";
+            if (bytes < 1024L * 1024L)
+                return (bytes / 1024L) + " KiB";
+            return (bytes / (1024L * 1024L)) + " MiB";
+        }
 
         static Network()
         {
@@ -334,6 +414,118 @@ namespace ZonderqOS
 #endif
         }
 
+        public static bool RenewDhcp()
+        {
+#if ZONDERQ_NETWORK_DISABLED
+            return false;
+#else
+            if (!CanMutateNetworkConfig("renew-dhcp", out string authErr))
+            {
+                lastStatusMessage = authErr;
+                WriteMessage.WriteError(authErr, "NET");
+                return false;
+            }
+
+            lock (Sync)
+            {
+                try
+                {
+                    if (!EnsureInitializedAdapterLocked(out NetworkAdapter adapter, out string err))
+                    {
+                        lastStatusMessage = err;
+                        WriteMessage.WriteError(err, "NET");
+                        return false;
+                    }
+
+                    if (!adapter.Ready || !adapter.LinkUp)
+                    {
+                        lastStatusMessage = "Adapter '" + adapter.Name + "' link is down.";
+                        WriteMessage.WriteError(lastStatusMessage, "NET");
+                        return false;
+                    }
+
+                    lastStatusMessage = "Renewing DHCP lease (RFC 2131)...";
+                    bool ok = ZonderqDhcpClient.TryRenewLease(adapter, out DhcpReplyInfo lease, out string dhcpErr);
+                    IPConfig cfg = adapter.IPConfig;
+                    if (!ok || cfg == null || cfg.Address == null || cfg.Address.IsZero)
+                    {
+                        lastStatusMessage = string.IsNullOrEmpty(dhcpErr)
+                            ? "DHCP renewal failed or timed out."
+                            : dhcpErr;
+                        RefreshDevicesLocked();
+                        WriteMessage.WriteError(lastStatusMessage, "NET");
+                        return false;
+                    }
+
+                    EnsureDnsConfiguredLocked(cfg.DefaultGateway?.ToString());
+                    RefreshDevicesLocked();
+                    uint remSec = ZonderqDhcpClient.GetRemainingLeaseSeconds();
+                    lastStatusMessage = "DHCP lease renewed: " + currentAddress + " (" + remSec + "s remaining)";
+                    if (activeDevice != null)
+                    {
+                        WriteMessage.WriteOK("DHCP lease renewed (" + activeDevice.Name + "): IP=" + currentAddress +
+                            " Mask=" + activeDevice.SubnetMask + " GW=" + activeDevice.DefaultGateway +
+                            " DNS=" + activeDns + " Lease=" + remSec + "s", "NET");
+                    }
+                    return true;
+                }
+                catch (Exception ex)
+                {
+                    lastStatusMessage = "DHCP renew error: " + ex.Message;
+                    WriteMessage.WriteError(lastStatusMessage, "NET");
+                    return false;
+                }
+            }
+#endif
+        }
+
+        public static bool ReleaseDhcp()
+        {
+#if ZONDERQ_NETWORK_DISABLED
+            return false;
+#else
+            if (!CanMutateNetworkConfig("release-dhcp", out string authErr))
+            {
+                lastStatusMessage = authErr;
+                WriteMessage.WriteError(authErr, "NET");
+                return false;
+            }
+
+            lock (Sync)
+            {
+                try
+                {
+                    if (!EnsureInitializedAdapterLocked(out NetworkAdapter adapter, out string err))
+                    {
+                        lastStatusMessage = err;
+                        WriteMessage.WriteError(err, "NET");
+                        return false;
+                    }
+
+                    string prevIp = currentAddress;
+                    bool ok = ZonderqDhcpClient.TryReleaseLease(adapter, out string relErr);
+                    RefreshDevicesLocked();
+                    if (!ok)
+                    {
+                        lastStatusMessage = string.IsNullOrEmpty(relErr) ? "DHCP release failed." : relErr;
+                        WriteMessage.WriteError(lastStatusMessage, "NET");
+                        return false;
+                    }
+
+                    lastStatusMessage = "DHCP lease released (was " + prevIp + ").";
+                    WriteMessage.WriteOK("DHCP lease released on " + (activeDevice?.Name ?? adapter.Name) + " (was " + prevIp + ").", "NET");
+                    return true;
+                }
+                catch (Exception ex)
+                {
+                    lastStatusMessage = "DHCP release error: " + ex.Message;
+                    WriteMessage.WriteError(lastStatusMessage, "NET");
+                    return false;
+                }
+            }
+#endif
+        }
+
 #if !ZONDERQ_NETWORK_DISABLED
         private static bool ConfigureDhcpInternalLocked(bool logToConsole)
         {
@@ -548,11 +740,16 @@ namespace ZonderqOS
             {
                 NetworkDeviceInfo d = devices[i];
                 bool isActive = d == activeDevice;
-                CommandIO.WriteLine("  [" + i + "] " + d.Name + (isActive ? " (ACTIVE)" : ""));
+                CommandIO.WriteLine("  [" + i + "] " + d.Name + " [" + d.InterfaceKind + "]" + (isActive ? " (ACTIVE)" : ""));
                 CommandIO.WriteLine("      MAC:     " + d.MacAddress);
                 CommandIO.WriteLine("      State:   " + (d.Ready ? "READY" : "NOT READY") + " / LINK " + (d.LinkUp ? "UP" : "DOWN"));
                 CommandIO.WriteLine("      IPv4:    " + d.IpAddress + "  Mask: " + d.SubnetMask);
                 CommandIO.WriteLine("      Gateway: " + d.DefaultGateway + "  DNS: " + d.DnsServer);
+                if (d.DhcpEnabled && d.DhcpLeaseSeconds > 0)
+                {
+                    CommandIO.WriteLine("      DHCP:    Server=" + d.DhcpServer + "  Lease=" + d.DhcpRemainingSeconds + "s / " + d.DhcpLeaseSeconds + "s");
+                }
+                CommandIO.WriteLine("      Traffic: " + FormatTrafficCounters(d.RxPackets, d.RxBytes, d.RxErrors, d.TxPackets, d.TxBytes, d.TxErrors));
             }
             CommandIO.WriteLine("  Status: " + lastStatusMessage);
             string usbDiag = ZonderqOS.Hardware.UsbTethering.UsbTetheringDriver.GetDiagnosticsSummary();
@@ -875,18 +1072,39 @@ namespace ZonderqOS
                 string ip = cfg != null && cfg.Address != null && !cfg.Address.IsZero ? cfg.Address.ToString() : "0.0.0.0";
                 string mask = cfg != null && cfg.SubnetMask != null && !cfg.SubnetMask.IsZero ? cfg.SubnetMask.ToString() : "0.0.0.0";
                 string gw = cfg != null && cfg.DefaultGateway != null && !cfg.DefaultGateway.IsZero ? cfg.DefaultGateway.ToString() : "0.0.0.0";
+                string rawName = string.IsNullOrEmpty(a.Name) ? ("nic" + i) : a.Name;
+                bool isUsbNet = rawName.StartsWith("usbnet", StringComparison.OrdinalIgnoreCase);
+                string kind = isUsbNet ? "USB Tethering" :
+                              (rawName.IndexOf("virtio", StringComparison.OrdinalIgnoreCase) >= 0 ? "VirtIO Ethernet" : "Ethernet (PCI)");
+
+                DhcpReplyInfo lease = ZonderqDhcpClient.ActiveLease;
+                bool hasDhcpLease = SystemSettings.NetworkUseDhcp && lease != null && ip != "0.0.0.0";
+                string dhcpSrv = hasDhcpLease && lease.HasServerId
+                    ? ZonderqDhcpProtocol.FormatIpv4(lease.ServerId)
+                    : gw;
 
                 var info = new NetworkDeviceInfo
                 {
                     AdapterIndex = i,
-                    Name = string.IsNullOrEmpty(a.Name) ? ("nic" + i) : a.Name,
+                    Name = rawName,
+                    InterfaceKind = kind,
                     MacAddress = a.MacAddress != null ? a.MacAddress.ToString() : "--",
                     LinkUp = a.LinkUp,
                     Ready = a.Ready,
                     IpAddress = ip,
                     SubnetMask = mask,
                     DefaultGateway = gw,
-                    DnsServer = dnsText
+                    DnsServer = dnsText,
+                    DhcpEnabled = SystemSettings.NetworkUseDhcp,
+                    DhcpServer = dhcpSrv,
+                    DhcpLeaseSeconds = hasDhcpLease ? lease.LeaseSeconds : 0,
+                    DhcpRemainingSeconds = hasDhcpLease ? ZonderqDhcpClient.GetRemainingLeaseSeconds() : 0,
+                    RxPackets = TotalRxPackets,
+                    TxPackets = TotalTxPackets,
+                    RxBytes = TotalRxBytes,
+                    TxBytes = TotalTxBytes,
+                    RxErrors = TotalRxErrors,
+                    TxErrors = TotalTxErrors
                 };
 
                 devices.Add(info);

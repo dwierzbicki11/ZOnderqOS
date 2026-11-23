@@ -41,6 +41,8 @@ class TestNetworkHttpsOtaContracts(unittest.TestCase):
         self.assertIn('RequireRoot("static")', cmd_ip)
         self.assertIn('RequireRoot("dhcp")', cmd_ip)
         self.assertIn('RequireRoot("dhcp")', cmd_net)
+        self.assertIn('RequireRoot("renew")', cmd_net)
+        self.assertIn('RequireRoot("release")', cmd_net)
         self.assertIn('RequireRoot("device")', cmd_net)
 
     def test_manifest_arch_tracks_kernel_build_info_and_settings_opens_network_center(self):
@@ -48,6 +50,18 @@ class TestNetworkHttpsOtaContracts(unittest.TestCase):
         settings = (ROOT / "source/GUI/Application/SettingsApp.cs").read_text(encoding="utf-8")
         self.assertIn("ExpectedArchitecture = KernelBuildInfo.Architecture;", manifest)
         self.assertIn("new NetworkCenterApp(", settings)
+
+    def test_crypto_random_is_fail_closed_without_weak_stopwatch_rtc_guid_fallbacks(self):
+        rng = (ROOT / "source/Core/Networking/CryptoRandom.cs").read_text(encoding="utf-8")
+        tls = (ROOT / "source/Core/Networking/ManagedTlsClient.cs").read_text(encoding="utf-8")
+        self.assertIn("HasHardwareRngInstruction", rng)
+        self.assertIn("ValidateEntropySample", rng)
+        self.assertIn("throw new CryptographicException", rng)
+        self.assertNotIn("Stopwatch.GetTimestamp()", rng)
+        self.assertNotIn("DateTime.UtcNow.Ticks", rng)
+        self.assertNotIn("Guid.NewGuid()", rng)
+        self.assertIn("CryptoRandom.EnsureVerifiedCsprng();", tls)
+
 
 
 if __name__ == "__main__":

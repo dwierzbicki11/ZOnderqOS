@@ -375,6 +375,23 @@ namespace UsbTetheringSmoke
             Assert(!ZonderqDhcpProtocol.TryParseReplyEthernetFrame(offerEth, mac, xid + 1, out _), "Accepted wrong XID");
             byte[] otherMac = { 0x02, 0x5A, 0x51, 0x00, 0x00, 0x01 };
             Assert(!ZonderqDhcpProtocol.TryParseReplyEthernetFrame(offerEth, otherMac, xid, out _), "Accepted wrong MAC");
+
+            // 5. DHCPREQUEST RENEW frame (ciaddr at BOOTP offset 12..15 set to clientIp, Option 53 = 3)
+            byte[] renewFrame = new byte[ZonderqDhcpProtocol.FullEthernetFrameSize];
+            int renewLen = ZonderqDhcpProtocol.BuildRenewRequestEthernetFrame(mac, xid + 10, 6, offeredIp, serverId, renewFrame);
+            Assert(renewLen == 342, "Expected 342-byte DHCP RENEW frame");
+            Assert(ZonderqDhcpProtocol.ComputeChecksum(renewFrame.AsSpan(14, 20)) == 0, "Invalid RENEW IPv4 checksum");
+            Assert(renewFrame[42 + 12] == 192 && renewFrame[42 + 13] == 168 && renewFrame[42 + 14] == 42 && renewFrame[42 + 15] == 155,
+                "RENEW frame must populate ciaddr with active client IP");
+
+            // 6. DHCPRELEASE frame (ciaddr populated, Option 53 = MsgRelease (7), Option 54 = serverId)
+            byte[] releaseFrame = new byte[ZonderqDhcpProtocol.FullEthernetFrameSize];
+            int relLen = ZonderqDhcpProtocol.BuildReleaseEthernetFrame(mac, xid + 20, offeredIp, serverId, releaseFrame);
+            Assert(relLen == 342, "Expected 342-byte DHCPRELEASE frame");
+            Assert(ZonderqDhcpProtocol.ComputeChecksum(releaseFrame.AsSpan(14, 20)) == 0, "Invalid RELEASE IPv4 checksum");
+            Assert(releaseFrame[42 + 12] == 192 && releaseFrame[42 + 15] == 155, "RELEASE frame must populate ciaddr");
+            Assert(releaseFrame[42 + 240] == 53 && releaseFrame[42 + 242] == ZonderqDhcpProtocol.MsgRelease,
+                "RELEASE frame must carry Option 53 = MsgRelease (7)");
         }
     }
 }

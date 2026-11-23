@@ -6,15 +6,17 @@ namespace ZonderqOS.Commands
     public class CmdNetwork : ICommand
     {
         public string Name { get; } = "net";
-        public string Description { get; } = "Network management: net [info | dhcp | dns <domain> | tcp <host> <port> | udp <ip> <port> <msg> | selftest | asus | device <id>]";
+        public string Description { get; } = "Network management: net [info | dhcp | renew | release | dns <domain> | tcp <host> <port> | udp <ip> <port> <msg> | selftest | asus | device <id>]";
 
         public void Execute(string[] args, ref string currentPath)
         {
             if (args.Length < 2)
             {
                 CommandIO.WriteLine("Usage:");
-                CommandIO.WriteLine("  net info                         - Show network interface status");
-                CommandIO.WriteLine("  net dhcp                         - DHCP configuration for the active network adapter");
+                CommandIO.WriteLine("  net info                         - Show network interface status and traffic counters");
+                CommandIO.WriteLine("  net dhcp                         - Acquire DHCPv4 lease for the active network adapter");
+                CommandIO.WriteLine("  net renew                        - Renew active DHCPv4 lease (RFC 2131 RENEWING)");
+                CommandIO.WriteLine("  net release                      - Release active DHCPv4 lease (RFC 2131 DHCPRELEASE)");
                 CommandIO.WriteLine("  net dns <domain>                 - Resolve domain name");
                 CommandIO.WriteLine("  net tcp <host> <port>            - Test TCP connection and clean teardown");
                 CommandIO.WriteLine("  net udp <ip> <port> <message>    - Send a UDP packet");
@@ -29,6 +31,7 @@ namespace ZonderqOS.Commands
             switch (subCommand)
             {
                 case "info":
+                case "diag":
                     Network.ShowInterfaceInfo();
                     CommandIO.LastCommandSuccess = Network.ActiveDevice != null;
                     return;
@@ -37,6 +40,18 @@ namespace ZonderqOS.Commands
                     if (!RequireRoot("dhcp"))
                         return;
                     CommandIO.LastCommandSuccess = Network.ConfigureDhcp();
+                    return;
+
+                case "renew":
+                    if (!RequireRoot("renew"))
+                        return;
+                    CommandIO.LastCommandSuccess = Network.RenewDhcp();
+                    return;
+
+                case "release":
+                    if (!RequireRoot("release"))
+                        return;
+                    CommandIO.LastCommandSuccess = Network.ReleaseDhcp();
                     return;
 
                 case "dns":

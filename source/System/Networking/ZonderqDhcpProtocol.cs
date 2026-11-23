@@ -12,6 +12,8 @@ namespace ZonderqOS.SystemCore.Networking
         public byte[] Gateway { get; set; } = new byte[4];
         public byte[] DnsServer { get; set; } = new byte[4];
         public uint LeaseSeconds { get; set; }
+        public uint RenewalSeconds { get; set; }
+        public uint RebindingSeconds { get; set; }
         public bool HasServerId { get; set; }
         public bool HasGateway { get; set; }
         public bool HasDnsServer { get; set; }
@@ -45,6 +47,7 @@ namespace ZonderqOS.SystemCore.Networking
         public const byte MsgRequest = 3;
         public const byte MsgAck = 5;
         public const byte MsgNak = 6;
+        public const byte MsgRelease = 7;
 
         public const byte OptPad = 0;
         public const byte OptSubnetMask = 1;
@@ -56,6 +59,8 @@ namespace ZonderqOS.SystemCore.Networking
         public const byte OptMessageType = 53;
         public const byte OptServerId = 54;
         public const byte OptParamRequestList = 55;
+        public const byte OptRenewalTime = 58;
+        public const byte OptRebindingTime = 59;
         public const byte OptClientId = 61;
         public const byte OptEnd = 255;
 
@@ -147,6 +152,95 @@ namespace ZonderqOS.SystemCore.Networking
             bootp[opt] = OptEnd;
 
             WrapBroadcastUdpIpv4Ethernet(outFrame, clientMac, (ushort)((xid + 1) & 0xFFFF));
+            return FullEthernetFrameSize;
+        }
+
+        /// <summary>
+        /// Builds an RFC 2131 RENEWING / REBINDING DHCPREQUEST Ethernet frame where the client
+        /// already holds an active IPv4 lease (ciaddr populated at BOOTP offset 12..15, no Option 50).
+        /// </summary>
+        public static int BuildRenewRequestEthernetFrame(ReadOnlySpan<byte> clientMac, uint xid,
+            ushort elapsedSecs, ReadOnlySpan<byte> clientIp, ReadOnlySpan<byte> serverId, Span<byte> outFrame)
+        {
+            if (clientMac.Length < 6 || clientIp.Length < 4 || IsZeroIpv4(clientIp) || outFrame.Length < FullEthernetFrameSize)
+                return 0;
+
+            Span<byte> bootp = outFrame.Slice(EthernetHeaderSize + Ipv4HeaderSize + UdpHeaderSize, BootpPayloadSize);
+            WriteBootpHeader(bootp, clientMac, xid, elapsedSecs);
+            // RFC 2131 §4.3.6: ciaddr MUST be filled in with client's IP address during RENEWING/REBINDING
+            clientIp.Slice(0, 4).CopyTo(bootp.Slice(12, 4));
+
+            int opt = 240;
+            // Option 53: DHCP Message Type = REQUEST (3)
+            bootp[opt++] = OptMessageType;
+            bootp[opt++] = 1;
+            bootp[opt++] = MsgRequest;
+
+            // Option 61: Client Identifier = Ethernet (1) + 6-byte MAC
+            bootp[opt++] = OptClientId;
+            bootp[opt++] = 7;
+            bootp[opt++] = 1;
+            clientMac.Slice(0, 6).CopyTo(bootp.Slice(opt, 6));
+            opt += 6;
+
+            // Option 55: Parameter Request List
+            bootp[opt++] = OptParamRequestList;
+            bootp[opt++] = 5;
+            bootp[opt++] = OptSubnetMask;
+            bootp[opt++] = OptRouter;
+            bootp[opt++] = OptDns;
+            bootp[opt++] = OptDomainName;
+            bootp[opt++] = OptLeaseTime;
+
+            // Option 255: END
+            bootp[opt] = OptEnd;
+
+            WrapBroadcastUdpIpv4Ethernet(outFrame, clientMac, (ushort)((xid + 2) & 0xFFFF));
+            return FullEthernetFrameSize;
+        }
+
+        /// <summary>
+        /// Builds an RFC 2131 DHCPRELEASE (Message Type 7) Ethernet frame so the client can
+        /// cleanly relinquish its active IPv4 lease back to the DHCP server.
+        /// </summary>
+        public static int BuildReleaseEthernetFrame(ReadOnlySpan<byte> clientMac, uint xid,
+            ReadOnlySpan<byte> clientIp, ReadOnlySpan<byte> serverId, Span<byte> outFrame)
+        {
+            if (clientMac.Length < 6 || clientIp.Length < 4 || IsZeroIpv4(clientIp) || outFrame.Length < FullEthernetFrameSize)
+                return 0;
+
+            Span<byte> bootp = outFrame.Slice(EthernetHeaderSize + Ipv4HeaderSize + UdpHeaderSize, BootpPayloadSize);
+            WriteBootpHeader(bootp, clientMac, xid, 0);
+            // DHCPRELEASE does not require broadcast replies; clear flags and set ciaddr
+            WriteBeU16(bootp, 10, 0x0000);
+            clientIp.Slice(0, 4).CopyTo(bootp.Slice(12, 4));
+
+            int opt = 240;
+            // Option 53: DHCP Message Type = RELEASE (7)
+            bootp[opt++] = OptMessageType;
+            bootp[opt++] = 1;
+            bootp[opt++] = MsgRelease;
+
+            // Option 54: Server Identifier
+            if (serverId.Length >= 4 && !IsZeroIpv4(serverId))
+            {
+                bootp[opt++] = OptServerId;
+                bootp[opt++] = 4;
+                serverId.Slice(0, 4).CopyTo(bootp.Slice(opt, 4));
+                opt += 4;
+            }
+
+            // Option 61: Client Identifier = Ethernet (1) + 6-byte MAC
+            bootp[opt++] = OptClientId;
+            bootp[opt++] = 7;
+            bootp[opt++] = 1;
+            clientMac.Slice(0, 6).CopyTo(bootp.Slice(opt, 6));
+            opt += 6;
+
+            // Option 255: END
+            bootp[opt] = OptEnd;
+
+            WrapBroadcastUdpIpv4Ethernet(outFrame, clientMac, (ushort)((xid + 3) & 0xFFFF));
             return FullEthernetFrameSize;
         }
 
@@ -281,7 +375,23 @@ namespace ZonderqOS.SystemCore.Networking
                         if (len >= 4)
                             parsed.LeaseSeconds = ReadBeU32(optData, 0);
                         break;
+                    case OptRenewalTime:
+                        if (len >= 4)
+                            parsed.RenewalSeconds = ReadBeU32(optData, 0);
+                        break;
+                    case OptRebindingTime:
+                        if (len >= 4)
+                            parsed.RebindingSeconds = ReadBeU32(optData, 0);
+                        break;
                 }
+            }
+
+            if (parsed.LeaseSeconds > 0)
+            {
+                if (parsed.RenewalSeconds == 0)
+                    parsed.RenewalSeconds = parsed.LeaseSeconds / 2;
+                if (parsed.RebindingSeconds == 0)
+                    parsed.RebindingSeconds = (uint)(((ulong)parsed.LeaseSeconds * 7UL) / 8UL);
             }
 
             if (parsed.MessageType == 0)

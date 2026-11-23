@@ -33,6 +33,7 @@ namespace NetworkOtaSmoke
             Console.WriteLine("[NET-OTA-TEST] Starting ZonderqOS TLS 1.2/1.3 + HTTPS OTA Smoke Suite...");
 
             TestUrlParser();
+            TestCryptoRandomEntropy();
             TestHostnameMatcher();
             TestEmbeddedTrustStore();
             TestRealTlsHttpAndEd25519OtaEndToEnd();
@@ -71,6 +72,68 @@ namespace NetworkOtaSmoke
             Assert(OtaUrlParser.TryResolveRedirect(u, "/v2/update.manifest", false, out ParsedOtaUrl r2, out _),
                 "Root-relative redirect failed");
             Assert(r2.Host == "github.com" && r2.PathAndQuery == "/v2/update.manifest", "Root-relative mismatch");
+        }
+
+        private static void TestCryptoRandomEntropy()
+        {
+            Console.WriteLine("  -> Testing fail-closed hardware-backed CryptoRandom CSPRNG & health checks...");
+            Assert(CryptoRandom.HasHardwareRngInstruction(out string hwSrc),
+                "Expected x86_64 RDSEED/RDRAND hardware RNG instruction on test CPU, got: " + hwSrc);
+
+            byte[] b1 = new byte[64];
+            byte[] b2 = new byte[64];
+            CryptoRandom.Fill(b1);
+            CryptoRandom.Fill(b2);
+
+            Assert(CryptoRandom.ValidateEntropySample(b1, out string err1), "b1 failed health check: " + err1);
+            Assert(CryptoRandom.ValidateEntropySample(b2, out string err2), "b2 failed health check: " + err2);
+            Assert(!b1.AsSpan().SequenceEqual(b2), "CryptoRandom generated identical consecutive 512-bit buffers");
+            Assert(CryptoRandom.LastAuditSummary.StartsWith("VERIFIED_CSPRNG", StringComparison.Ordinal),
+                "Unexpected audit summary: " + CryptoRandom.LastAuditSummary);
+
+            // Verify health check rejects degenerate buffers (all-zero, all-0xFF, repeating 64-bit blocks)
+            byte[] zeros = new byte[32];
+            Assert(!CryptoRandom.ValidateEntropySample(zeros, out _), "All-zero sample must be rejected");
+            byte[] repeating = new byte[32];
+            for (int i = 0; i < 32; i++) repeating[i] = (byte)(i % 8 + 1);
+            Assert(!CryptoRandom.ValidateEntropySample(repeating, out _), "Repeating 64-bit block sample must be rejected");
+
+            // Verify fail-closed enforcement: when CSPRNG is unverified/unavailable,
+            // CryptoRandom.Fill and ManagedTlsConnection.Connect MUST throw CryptographicException
+            // without falling back to Stopwatch/RTC/GUID.
+            try
+            {
+                CryptoRandom.SimulateUnavailableForTesting(true);
+                bool fillBlocked = false;
+                try
+                {
+                    CryptoRandom.Fill(b1);
+                }
+                catch (CryptographicException)
+                {
+                    fillBlocked = true;
+                }
+                Assert(fillBlocked, "CryptoRandom.Fill must throw CryptographicException when CSPRNG is unavailable");
+
+                bool tlsBlocked = false;
+                try
+                {
+                    using var dummyStream = new MemoryStream();
+                    ManagedTlsConnection.Connect(dummyStream, "github.com");
+                }
+                catch (CryptographicException)
+                {
+                    tlsBlocked = true;
+                }
+                Assert(tlsBlocked, "ManagedTlsConnection.Connect must fail closed with CryptographicException when CSPRNG is unavailable");
+            }
+            finally
+            {
+                CryptoRandom.SimulateUnavailableForTesting(false);
+            }
+
+            Assert(CryptoRandom.NextUInt32() != CryptoRandom.NextUInt32() || CryptoRandom.NextInt32() >= 0,
+                "CryptoRandom integer generation failed");
         }
 
         private static void TestHostnameMatcher()

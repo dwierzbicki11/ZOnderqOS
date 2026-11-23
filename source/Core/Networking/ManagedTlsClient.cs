@@ -68,23 +68,16 @@ namespace ZonderqOS.SystemCore.Networking
         {
             lock (CryptoLock)
             {
+                // Fail-closed gate: throws CryptographicException before any TLS ClientHello
+                // if hardware-backed CSPRNG (RDSEED/RDRAND -> KernelRandom) cannot be verified.
+                CryptoRandom.EnsureVerifiedCsprng();
+
                 if (s_sharedCrypto == null)
                 {
-                    s_randomGenerator = new DigestRandomGenerator(new Sha256Digest());
-                    byte[] seed = new byte[64];
-                    try
-                    {
-                        RandomNumberGenerator.Fill(seed);
-                        s_randomGenerator.AddSeedMaterial(seed);
-                    }
-                    catch { }
-                    s_randomGenerator.AddSeedMaterial(Guid.NewGuid().ToByteArray());
-                    Array.Clear(seed, 0, seed.Length);
-                    s_sharedCrypto = new BcTlsCrypto(new SecureRandom(s_randomGenerator));
+                    s_randomGenerator = CryptoRandom.GetSharedRandomGenerator();
+                    s_sharedCrypto = new BcTlsCrypto(CryptoRandom.GetSharedSecureRandom());
                 }
 
-                s_randomGenerator.AddSeedMaterial(Stopwatch.GetTimestamp());
-                s_randomGenerator.AddSeedMaterial(DateTime.UtcNow.Ticks);
                 return s_sharedCrypto;
             }
         }

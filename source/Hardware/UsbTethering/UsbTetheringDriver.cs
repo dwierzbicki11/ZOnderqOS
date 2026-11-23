@@ -525,6 +525,7 @@ namespace ZonderqOS.Hardware.UsbTethering
 
                     bool ok = status == UsbTransferStatus.Success && transferred == transferLen;
                     if (ok) txOkCount++; else txFailCount++;
+                    Network.RecordTx(frame.Length, ok);
                     return ok;
                 }
                 finally
@@ -602,6 +603,7 @@ namespace ZonderqOS.Hardware.UsbTethering
                     while (RndisProtocol.TryUnwrapNextPacket(data, ref cursor, out ReadOnlySpan<byte> frame))
                     {
                         rxFrameCount++;
+                        Network.RecordRx(frame.Length, true);
                         ZonderqDhcpClient.ObserveRawEthernetFrame(frame);
                         currentSink.Receive(frame);
                     }
@@ -613,6 +615,7 @@ namespace ZonderqOS.Hardware.UsbTethering
                         while (NcmProtocol.TryUnwrapNextPacket16(data, ref cursor, out ReadOnlySpan<byte> frame))
                         {
                             rxFrameCount++;
+                            Network.RecordRx(frame.Length, true);
                             ZonderqDhcpClient.ObserveRawEthernetFrame(frame);
                             currentSink.Receive(frame);
                         }
@@ -624,6 +627,7 @@ namespace ZonderqOS.Hardware.UsbTethering
                         data.Length <= RndisProtocol.MaxEthernetFrameBytes)
                     {
                         rxFrameCount++;
+                        Network.RecordRx(data.Length, true);
                         ZonderqDhcpClient.ObserveRawEthernetFrame(data);
                         currentSink.Receive(data);
                     }
