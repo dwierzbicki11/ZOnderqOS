@@ -3,18 +3,18 @@ using System.Drawing;
 namespace ZonderqOS.GUI
 {
     /// <summary>
-    /// Opaque, allocation-free colors. Alpha blending is intentionally avoided:
-    /// the Gen3 software canvas does not guarantee composited alpha.
+    /// Opaque, allocation-free colors backed by ZonderqOS Theme Engine 2.0 (SystemTheme).
+    /// Alpha blending is intentionally avoided: the Gen3 software canvas does not guarantee composited alpha.
     /// </summary>
     internal static class UiPalette
     {
-        internal static readonly Color Surface = Color.FromArgb(25, 33, 43);
-        internal static readonly Color SurfaceRaised = Color.FromArgb(32, 42, 54);
-        internal static readonly Color SurfaceHover = Color.FromArgb(44, 61, 76);
-        internal static readonly Color SurfacePressed = Color.FromArgb(35, 77, 106);
-        internal static readonly Color Border = Color.FromArgb(64, 84, 100);
-        internal static readonly Color Text = Color.FromArgb(236, 242, 248);
-        internal static readonly Color TextMuted = Color.FromArgb(155, 171, 185);
+        internal static Color Surface => SystemTheme.Surface;
+        internal static Color SurfaceRaised => SystemTheme.PanelSurface;
+        internal static Color SurfaceHover => SystemTheme.PanelHover;
+        internal static Color SurfacePressed => SystemTheme.AccentSoft;
+        internal static Color Border => SystemTheme.Border;
+        internal static Color Text => SystemTheme.TextPrimary;
+        internal static Color TextMuted => SystemTheme.TextMuted;
         internal static readonly Color Danger = Color.FromArgb(176, 63, 76);
         internal static readonly Color DangerBorder = Color.FromArgb(228, 88, 102);
         internal static readonly Color ShadowOuter = Color.FromArgb(12, 17, 24);

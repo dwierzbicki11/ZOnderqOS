@@ -2,44 +2,34 @@ using System;
 using System.Diagnostics;
 using System.Drawing;
 using Cosmos.Kernel.System.Graphics;
+using ZonderqOS.GUI.Graphics3D;
 using ZonderqOS.GUI.Icons;
 
 namespace ZonderqOS.GUI.Apps
 {
+    /// <summary>
+    /// 3D Demoscene Studio powered by ZonderqOS SoftwareRenderer3D (Stage 6).
+    /// Supports 4 3D models (Cube, Pyramid, Octahedron Diamond, and full triangulated 3D Torus),
+    /// 4 rendering pipelines (Wireframe, Flat Shaded, Z-Buffered Lit, Z-Buffered Textured),
+    /// interactive mouse rotation, and live FPS / Frame-Time (ms) / Z-Buffer memory diagnostics.
+    /// </summary>
     public sealed class Demo3DApp : Application
     {
-        private struct Vec3
-        {
-            public float X, Y, Z;
-            public Vec3(float x, float y, float z) { X = x; Y = y; Z = z; }
-        }
-
-        private struct Face
-        {
-            public int A, B, C;
-            public Color BaseColor;
-            public Face(int a, int b, int c, Color color) { A = a; B = b; C = c; BaseColor = color; }
-        }
-
         private struct Edge
         {
             public int A, B;
             public Edge(int a, int b) { A = a; B = b; }
         }
 
-        private static readonly Color Surface = Color.FromArgb(16, 20, 26);
-        private static readonly Color ViewportBg = Color.FromArgb(8, 11, 15);
-        private static readonly Color Panel = Color.FromArgb(24, 30, 38);
-        private static readonly Color Border = Color.FromArgb(50, 62, 75);
-        private static readonly Color TextColor = Color.FromArgb(234, 239, 244);
-        private static readonly Color MutedColor = Color.FromArgb(132, 149, 164);
+        private const int ViewportWidth = 448;
+        private const int ViewportHeight = 310;
 
         private int currentShape; // 0: Cube, 1: Pyramid, 2: Diamond, 3: Torus
-        private bool wireframeMode = true;
+        private RenderMode3D renderMode = RenderMode3D.ZBufferedTextured;
         private bool isRotating = false;
 
-        private float rotX = 0.4f;
-        private float rotY = 0.6f;
+        private float rotX = 0.45f;
+        private float rotY = 0.65f;
         private float rotZ = 0.0f;
 
         private int lastMouseX = -1;
@@ -52,18 +42,19 @@ namespace ZonderqOS.GUI.Apps
         private long toneEndTicks;
         private readonly Action closeCallback;
 
-        // Models data
-        private Vec3[] vertices;
-        private Face[] faces;
+        private SoftwareRenderer3D renderer;
+        private Vertex3D[] vertices;
+        private Triangle3D[] faces;
         private Edge[] edges;
-        private int[] screenXBuffer = new int[16];
-        private int[] screenYBuffer = new int[16];
+        private int[] screenXBuffer = new int[32];
+        private int[] screenYBuffer = new int[32];
 
         public Demo3DApp(int x, int y, Action onClose) : base("3D Demoscene")
         {
             closeCallback = onClose;
             Window = new Window(x, y, 480, 440, "3D Demoscene Studio");
             Window.CloseAction = Close;
+            renderer = new SoftwareRenderer3D(ViewportWidth, ViewportHeight);
             LoadShape(0);
         }
 
@@ -74,6 +65,7 @@ namespace ZonderqOS.GUI.Apps
             isRotating = false;
             isDragging = false;
             ZonderqOS.Hardware.Speaker.Stop();
+            renderer = null;
             vertices = null;
             faces = null;
             edges = null;
@@ -103,7 +95,6 @@ namespace ZonderqOS.GUI.Apps
                 rotZ += 0.015f;
             }
 
-            // FPS calculation
             frameCount++;
             long freq = Stopwatch.Frequency > 0 ? Stopwatch.Frequency : 1000000;
             if (lastFpsTicks == 0) lastFpsTicks = now;
@@ -122,16 +113,21 @@ namespace ZonderqOS.GUI.Apps
             toneEndTicks = Stopwatch.GetTimestamp() + (clock * durationMs) / 1000;
         }
 
+        private void CycleRenderMode()
+        {
+            renderMode = (RenderMode3D)(((int)renderMode + 1) % 4);
+        }
+
         private void LoadShape(int shape)
         {
             currentShape = shape;
 
-            if (shape == 0) // Sześcian (Cube)
+            if (shape == 0) // Cube
             {
-                vertices = new Vec3[]
+                vertices = new Vertex3D[]
                 {
-                    new Vec3(-1, -1, -1), new Vec3(1, -1, -1), new Vec3(1, 1, -1), new Vec3(-1, 1, -1),
-                    new Vec3(-1, -1,  1), new Vec3(1, -1,  1), new Vec3(1, 1,  1), new Vec3(-1, 1,  1)
+                    new Vertex3D(-1, -1, -1), new Vertex3D(1, -1, -1), new Vertex3D(1, 1, -1), new Vertex3D(-1, 1, -1),
+                    new Vertex3D(-1, -1,  1), new Vertex3D(1, -1,  1), new Vertex3D(1, 1,  1), new Vertex3D(-1, 1,  1)
                 };
 
                 edges = new Edge[]
@@ -141,26 +137,29 @@ namespace ZonderqOS.GUI.Apps
                     new Edge(0,4), new Edge(1,5), new Edge(2,6), new Edge(3,7)
                 };
 
-                faces = new Face[]
+                faces = new Triangle3D[]
                 {
-                    // Front & Back
-                    new Face(0, 1, 2, Color.FromArgb(64, 143, 204)), new Face(0, 2, 3, Color.FromArgb(64, 143, 204)),
-                    new Face(5, 4, 7, Color.FromArgb(235, 65, 65)),  new Face(5, 7, 6, Color.FromArgb(235, 65, 65)),
-                    // Top & Bottom
-                    new Face(3, 2, 6, Color.FromArgb(60, 200, 100)), new Face(3, 6, 7, Color.FromArgb(60, 200, 100)),
-                    new Face(4, 5, 1, Color.FromArgb(240, 195, 45)), new Face(4, 1, 0, Color.FromArgb(240, 195, 45)),
-                    // Left & Right
-                    new Face(4, 0, 3, Color.FromArgb(245, 55, 150)), new Face(4, 3, 7, Color.FromArgb(245, 55, 150)),
-                    new Face(1, 5, 6, Color.FromArgb(90, 205, 240)), new Face(1, 6, 2, Color.FromArgb(90, 205, 240))
+                    new Triangle3D(0, 1, 2, Color.FromArgb(64, 143, 204), 0, 0, 1, 0, 1, 1),
+                    new Triangle3D(0, 2, 3, Color.FromArgb(64, 143, 204), 0, 0, 1, 1, 0, 1),
+                    new Triangle3D(5, 4, 7, Color.FromArgb(235, 65, 65),  0, 0, 1, 0, 1, 1),
+                    new Triangle3D(5, 7, 6, Color.FromArgb(235, 65, 65),  0, 0, 1, 1, 0, 1),
+                    new Triangle3D(3, 2, 6, Color.FromArgb(60, 200, 100), 0, 0, 1, 0, 1, 1),
+                    new Triangle3D(3, 6, 7, Color.FromArgb(60, 200, 100), 0, 0, 1, 1, 0, 1),
+                    new Triangle3D(4, 5, 1, Color.FromArgb(240, 195, 45), 0, 0, 1, 0, 1, 1),
+                    new Triangle3D(4, 1, 0, Color.FromArgb(240, 195, 45), 0, 0, 1, 1, 0, 1),
+                    new Triangle3D(4, 0, 3, Color.FromArgb(245, 55, 150), 0, 0, 1, 0, 1, 1),
+                    new Triangle3D(4, 3, 7, Color.FromArgb(245, 55, 150), 0, 0, 1, 1, 0, 1),
+                    new Triangle3D(1, 5, 6, Color.FromArgb(90, 205, 240), 0, 0, 1, 0, 1, 1),
+                    new Triangle3D(1, 6, 2, Color.FromArgb(90, 205, 240), 0, 0, 1, 1, 0, 1)
                 };
             }
-            else if (shape == 1) // Piramida (Pyramid)
+            else if (shape == 1) // Pyramid
             {
-                vertices = new Vec3[]
+                vertices = new Vertex3D[]
                 {
-                    new Vec3(-1.1f, -0.8f, -1.1f), new Vec3(1.1f, -0.8f, -1.1f),
-                    new Vec3(1.1f, -0.8f, 1.1f), new Vec3(-1.1f, -0.8f, 1.1f),
-                    new Vec3(0, 1.2f, 0)
+                    new Vertex3D(-1.1f, -0.8f, -1.1f), new Vertex3D(1.1f, -0.8f, -1.1f),
+                    new Vertex3D(1.1f, -0.8f, 1.1f), new Vertex3D(-1.1f, -0.8f, 1.1f),
+                    new Vertex3D(0, 1.2f, 0)
                 };
 
                 edges = new Edge[]
@@ -169,24 +168,24 @@ namespace ZonderqOS.GUI.Apps
                     new Edge(0,4), new Edge(1,4), new Edge(2,4), new Edge(3,4)
                 };
 
-                faces = new Face[]
+                faces = new Triangle3D[]
                 {
-                    new Face(0, 1, 4, Color.FromArgb(240, 195, 45)),
-                    new Face(1, 2, 4, Color.FromArgb(235, 65, 65)),
-                    new Face(2, 3, 4, Color.FromArgb(60, 200, 100)),
-                    new Face(3, 0, 4, Color.FromArgb(64, 143, 204)),
-                    new Face(3, 2, 1, Color.FromArgb(140, 100, 220)),
-                    new Face(3, 1, 0, Color.FromArgb(140, 100, 220))
+                    new Triangle3D(0, 1, 4, Color.FromArgb(240, 195, 45), 0, 0, 1, 0, 0.5f, 1),
+                    new Triangle3D(1, 2, 4, Color.FromArgb(235, 65, 65),  0, 0, 1, 0, 0.5f, 1),
+                    new Triangle3D(2, 3, 4, Color.FromArgb(60, 200, 100), 0, 0, 1, 0, 0.5f, 1),
+                    new Triangle3D(3, 0, 4, Color.FromArgb(64, 143, 204), 0, 0, 1, 0, 0.5f, 1),
+                    new Triangle3D(3, 2, 1, Color.FromArgb(140, 100, 220), 0, 0, 1, 0, 1, 1),
+                    new Triangle3D(3, 1, 0, Color.FromArgb(140, 100, 220), 0, 0, 1, 1, 0, 1)
                 };
             }
-            else if (shape == 2) // Diament / Oktaedr (Diamond)
+            else if (shape == 2) // Diamond / Octahedron
             {
-                vertices = new Vec3[]
+                vertices = new Vertex3D[]
                 {
-                    new Vec3(0,  1.4f, 0),
-                    new Vec3(-1.1f, 0, 0), new Vec3(0, 0, -1.1f),
-                    new Vec3(1.1f, 0, 0), new Vec3(0, 0,  1.1f),
-                    new Vec3(0, -1.4f, 0)
+                    new Vertex3D(0,  1.4f, 0),
+                    new Vertex3D(-1.1f, 0, 0), new Vertex3D(0, 0, -1.1f),
+                    new Vertex3D(1.1f, 0, 0), new Vertex3D(0, 0,  1.1f),
+                    new Vertex3D(0, -1.4f, 0)
                 };
 
                 edges = new Edge[]
@@ -196,38 +195,63 @@ namespace ZonderqOS.GUI.Apps
                     new Edge(5,1), new Edge(5,2), new Edge(5,3), new Edge(5,4)
                 };
 
-                faces = new Face[]
+                faces = new Triangle3D[]
                 {
-                    new Face(0, 1, 2, Color.FromArgb(90, 205, 240)), new Face(0, 2, 3, Color.FromArgb(64, 143, 204)),
-                    new Face(0, 3, 4, Color.FromArgb(140, 100, 220)), new Face(0, 4, 1, Color.FromArgb(245, 55, 150)),
-                    new Face(5, 2, 1, Color.FromArgb(60, 200, 100)), new Face(5, 3, 2, Color.FromArgb(240, 195, 45)),
-                    new Face(5, 4, 3, Color.FromArgb(235, 65, 65)),  new Face(5, 1, 4, Color.FromArgb(220, 120, 40))
+                    new Triangle3D(0, 1, 2, Color.FromArgb(90, 205, 240)),
+                    new Triangle3D(0, 2, 3, Color.FromArgb(64, 143, 204)),
+                    new Triangle3D(0, 3, 4, Color.FromArgb(140, 100, 220)),
+                    new Triangle3D(0, 4, 1, Color.FromArgb(245, 55, 150)),
+                    new Triangle3D(5, 2, 1, Color.FromArgb(60, 200, 100)),
+                    new Triangle3D(5, 3, 2, Color.FromArgb(240, 195, 45)),
+                    new Triangle3D(5, 4, 3, Color.FromArgb(235, 65, 65)),
+                    new Triangle3D(5, 1, 4, Color.FromArgb(220, 120, 40))
                 };
             }
-            else // Pierścień / Torus
+            else // Full 3D Triangulated Torus (with solid Z-buffered faces and edges)
             {
-                int segs = 10;
-                vertices = new Vec3[segs * 2];
-                edges = new Edge[segs * 3];
+                const int ringSegs = 10;
+                const int tubeSegs = 6;
+                vertices = new Vertex3D[ringSegs * tubeSegs];
+                edges = new Edge[ringSegs * tubeSegs * 2];
+                faces = new Triangle3D[ringSegs * tubeSegs * 2];
 
-                float r1 = 1.3f;
-                float r2 = 0.7f;
-                for (int i = 0; i < segs; i++)
+                float majorR = 1.05f;
+                float minorR = 0.42f;
+                int eIdx = 0;
+                int fIdx = 0;
+
+                for (int i = 0; i < ringSegs; i++)
                 {
-                    float angle = (i * 6.2831853f) / segs;
-                    float cos = FastCos(angle);
-                    float sin = FastSin(angle);
+                    float uAngle = (i * 6.2831853f) / ringSegs;
+                    float cosU = SoftwareRenderer3D.FastCos(uAngle);
+                    float sinU = SoftwareRenderer3D.FastSin(uAngle);
 
-                    vertices[i] = new Vec3(r1 * cos, r1 * sin, -0.3f);
-                    vertices[segs + i] = new Vec3(r2 * cos, r2 * sin, 0.3f);
+                    for (int j = 0; j < tubeSegs; j++)
+                    {
+                        float vAngle = (j * 6.2831853f) / tubeSegs;
+                        float cosV = SoftwareRenderer3D.FastCos(vAngle);
+                        float sinV = SoftwareRenderer3D.FastSin(vAngle);
 
-                    int next = (i + 1) % segs;
-                    edges[i * 3 + 0] = new Edge(i, next);
-                    edges[i * 3 + 1] = new Edge(segs + i, segs + next);
-                    edges[i * 3 + 2] = new Edge(i, segs + i);
+                        float r = majorR + minorR * cosV;
+                        int vIdx = i * tubeSegs + j;
+                        vertices[vIdx] = new Vertex3D(r * cosU, r * sinU, minorR * sinV);
+
+                        int nextI = (i + 1) % ringSegs;
+                        int nextJ = (j + 1) % tubeSegs;
+                        int vRight = nextI * tubeSegs + j;
+                        int vUp = i * tubeSegs + nextJ;
+                        int vDiag = nextI * tubeSegs + nextJ;
+
+                        edges[eIdx++] = new Edge(vIdx, vRight);
+                        edges[eIdx++] = new Edge(vIdx, vUp);
+
+                        Color ringColor = (i & 1) == 0
+                            ? Color.FromArgb(64, 155, 230)
+                            : Color.FromArgb(235, 75, 165);
+                        faces[fIdx++] = new Triangle3D(vIdx, vRight, vDiag, ringColor, 0, 0, 1, 0, 1, 1);
+                        faces[fIdx++] = new Triangle3D(vIdx, vDiag, vUp, ringColor, 0, 0, 1, 1, 0, 1);
+                    }
                 }
-
-                faces = new Face[0]; // Wireframe only for complex torus
             }
         }
 
@@ -251,7 +275,7 @@ namespace ZonderqOS.GUI.Apps
 
             if (key.Key == ConsoleKeyEx.Tab)
             {
-                wireframeMode = !wireframeMode;
+                CycleRenderMode();
                 PlayTone(600, 20);
                 return;
             }
@@ -274,13 +298,10 @@ namespace ZonderqOS.GUI.Apps
             int contentY = Window.Y + 38;
             int vpX = contentX + 12;
             int vpY = contentY + 10;
-            int vpW = 448;
-            int vpH = 310;
 
-            // Mouse drag inside viewport to rotate
             if (leftClicked)
             {
-                if (mouseX >= vpX && mouseX < vpX + vpW && mouseY >= vpY && mouseY < vpY + vpH)
+                if (mouseX >= vpX && mouseX < vpX + ViewportWidth && mouseY >= vpY && mouseY < vpY + ViewportHeight)
                 {
                     if (leftWasClicked && lastMouseX >= 0 && lastMouseY >= 0)
                     {
@@ -301,30 +322,23 @@ namespace ZonderqOS.GUI.Apps
                 lastMouseY = -1;
             }
 
-            // Buttons Bar Hit-Testing (Bottom of window)
             int btnY = contentY + 330;
             int btnH = 26;
 
             if (leftClicked && !leftWasClicked)
             {
-                // Shape 1: Sześcian
                 if (Hit(mouseX, mouseY, contentX + 14, btnY, 74, btnH)) { LoadShape(0); PlayTone(650, 25); return; }
-                // Shape 2: Piramida
                 if (Hit(mouseX, mouseY, contentX + 94, btnY, 74, btnH)) { LoadShape(1); PlayTone(700, 25); return; }
-                // Shape 3: Diament
                 if (Hit(mouseX, mouseY, contentX + 174, btnY, 74, btnH)) { LoadShape(2); PlayTone(750, 25); return; }
-                // Shape 4: Torus
                 if (Hit(mouseX, mouseY, contentX + 254, btnY, 74, btnH)) { LoadShape(3); PlayTone(800, 25); return; }
 
-                // Wireframe / Shaded toggle
                 if (Hit(mouseX, mouseY, contentX + 336, btnY, 124, btnH))
                 {
-                    wireframeMode = !wireframeMode;
+                    CycleRenderMode();
                     PlayTone(600, 25);
                     return;
                 }
 
-                // Pause / Rotate toggle
                 if (Hit(mouseX, mouseY, contentX + 14, btnY + 32, 100, 22))
                 {
                     isRotating = !isRotating;
@@ -341,7 +355,7 @@ namespace ZonderqOS.GUI.Apps
 
         public override void Render(Canvas canvas)
         {
-            if (!Window.Visible || Window.IsMinimized)
+            if (!Window.Visible || Window.IsMinimized || renderer == null)
                 return;
 
             base.Render(canvas);
@@ -351,120 +365,52 @@ namespace ZonderqOS.GUI.Apps
             int contentWidth = Math.Max(1, Window.Width - 16);
             int contentHeight = Math.Max(1, Window.Height - 46);
 
-            // Window surface
-            canvas.DrawFilledRectangle(Surface, contentX, contentY, contentWidth, contentHeight);
+            Color surface = SystemTheme.Surface;
+            Color viewportBg = Color.FromArgb(8, 11, 15);
+            Color border = SystemTheme.Border;
+            Color mutedColor = SystemTheme.TextMuted;
 
-            // Viewport
+            canvas.DrawFilledRectangle(surface, contentX, contentY, contentWidth, contentHeight);
+
             int vpX = contentX + 12;
             int vpY = contentY + 10;
-            int vpW = contentWidth - 24;
-            int vpH = 310;
 
-            canvas.DrawFilledRectangle(ViewportBg, vpX, vpY, vpW, vpH);
-            canvas.DrawRectangle(Border, vpX - 1, vpY - 1, vpW + 2, vpH + 2);
+            canvas.DrawFilledRectangle(viewportBg, vpX, vpY, ViewportWidth, ViewportHeight);
+            canvas.DrawRectangle(border, vpX - 1, vpY - 1, ViewportWidth + 2, ViewportHeight + 2);
 
-            // Grid lines on viewport background
             Color gridLine = Color.FromArgb(14, 19, 26);
-            for (int gx = vpX + 32; gx < vpX + vpW; gx += 32)
-                canvas.DrawFilledRectangle(gridLine, gx, vpY, 1, vpH);
-            for (int gy = vpY + 31; gy < vpY + vpH; gy += 31)
-                canvas.DrawFilledRectangle(gridLine, vpX, gy, vpW, 1);
+            for (int gx = vpX + 32; gx < vpX + ViewportWidth; gx += 32)
+                canvas.DrawFilledRectangle(gridLine, gx, vpY, 1, ViewportHeight);
+            for (int gy = vpY + 31; gy < vpY + ViewportHeight; gy += 31)
+                canvas.DrawFilledRectangle(gridLine, vpX, gy, ViewportWidth, 1);
 
-            // Transform vertices: 3D Rotations + Perspective Projection
-            float sinX = FastSin(rotX), cosX = FastCos(rotX);
-            float sinY = FastSin(rotY), cosY = FastCos(rotY);
-            float sinZ = FastSin(rotZ), cosZ = FastCos(rotZ);
-
-            int centerX = vpX + vpW / 2;
-            int centerY = vpY + vpH / 2;
-            float fov = 175.0f;
-            float cameraDist = 3.6f;
-
-            int count = vertices.Length;
-            if (screenXBuffer.Length < count)
+            if (renderMode != RenderMode3D.Wireframe && faces != null && faces.Length > 0)
             {
-                screenXBuffer = new int[count];
-                screenYBuffer = new int[count];
+                renderer.ClearBuffers(viewportBg);
+                renderer.RenderMesh(
+                    canvas, vpX, vpY, vertices, faces,
+                    rotX, rotY, rotZ, 3.6f, 175.0f, renderMode);
+            }
+            else if (edges != null && vertices != null)
+            {
+                RenderWireframe(canvas, vpX, vpY);
             }
 
-            int[] screenX = screenXBuffer;
-            int[] screenY = screenYBuffer;
+            // Telemetry Overlay (Top Left of Viewport)
+            SmallTextRenderer.Draw(canvas, "3D SOFTWARE ENGINE (Z-BUFFER)", vpX + 10, vpY + 10, SystemTheme.Accent);
+            SmallTextRenderer.Draw(canvas, "FPS: ", vpX + 10, vpY + 24, mutedColor);
+            SmallTextRenderer.DrawUInt(canvas, (ulong)Math.Max(0, currentFps), vpX + 40, vpY + 24, Color.WhiteSmoke);
+            SmallTextRenderer.Draw(canvas, "Frame: ", vpX + 74, vpY + 24, mutedColor);
+            SmallTextRenderer.DrawFixedDecimal2(canvas,
+                (ulong)(renderer.LastFrameTimeTenthsMs / 10),
+                (ulong)((renderer.LastFrameTimeTenthsMs % 10) * 10),
+                " ms", vpX + 116, vpY + 24, Color.WhiteSmoke);
 
-            for (int i = 0; i < count; i++)
-            {
-                Vec3 v = vertices[i];
+            SmallTextRenderer.Draw(canvas, "Tris: ", vpX + 10, vpY + 38, mutedColor);
+            SmallTextRenderer.DrawUInt(canvas, (ulong)Math.Max(0, renderer.VisibleTrianglesLastFrame), vpX + 46, vpY + 38, mutedColor);
+            SmallTextRenderer.Draw(canvas, "Z-Buf: ", vpX + 92, vpY + 38, mutedColor);
+            SmallTextRenderer.DrawUIntWithSuffix(canvas, (ulong)renderer.AllocatedBufferKiB, "KiB", vpX + 134, vpY + 38, mutedColor);
 
-                // Rotate around Y
-                float x1 = v.X * cosY - v.Z * sinY;
-                float z1 = v.X * sinY + v.Z * cosY;
-
-                // Rotate around X
-                float y2 = v.Y * cosX - z1 * sinX;
-                float z2 = v.Y * sinX + z1 * cosX;
-
-                // Rotate around Z
-                float x3 = x1 * cosZ - y2 * sinZ;
-                float y3 = x1 * sinZ + y2 * cosZ;
-
-                float depthZ = z2 + cameraDist;
-                float invZ = 1.0f / Math.Max(0.5f, depthZ);
-
-                screenX[i] = centerX + (int)(x3 * fov * invZ);
-                screenY[i] = centerY - (int)(y3 * fov * invZ);
-            }
-
-            // Draw Flat Shaded Faces or Wireframe
-            if (!wireframeMode && faces != null && faces.Length > 0)
-            {
-                for (int f = 0; f < faces.Length; f++)
-                {
-                    Face face = faces[f];
-                    int ax = screenX[face.A], ay = screenY[face.A];
-                    int bx = screenX[face.B], by = screenY[face.B];
-                    int cx = screenX[face.C], cy = screenY[face.C];
-
-                    // 2D Normal Z (Backface culling)
-                    int crossZ = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
-                    if (crossZ > 0)
-                    {
-                        // Simple flat shading based on orientation
-                        float intensity = 0.55f + Math.Min(0.45f, Math.Max(0.0f, crossZ / 12000.0f));
-                        Color col = Color.FromArgb(
-                            (int)(face.BaseColor.R * intensity),
-                            (int)(face.BaseColor.G * intensity),
-                            (int)(face.BaseColor.B * intensity));
-
-                        DrawFilledTriangle(canvas, ax, ay, bx, by, cx, cy, col);
-                        canvas.DrawLine(Border, ax, ay, bx, by);
-                        canvas.DrawLine(Border, bx, by, cx, cy);
-                        canvas.DrawLine(Border, cx, cy, ax, ay);
-                    }
-                }
-            }
-            else if (edges != null)
-            {
-                Color edgeColor = SystemTheme.Accent;
-                for (int e = 0; e < edges.Length; e++)
-                {
-                    Edge edge = edges[e];
-                    canvas.DrawLine(edgeColor, screenX[edge.A], screenY[edge.A], screenX[edge.B], screenY[edge.B]);
-                }
-
-                // Draw vertex dots
-                for (int i = 0; i < count; i++)
-                {
-                    canvas.DrawFilledRectangle(Color.White, screenX[i] - 2, screenY[i] - 2, 4, 4);
-                }
-            }
-
-            // Overlay Info (Top Left of Viewport)
-            SmallTextRenderer.Draw(canvas, "3D SOFTWARE ENGINE", vpX + 10, vpY + 10, SystemTheme.Accent);
-            SmallTextRenderer.Draw(canvas, "FPS: ", vpX + 10, vpY + 24, MutedColor);
-            SmallTextRenderer.DrawUInt(canvas, (ulong)Math.Max(0, currentFps), vpX + 40, vpY + 24, MutedColor);
-            SmallTextRenderer.Draw(canvas, "Vertices: ", vpX + 72, vpY + 24, MutedColor);
-            SmallTextRenderer.DrawUInt(canvas, (ulong)count, vpX + 132, vpY + 24, MutedColor);
-
-            // Controls Bar
             int btnY = contentY + 330;
             int btnH = 26;
 
@@ -473,71 +419,63 @@ namespace ZonderqOS.GUI.Apps
             DrawBtn(canvas, "DIAMOND", contentX + 174, btnY, 74, btnH, currentShape == 2);
             DrawBtn(canvas, "TORUS", contentX + 254, btnY, 74, btnH, currentShape == 3);
 
-            string modeLabel = wireframeMode ? "MODE: WIREFRAME" : "MODE: SOLID";
-            DrawBtn(canvas, modeLabel, contentX + 336, btnY, 124, btnH, false);
+            string modeLabel = renderMode == RenderMode3D.Wireframe ? "MODE: WIREFRAME" :
+                               renderMode == RenderMode3D.FlatShaded ? "MODE: FLAT" :
+                               renderMode == RenderMode3D.ZBufferedLit ? "MODE: Z-BUF LIT" : "MODE: TEXTURED";
+            DrawBtn(canvas, modeLabel, contentX + 336, btnY, 124, btnH, renderMode != RenderMode3D.Wireframe);
 
             string rotLabel = isRotating ? "ROTATE: ON" : "ROTATE: OFF";
             DrawBtn(canvas, rotLabel, contentX + 14, btnY + 32, 94, 22, isRotating);
 
-            SmallTextRenderer.Draw(canvas, "Drag the mouse to rotate manually  Space: Pause  Tab: Mode",
-                contentX + 118, btnY + 37, MutedColor);
+            SmallTextRenderer.Draw(canvas, "Drag mouse to rotate  |  Space: Rotate  |  Tab: Mode",
+                contentX + 118, btnY + 37, mutedColor);
+        }
+
+        private void RenderWireframe(Canvas canvas, int vpX, int vpY)
+        {
+            float sinX = SoftwareRenderer3D.FastSin(rotX), cosX = SoftwareRenderer3D.FastCos(rotX);
+            float sinY = SoftwareRenderer3D.FastSin(rotY), cosY = SoftwareRenderer3D.FastCos(rotY);
+            float sinZ = SoftwareRenderer3D.FastSin(rotZ), cosZ = SoftwareRenderer3D.FastCos(rotZ);
+
+            int centerX = vpX + ViewportWidth / 2;
+            int centerY = vpY + ViewportHeight / 2;
+            int count = vertices.Length;
+            if (screenXBuffer.Length < count)
+            {
+                screenXBuffer = new int[count];
+                screenYBuffer = new int[count];
+            }
+
+            for (int i = 0; i < count; i++)
+            {
+                Vertex3D v = vertices[i];
+                float x1 = v.X * cosY - v.Z * sinY;
+                float z1 = v.X * sinY + v.Z * cosY;
+                float y2 = v.Y * cosX - z1 * sinX;
+                float z2 = v.Y * sinX + z1 * cosX;
+                float x3 = x1 * cosZ - y2 * sinZ;
+                float y3 = x1 * sinZ + y2 * cosZ;
+                float invZ = 1.0f / Math.Max(0.5f, z2 + 3.6f);
+
+                screenXBuffer[i] = centerX + (int)(x3 * 175.0f * invZ);
+                screenYBuffer[i] = centerY - (int)(y3 * 175.0f * invZ);
+            }
+
+            Color edgeColor = SystemTheme.Accent;
+            for (int e = 0; e < edges.Length; e++)
+            {
+                Edge edge = edges[e];
+                canvas.DrawLine(edgeColor, screenXBuffer[edge.A], screenYBuffer[edge.A], screenXBuffer[edge.B], screenYBuffer[edge.B]);
+            }
         }
 
         private static void DrawBtn(Canvas canvas, string text, int x, int y, int w, int h, bool active)
         {
-            Color bg = active ? Color.FromArgb(40, 52, 68) : Panel;
-            Color border = active ? SystemTheme.Accent : Border;
+            Color bg = active ? SystemTheme.AccentSoft : SystemTheme.PanelSurface;
+            Color border = active ? SystemTheme.Accent : SystemTheme.Border;
             canvas.DrawFilledRectangle(bg, x, y, w, h);
             canvas.DrawRectangle(border, x, y, w, h);
-            SmallTextRenderer.DrawCentered(canvas, text, x, y + (h - 7) / 2, w, active ? SystemTheme.Accent : TextColor);
+            SmallTextRenderer.DrawCentered(canvas, text, x, y + (h - 7) / 2, w, active ? SystemTheme.Accent : SystemTheme.TextPrimary);
         }
-
-        private static void DrawFilledTriangle(Canvas canvas, int x1, int y1, int x2, int y2, int x3, int y3, Color color)
-        {
-            // Scanline triangle fill
-            if (y1 > y2) { Swap(ref x1, ref x2); Swap(ref y1, ref y2); }
-            if (y1 > y3) { Swap(ref x1, ref x3); Swap(ref y1, ref y3); }
-            if (y2 > y3) { Swap(ref x2, ref x3); Swap(ref y2, ref y3); }
-
-            int totalH = y3 - y1;
-            if (totalH == 0) return;
-
-            for (int y = y1; y <= y3; y++)
-            {
-                bool secondHalf = y > y2 || y2 == y1;
-                int segmentH = secondHalf ? y3 - y2 : y2 - y1;
-                if (segmentH == 0) continue;
-
-                float alpha = (float)(y - y1) / totalH;
-                float beta = (float)(y - (secondHalf ? y2 : y1)) / segmentH;
-
-                int ax = x1 + (int)((x3 - x1) * alpha);
-                int bx = secondHalf ? x2 + (int)((x3 - x2) * beta) : x1 + (int)((x2 - x1) * beta);
-
-                if (ax > bx) Swap(ref ax, ref bx);
-                canvas.DrawFilledRectangle(color, ax, y, Math.Max(1, bx - ax + 1), 1);
-            }
-        }
-
-        private static void Swap(ref int a, ref int b)
-        {
-            int t = a; a = b; b = t;
-        }
-
-        private static float FastSin(float rad)
-        {
-            const float PI = 3.14159265f;
-            const float TWO_PI = 6.2831853f;
-            rad = rad % TWO_PI;
-            if (rad > PI) rad -= TWO_PI;
-            if (rad < -PI) rad += TWO_PI;
-
-            float abs = rad < 0 ? -rad : rad;
-            float num = 16.0f * rad * (PI - abs);
-            float den = 5.0f * PI * PI - 4.0f * abs * (PI - abs);
-            return den != 0 ? num / den : 0;
-        }
-
-        private static float FastCos(float rad) => FastSin(rad + 1.57079632f);
     }
 }

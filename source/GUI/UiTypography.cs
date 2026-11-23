@@ -5,8 +5,11 @@ using Cosmos.Kernel.System.Graphics.Fonts;
 namespace ZonderqOS.GUI
 {
     /// <summary>
-    /// Readable headings with a compact fallback when an application is fitted
-    /// to a small 3.0.94 framebuffer. No new font files or raster allocations.
+    /// ZonderqOS Typography Engine 2.0.
+    /// Provides grayscale anti-aliased multi-size text rendering via ModernFontAtlas
+    /// while preserving full backward compatibility with SmallTextRenderer (5x7 emergency
+    /// and compact fallback) and PCScreenFont.DefaultFont.
+    /// Zero heap allocations during rendering.
     /// </summary>
     internal static class UiTypography
     {
@@ -16,12 +19,42 @@ namespace ZonderqOS.GUI
             if (canvas == null || string.IsNullOrEmpty(text) || maxWidth <= 0)
                 return;
 
-            // Cosmos' bundled screen font is used when it fits.
-            // Compact glyphs are clipped without building temporary strings.
-            if (TextHelper.GetTextWidth(text, PCScreenFont.DefaultFont) <= maxWidth)
+            // Use anti-aliased ModernFontAtlas when it fits; fall back to compact
+            // 5x7 SmallTextRenderer on tiny viewports.
+            if (!ModernFontAtlas.EmergencyBitmapFallback &&
+                ModernFontAtlas.MeasureWidth(text, ModernFontSize.Subheading) <= maxWidth)
+            {
+                ModernFontAtlas.DrawTextClipped(canvas, text, x, y + 6, maxWidth,
+                    ModernFontSize.Subheading, color, SystemTheme.Surface);
+            }
+            else if (TextHelper.GetTextWidth(text, PCScreenFont.DefaultFont) <= maxWidth)
+            {
                 canvas.DrawString(text, PCScreenFont.DefaultFont, color, x, y);
+            }
             else
+            {
                 SmallTextRenderer.DrawClipped(canvas, text, x, y + 4, maxWidth, color);
+            }
+        }
+
+        internal static void Subheading(Canvas canvas, string text, int x, int y, int maxWidth,
+            Color color, Color surfaceBg)
+        {
+            if (canvas == null || string.IsNullOrEmpty(text) || maxWidth <= 0)
+                return;
+
+            ModernFontAtlas.DrawTextClipped(canvas, text, x, y, maxWidth,
+                ModernFontSize.Subheading, color, surfaceBg);
+        }
+
+        internal static void Body(Canvas canvas, string text, int x, int y, int maxWidth,
+            Color color, Color surfaceBg)
+        {
+            if (canvas == null || string.IsNullOrEmpty(text) || maxWidth <= 0)
+                return;
+
+            ModernFontAtlas.DrawTextClipped(canvas, text, x, y, maxWidth,
+                ModernFontSize.Body, color, surfaceBg);
         }
 
         internal static void Caption(Canvas canvas, string text, int x, int y,

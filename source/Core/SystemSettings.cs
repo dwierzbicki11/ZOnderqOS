@@ -31,8 +31,14 @@ namespace ZonderqOS
         // Desktop background: 0 = embedded wallpaper, 1 = graphite, 2 = Cosmos navy.
         public static int DesktopBackgroundMode { get; private set; }
 
-        // Shell accent: 0 = Cosmos blue, 1 = steel, 2 = emerald.
+        // Shell accent / full system theme preset (0..7)
         public static int AccentTheme { get; private set; }
+        public static int CustomAccentR { get; private set; } = 27;
+        public static int CustomAccentG { get; private set; } = 117;
+        public static int CustomAccentB { get; private set; } = 208;
+        public static bool HighContrast { get; private set; }
+        // 0 = Normal (100%), 1 = Comfortable (115%)
+        public static int UiScaleMode { get; private set; }
 
         // System interface language: en-US (default for Alpha 1) or pl-PL
         public static string LanguageCode { get; private set; } = "en-US";
@@ -83,9 +89,9 @@ namespace ZonderqOS
             {
                 switch (PerformanceProfile)
                 {
-                    case 0: return "OSZCZEDNY";
-                    case 2: return "RESPONSYWNY";
-                    default: return "ZROWNOWAZONY";
+                    case 0: return "POWER SAVER";
+                    case 2: return "PERFORMANCE";
+                    default: return "BALANCED";
                 }
             }
         }
@@ -96,7 +102,7 @@ namespace ZonderqOS
             {
                 switch (DesktopBackgroundMode)
                 {
-                    case 1: return "GRAFIT";
+                    case 1: return "GRAPHITE";
                     case 2: return "COSMOS NAVY";
                     case 3: return "OLED MIDNIGHT";
                     case 4: return "RETRO 95 TEAL";
@@ -113,14 +119,14 @@ namespace ZonderqOS
             {
                 switch (AccentTheme)
                 {
-                    case 1: return "STEEL GRAPHITE";
-                    case 2: return "EMERALD FOREST";
-                    case 3: return "DARK CYBERPUNK";
+                    case 1: return "ZONDERQ LIGHT";
+                    case 2: return "OLED MIDNIGHT";
+                    case 3: return "CYBERPUNK NEON";
                     case 4: return "NORDIC FROST";
-                    case 5: return "RETRO 95";
-                    case 6: return "OLED GOLD";
-                    case 7: return "CRIMSON FLAME";
-                    default: return "COSMOS BLUE";
+                    case 5: return "RETRO CLASSIC";
+                    case 6: return "EMERALD FOREST";
+                    case 7: return "CUSTOM";
+                    default: return "ZONDERQ DARK";
                 }
             }
         }
@@ -218,6 +224,11 @@ namespace ZonderqOS
                     "timezone=" + TimeZoneOffsetHours + "\n" +
                     "desktop_background=" + DesktopBackgroundMode + "\n" +
                     "accent_theme=" + AccentTheme + "\n" +
+                    "custom_accent_r=" + CustomAccentR + "\n" +
+                    "custom_accent_g=" + CustomAccentG + "\n" +
+                    "custom_accent_b=" + CustomAccentB + "\n" +
+                    "high_contrast=" + BoolValue(HighContrast) + "\n" +
+                    "ui_scale=" + UiScaleMode + "\n" +
                     "language=" + LanguageCode + "\n" +
                     "auto_lock_minutes=" + AutoLockMinutes + "\n" +
                     "network_dhcp=" + BoolValue(NetworkUseDhcp) + "\n" +
@@ -324,6 +335,26 @@ namespace ZonderqOS
         {
             if (id < 0 || id > 7) id = 0;
             AccentTheme = id;
+            Save();
+        }
+
+        public static void SetCustomAccentRgb(int r, int g, int b)
+        {
+            CustomAccentR = Math.Max(0, Math.Min(255, r));
+            CustomAccentG = Math.Max(0, Math.Min(255, g));
+            CustomAccentB = Math.Max(0, Math.Min(255, b));
+            Save();
+        }
+
+        public static void SetHighContrast(bool enabled)
+        {
+            HighContrast = enabled;
+            Save();
+        }
+
+        public static void SetUiScaleMode(int mode)
+        {
+            UiScaleMode = mode == 1 ? 1 : 0;
             Save();
         }
 
@@ -699,6 +730,16 @@ namespace ZonderqOS
                     return int.TryParse(value, out number) && number >= 0 && number <= 6;
                 case "accent_theme":
                     return int.TryParse(value, out number) && number >= 0 && number <= 7;
+                case "custom_accent_r":
+                case "custom_accent_g":
+                case "custom_accent_b":
+                    return int.TryParse(value, out number) && number >= 0 && number <= 255;
+                case "high_contrast":
+                    return value == "0" || value == "1" ||
+                           value.Equals("true", StringComparison.OrdinalIgnoreCase) ||
+                           value.Equals("false", StringComparison.OrdinalIgnoreCase);
+                case "ui_scale":
+                    return int.TryParse(value, out number) && (number == 0 || number == 1);
                 case "language":
                     return string.Equals(value, "en-US", StringComparison.OrdinalIgnoreCase) ||
                            string.Equals(value, "pl-PL", StringComparison.OrdinalIgnoreCase);
@@ -728,6 +769,11 @@ namespace ZonderqOS
                 case "timezone":
                 case "desktop_background":
                 case "accent_theme":
+                case "custom_accent_r":
+                case "custom_accent_g":
+                case "custom_accent_b":
+                case "high_contrast":
+                case "ui_scale":
                 case "language":
                 case "auto_lock_minutes":
                 case "network_dhcp":
@@ -752,6 +798,11 @@ namespace ZonderqOS
             TimeZoneOffsetHours = 2;
             DesktopBackgroundMode = 0;
             AccentTheme = 0;
+            CustomAccentR = 27;
+            CustomAccentG = 117;
+            CustomAccentB = 208;
+            HighContrast = false;
+            UiScaleMode = 0;
             LanguageCode = "en-US";
             AutoLockMinutes = 5;
             NetworkUseDhcp = true;
@@ -800,6 +851,25 @@ namespace ZonderqOS
                 case "accent_theme":
                     if (int.TryParse(value, out number) && number >= 0 && number <= 7)
                         AccentTheme = number;
+                    break;
+                case "custom_accent_r":
+                    if (int.TryParse(value, out number) && number >= 0 && number <= 255)
+                        CustomAccentR = number;
+                    break;
+                case "custom_accent_g":
+                    if (int.TryParse(value, out number) && number >= 0 && number <= 255)
+                        CustomAccentG = number;
+                    break;
+                case "custom_accent_b":
+                    if (int.TryParse(value, out number) && number >= 0 && number <= 255)
+                        CustomAccentB = number;
+                    break;
+                case "high_contrast":
+                    HighContrast = ParseBool(value, HighContrast);
+                    break;
+                case "ui_scale":
+                    if (int.TryParse(value, out number) && (number == 0 || number == 1))
+                        UiScaleMode = number;
                     break;
                 case "language":
                     if (value == "en-US" || value == "pl-PL")

@@ -26,6 +26,8 @@ namespace ZonderqOS.GUI
         }
 
         public bool Failed { get; private set; }
+        public int FramebufferWidth => canvas != null ? (int)canvas.Width : 0;
+        public int FramebufferHeight => canvas != null ? (int)canvas.Height : 0;
 
         private Canvas canvas;
         private Canvas wallpaperCanvas;
@@ -1977,8 +1979,8 @@ namespace ZonderqOS.GUI
             {
                 string curVer = global::ZonderqOS.SystemCore.Updates.UpdateManager.CurrentVersion;
                 string curBuild = global::ZonderqOS.SystemCore.Updates.UpdateManager.CurrentBuild;
-                cachedWatermarkBuild = "ZOnderqOS 1.0 Alpha • Build " + curBuild + " [ALPHA 1]";
-                cachedWatermarkVersion = "Version " + curVer + " • Cosmos 3.0.95 x64 Native";
+                cachedWatermarkBuild = "ZOnderqOS v2.0.0-alfa - Build " + curBuild;
+                cachedWatermarkVersion = "Version " + curVer + " - Cosmos 3.0.99 x64 Native";
             }
 
             SmallTextRenderer.Draw(canvas, cachedWatermarkBuild, deskW - 275, deskH - 34, Color.FromArgb(70, 225, 120));

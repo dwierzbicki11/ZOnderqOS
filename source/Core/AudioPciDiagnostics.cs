@@ -114,6 +114,33 @@ namespace ZonderqOS.SystemCore
                  (deviceId == 0x2415 && subclass == 0x01));
         }
 
+        public static string FormatAudioDeviceSummary(ushort vendorId, ushort deviceId, bool hasHdaController)
+        {
+            if (vendorId == 0)
+                return "No PCI Audio Controller (PC Speaker Fallback Only)";
+            if (hasHdaController)
+                return "PCI HDA [" + vendorId.ToString("X4") + ":" + deviceId.ToString("X4") + "] (Detected, Codec Unverified)";
+            return "PCI Legacy Audio [" + vendorId.ToString("X4") + ":" + deviceId.ToString("X4") + "] (No Stock Driver)";
+        }
+
+        public static string GetAudioSubsystemSummary()
+        {
+            List<DeviceDescriptor> devices;
+            if (!PciSysfsProvider.TryDiscover(out devices) || devices == null)
+                return FormatAudioDeviceSummary(0, 0, false);
+
+            for (int i = 0; i < devices.Count; i++)
+            {
+                DeviceDescriptor d = devices[i];
+                if (d == null || !IsAudioClass(d.ClassCode, d.Subclass))
+                    continue;
+                bool isHda = d.Subclass == 0x03 && d.ProgrammingInterface == 0x00;
+                return FormatAudioDeviceSummary(d.VendorId, d.DeviceId, isHda);
+            }
+
+            return FormatAudioDeviceSummary(0, 0, false);
+        }
+
         private static void Write(string message, bool shellOutput)
         {
             if (shellOutput)

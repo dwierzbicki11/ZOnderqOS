@@ -76,7 +76,7 @@ namespace ZonderqOS.GUI.Apps
         private string cachedCpuLine = "• Sieve of Eratosthenes: prime-number benchmark pending";
         private string cachedMandelLine = "• Mandelbrot complex-set CRC32 check: pending";
         private string cachedRamLine = "• RAM: 256 KB buffer benchmark (40 passes) - pending";
-        private string cachedGpuLine = "• VESA graphics: rendering 600 rectangles and lines on Canvas - pending";
+        private string cachedGpuLine = "• Software Canvas Rendering (CPU 32-bit Linear Framebuffer): 600 rects & lines - pending";
         private string cachedVfsLine;
         private string cachedScoreLine = "Z-SCORE: RUN TEST";
         private int cachedCpuMipsLine = -1;
@@ -862,10 +862,10 @@ namespace ZonderqOS.GUI.Apps
                 ramSeqWriteMb > 0 ? "Write: " + ramSeqWriteMb + " | Read: " + ramSeqReadMb : "256 KB write/read",
                 ramSeqWriteMb > 0 ? AccentColor : MutedColor);
 
-            // Card 3: GPU / Canvas
-            DrawMetricCard(canvas, wx + 14 + (cardW + gap) * 2, cardY, cardW, cardH, "VESA GRAPHICS",
+            // Card 3: GPU / Canvas (Explicit CPU Software Rendering label)
+            DrawMetricCard(canvas, wx + 14 + (cardW + gap) * 2, cardY, cardW, cardH, "SW CANVAS (CPU)",
                 gpuKpixSec > 0 ? gpuKpixSec + " kPix/s" : "---",
-                gpuDrawTimeMs > 0 ? "Time: " + gpuDrawTimeMs + "ms (" + gpuPrimitiveOps + " ops)" : "Raster Canvas",
+                gpuDrawTimeMs > 0 ? "Time: " + gpuDrawTimeMs + "ms (No HW GPU)" : "CPU Software Render",
                 gpuKpixSec > 0 ? GoldColor : MutedColor);
 
             // Card 4: VFS Cache
@@ -931,8 +931,8 @@ namespace ZonderqOS.GUI.Apps
                 {
                     cachedGpuKpixLine = gpuKpixSec;
                     cachedGpuLine = gpuKpixSec > 0
-                        ? "✓ VESA graphics: Raster rendering: " + gpuKpixSec + " kPix/s (" + gpuPrimitiveOps + " primitives/s)"
-                        : "• VESA graphics: rendering 600 rectangles and lines on Canvas - pending";
+                        ? "✓ Software Canvas (CPU Framebuffer): " + gpuKpixSec + " kPix/s (" + gpuPrimitiveOps + " primitives/s | HW 3D: N/A)"
+                        : "• Software Canvas Rendering (CPU 32-bit Linear Framebuffer): 600 rects & lines - pending";
                 }
                 SmallTextRenderer.Draw(canvas, cachedGpuLine, wx + 26, dy, gpuKpixSec > 0 ? GoldColor : TextColor);
                 dy += lineH;
@@ -1039,7 +1039,7 @@ namespace ZonderqOS.GUI.Apps
             sy += lineH + 6;
             SmallTextRenderer.Draw(canvas, "VIDEO AND FILE SYSTEM:", sx, sy, GreenColor);
             sy += lineH;
-            SmallTextRenderer.Draw(canvas, "  Display:      " + canvas.Width + "x" + canvas.Height + " (VESA 32-bit Direct Color Framebuffer)", sx, sy, TextColor);
+            SmallTextRenderer.Draw(canvas, "  Display:      " + canvas.Width + "x" + canvas.Height + " (CPU Software Rendering | HW GPU Accel: N/A)", sx, sy, TextColor);
             sy += lineH;
             int drives = hardware != null ? hardware.StorageDeviceCount : 1;
             int parts = hardware != null ? hardware.StoragePartitionCount : 2;

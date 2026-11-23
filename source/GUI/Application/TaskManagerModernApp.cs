@@ -20,10 +20,18 @@ namespace ZonderqOS.GUI.Apps
         internal const int PagePerformance = 1;
         internal const int PageDetails = 2;
         internal const int PageServices = 3;
+        internal const int PageOverview = 4;
+        internal const int PageDevices = 5;
+        internal const int PageDrivers = 6;
+        internal const int PagePowerSensors = 7;
+        internal const int PageDiagnostics = 8;
 
         internal const int PerfCpu = 0;
         internal const int PerfMemory = 1;
         internal const int PerfSystem = 2;
+        internal const int PerfStorage = 3;
+        internal const int PerfNetwork = 4;
+        internal const int PerfGpu = 5;
 
         internal const int CpuGraphTotal = 0;
         internal const int CpuGraphLogical = 1;
@@ -42,6 +50,7 @@ namespace ZonderqOS.GUI.Apps
             public readonly int[] MemoryHistory = new int[HistoryLength];
             public readonly List<ModernTaskRow> RecycledRows = new List<ModernTaskRow>(InitialRowPool);
             public readonly TaskManagerMemoryCache MemoryCache = new TaskManagerMemoryCache();
+            public readonly TaskManagerTelemetrySnapshot Telemetry = new TaskManagerTelemetrySnapshot();
             public int[][] LogicalHistory = CreateLogicalHistory(PreallocatedLogicalCpus);
             public int[] LogicalHistoryCount = new int[PreallocatedLogicalCpus];
             public int[] LogicalHistoryWrite = new int[PreallocatedLogicalCpus];
@@ -172,6 +181,8 @@ namespace ZonderqOS.GUI.Apps
         private bool rawGcEnabled;
 
         private readonly TaskManagerMemoryCache memoryCache;
+        private readonly TaskManagerTelemetrySnapshot telemetry;
+        private string searchQuery = string.Empty;
         private MemoryOptimizerSnapshot optimizerSnapshot;
         private readonly string baseMaxSpeedText;
 
@@ -214,12 +225,14 @@ namespace ZonderqOS.GUI.Apps
                 threadSlotCapacity = sharedScratch.ThreadSlotCapacity;
                 Array.Clear(previousThreadValid, 0, previousThreadValid.Length);
                 memoryCache = sharedScratch.MemoryCache;
+                telemetry = sharedScratch.Telemetry;
             }
             else
             {
                 cpuHistory = new int[HistoryLength];
                 memoryHistory = new int[HistoryLength];
                 memoryCache = new TaskManagerMemoryCache();
+                telemetry = new TaskManagerTelemetrySnapshot();
             }
 
             if (object.ReferenceEquals(cpuInfo, cachedCpuStringsFor))
@@ -429,6 +442,16 @@ namespace ZonderqOS.GUI.Apps
                 EndSelectedTask();
                 return;
             }
+            if (toolbar == 3)
+            {
+                ExportDiagnosticReport();
+                return;
+            }
+            if (toolbar == 4)
+            {
+                RunLiveDiagnostics();
+                return;
+            }
 
             if (activePage == PagePerformance)
             {
@@ -490,6 +513,13 @@ namespace ZonderqOS.GUI.Apps
                 return;
             if (key.Key == ConsoleKeyEx.Escape)
             {
+                if (!string.IsNullOrEmpty(searchQuery))
+                {
+                    searchQuery = string.Empty;
+                    RebuildVisibleRows(null, -1, false);
+                    status = "Search cleared";
+                    return;
+                }
                 Close();
                 return;
             }
@@ -497,6 +527,32 @@ namespace ZonderqOS.GUI.Apps
             {
                 RefreshSnapshot();
                 status = "Refreshed";
+                return;
+            }
+            if (key.Key == ConsoleKeyEx.F6)
+            {
+                RunLiveDiagnostics();
+                return;
+            }
+            if (key.Key == ConsoleKeyEx.F7)
+            {
+                ExportDiagnosticReport();
+                return;
+            }
+            if (key.Key == ConsoleKeyEx.Backspace && !string.IsNullOrEmpty(searchQuery))
+            {
+                searchQuery = searchQuery.Substring(0, searchQuery.Length - 1);
+                RebuildVisibleRows(null, -1, false);
+                status = string.IsNullOrEmpty(searchQuery) ? "Search cleared" : ("Filter: " + searchQuery);
+                return;
+            }
+            if ((activePage == PageProcesses || activePage == PageDetails) &&
+                key.Modifiers == 0 && key.KeyChar >= 32 && key.KeyChar <= 126 &&
+                searchQuery.Length < 20)
+            {
+                searchQuery += key.KeyChar;
+                RebuildVisibleRows(null, -1, false);
+                status = "Filter: " + searchQuery;
                 return;
             }
             // The left/right arrows switch Task Manager pages without a mouse.
@@ -572,7 +628,7 @@ namespace ZonderqOS.GUI.Apps
 
         private void SetPage(int page)
         {
-            if (page < PageProcesses || page > PageServices || page == activePage)
+            if (page < PageProcesses || page > PageDiagnostics || page == activePage)
                 return;
             activePage = page;
             selectedIndex = -1;
@@ -583,7 +639,49 @@ namespace ZonderqOS.GUI.Apps
             }
             RebuildVisibleRows(null, -1, false);
             OnTelemetrySelectionChanged();
-            status = page == PageProcesses ? "Processes" : page == PagePerformance ? "Performance" : page == PageDetails ? "Details" : "Services";
+            bool needFullHw = page == PageOverview || page == PageDevices || page == PageDrivers ||
+                              page == PagePowerSensors || page == PageDiagnostics || page == PageServices;
+            if (needFullHw)
+            {
+                int fbW = GuiManager.Instance != null && GuiManager.Instance.FramebufferWidth > 0 ? GuiManager.Instance.FramebufferWidth : (Window != null ? Window.Width : 1040);
+                int fbH = GuiManager.Instance != null && GuiManager.Instance.FramebufferHeight > 0 ? GuiManager.Instance.FramebufferHeight : (Window != null ? Window.Height : 690);
+                telemetry.Refresh(cpuInfo, UsedPages, totalPages, rawGfxBufferBytes,
+                    fbW, fbH,
+                    refreshDevicesAndStorage: true);
+            }
+            status = GetPageTitle(page);
+        }
+
+        internal static string GetPageTitle(int page)
+        {
+            switch (page)
+            {
+                case PageProcesses: return "Processes";
+                case PagePerformance: return "Performance";
+                case PageDetails: return "Details";
+                case PageServices: return "Services";
+                case PageOverview: return "Overview";
+                case PageDevices: return "Devices";
+                case PageDrivers: return "Drivers";
+                case PagePowerSensors: return "Power & Sensors";
+                case PageDiagnostics: return "Diagnostics";
+                default: return "Processes";
+            }
+        }
+
+        internal void RunLiveDiagnostics()
+        {
+            bool ok = telemetry.RunLiveDiagnostics();
+            activePage = PageDiagnostics;
+            status = ok ? "Diagnostics: ALL OK" : "Diagnostics completed (check warnings)";
+        }
+
+        internal void ExportDiagnosticReport()
+        {
+            if (telemetry.ExportDiagnosticsReport(out string path))
+                status = "Exported: " + path;
+            else
+                status = telemetry.LastExportPath;
         }
 
         private void OnTelemetrySelectionChanged()
@@ -595,8 +693,16 @@ namespace ZonderqOS.GUI.Apps
                 optimizerSnapshot = MemoryOptimizer.GetSnapshot();
             if (performanceResource == PerfSystem || (performanceResource == PerfCpu && cpuGraphMode == CpuGraphLogical))
                 UpdateCpuSnapshot();
-            if (performanceResource == PerfSystem)
+            if (performanceResource == PerfSystem || performanceResource == PerfStorage ||
+                performanceResource == PerfNetwork || performanceResource == PerfGpu)
+            {
                 UpdateSystemSnapshot();
+                int fbW = GuiManager.Instance != null && GuiManager.Instance.FramebufferWidth > 0 ? GuiManager.Instance.FramebufferWidth : (Window != null ? Window.Width : 1040);
+                int fbH = GuiManager.Instance != null && GuiManager.Instance.FramebufferHeight > 0 ? GuiManager.Instance.FramebufferHeight : (Window != null ? Window.Height : 690);
+                telemetry.Refresh(cpuInfo, UsedPages, totalPages, rawGfxBufferBytes,
+                    fbW, fbH,
+                    refreshDevicesAndStorage: performanceResource == PerfStorage || performanceResource == PerfGpu);
+            }
         }
 
         private void Select(int delta)
@@ -702,6 +808,14 @@ namespace ZonderqOS.GUI.Apps
                 UpdateSystemSnapshot();
             if (forceFullMemory || (activePage == PagePerformance && performanceResource == PerfMemory))
                 optimizerSnapshot = MemoryOptimizer.GetSnapshot();
+            bool needStorageOrDev = forceFullMemory || activePage == PageOverview || activePage == PageDevices ||
+                                    activePage == PageDrivers || activePage == PageDiagnostics ||
+                                    (activePage == PagePerformance && (performanceResource == PerfStorage || performanceResource == PerfGpu));
+            int screenFbW = GuiManager.Instance != null && GuiManager.Instance.FramebufferWidth > 0 ? GuiManager.Instance.FramebufferWidth : (Window != null ? Window.Width : 1040);
+            int screenFbH = GuiManager.Instance != null && GuiManager.Instance.FramebufferHeight > 0 ? GuiManager.Instance.FramebufferHeight : (Window != null ? Window.Height : 690);
+            telemetry.Refresh(cpuInfo, UsedPages, totalPages, rawGfxBufferBytes,
+                screenFbW, screenFbH,
+                refreshDevicesAndStorage: needStorageOrDev);
             // Start the interval after expensive sampling completes, including
             // F5 and toolbar refreshes, rather than immediately sampling again.
             lastRefreshTicks = Stopwatch.GetTimestamp();
@@ -766,10 +880,13 @@ namespace ZonderqOS.GUI.Apps
             visibleRows.Clear();
             if (activePage != PagePerformance)
             {
+                bool hasFilter = !string.IsNullOrEmpty(searchQuery);
                 for (int i = 0; i < allRows.Count; i++)
                 {
                     ModernTaskRow row = allRows[i];
                     if (activePage == PageServices && !row.IsKernel)
+                        continue;
+                    if (hasFilter && (row.Name == null || row.Name.IndexOf(searchQuery, StringComparison.OrdinalIgnoreCase) < 0))
                         continue;
                     visibleRows.Add(row);
                 }
@@ -1229,6 +1346,8 @@ namespace ZonderqOS.GUI.Apps
         }
 
         internal List<ModernTaskRow> Rows => visibleRows;
+        internal TaskManagerTelemetrySnapshot Telemetry => telemetry;
+        internal string SearchQuery => searchQuery;
         internal int ActivePage => activePage;
         internal int PerformanceResource => performanceResource;
         internal int CpuGraphMode => cpuGraphMode;
@@ -1455,7 +1574,7 @@ namespace ZonderqOS.GUI.Apps
             }
             int relative = y - NavTop;
             int page = relative / NavHeight;
-            return page >= 0 && page <= 3 && relative < NavHeight * 4 ? page : -1;
+            return page >= 0 && page <= 8 && relative < NavHeight * 9 ? page : -1;
         }
 
         public int ToolbarActionAt(int x, int y)
@@ -1472,6 +1591,13 @@ namespace ZonderqOS.GUI.Apps
             if (x >= refresh && x < refresh + 88) return 1;
             if (app.CanEndSelectedTask &&
                 x >= end && x < end + 100) return 2;
+            if (Width >= 820)
+            {
+                int exportBtn = refresh - 246;
+                int diagBtn = refresh - 154;
+                if (x >= exportBtn && x < exportBtn + 86) return 3;
+                if (x >= diagBtn && x < diagBtn + 76) return 4;
+            }
             return 0;
         }
 
@@ -1499,7 +1625,7 @@ namespace ZonderqOS.GUI.Apps
             int stride = PerfCardHeight + PerfCardGap;
             if (x < cardLeft || x >= cardLeft + 154 || relativeY < 0) return -1;
             int card = relativeY / stride;
-            return card >= 0 && card <= 2 && relativeY % stride < PerfCardHeight ? card : -1;
+            return card >= 0 && card <= 5 && relativeY % stride < PerfCardHeight ? card : -1;
         }
 
         public int CpuGraphModeAt(int x, int y)
@@ -1569,11 +1695,17 @@ namespace ZonderqOS.GUI.Apps
         public override void Render(Canvas canvas)
         {
             if (!Visible) return;
+            app.Telemetry.RecordRenderedFrame();
             canvas.DrawFilledRectangle(Chrome, X, Y, Width, Height);
             canvas.DrawRectangle(Border, X, Y, Width, Height);
             RenderSidebar(canvas);
             RenderHeader(canvas);
             if (app.ActivePage == TaskManagerModernApp.PagePerformance) RenderPerformance(canvas);
+            else if (app.ActivePage == TaskManagerModernApp.PageOverview) RenderOverviewPage(canvas);
+            else if (app.ActivePage == TaskManagerModernApp.PageDevices) RenderDevicesPage(canvas);
+            else if (app.ActivePage == TaskManagerModernApp.PageDrivers) RenderDriversPage(canvas);
+            else if (app.ActivePage == TaskManagerModernApp.PagePowerSensors) RenderPowerSensorsPage(canvas);
+            else if (app.ActivePage == TaskManagerModernApp.PageDiagnostics) RenderDiagnosticsPage(canvas);
             else RenderProcessPage(canvas);
             RenderFooter(canvas);
         }
@@ -1595,11 +1727,19 @@ namespace ZonderqOS.GUI.Apps
             DrawNav(canvas, 3, "Services", IconType.Settings);
             if (Height < 300)
                 return; // The clock must not overlap compact 2x2 navigation.
+            DrawNav(canvas, 4, "Overview", IconType.About);
+            DrawNav(canvas, 5, "Devices", IconType.Settings);
+            DrawNav(canvas, 6, "Drivers", IconType.Settings);
+            DrawNav(canvas, 7, "Power & Sensors", IconType.Shutdown);
+            DrawNav(canvas, 8, "Diagnostics", IconType.About);
             int bottom = Y + Height - 62;
-            canvas.DrawLine(Color.FromArgb(48, 58, 68), X + 10, bottom - 8, X + SidebarWidth - 10, bottom - 8);
-            SmallTextRenderer.Draw(canvas, "SYSTEM CLOCK", X + 16, bottom + 2, Muted);
-            SmallTextRenderer.DrawTime(canvas, app.ClockHour, app.ClockMinute, app.ClockSecondInt, X + 16, bottom + 20, Color.WhiteSmoke);
-            SmallTextRenderer.Draw(canvas, app.DateText, X + 82, bottom + 20, Muted);
+            if (bottom > Y + NavTop + 9 * NavHeight + 10)
+            {
+                canvas.DrawLine(Color.FromArgb(48, 58, 68), X + 10, bottom - 8, X + SidebarWidth - 10, bottom - 8);
+                SmallTextRenderer.Draw(canvas, "SYSTEM CLOCK", X + 16, bottom + 2, Muted);
+                SmallTextRenderer.DrawTime(canvas, app.ClockHour, app.ClockMinute, app.ClockSecondInt, X + 16, bottom + 20, Color.WhiteSmoke);
+                SmallTextRenderer.Draw(canvas, app.DateText, X + 82, bottom + 20, Muted);
+            }
         }
 
         private void DrawNav(Canvas canvas, int page, string label, IconType icon)
@@ -1642,7 +1782,7 @@ namespace ZonderqOS.GUI.Apps
             if (Width < SidebarWidth + 64 || Height < HeaderHeight + 2)
                 return;
             int contentX = X + SidebarWidth + 8;
-            string title = app.ActivePage == 0 ? "Processes" : app.ActivePage == 1 ? "Performance" : app.ActivePage == 2 ? "Details" : "Services";
+            string title = TaskManagerModernApp.GetPageTitle(app.ActivePage);
             if (Width < 550)
             {
                 // Do not draw REFRESH, END TASK or the clock over the sidebar.
@@ -1658,12 +1798,30 @@ namespace ZonderqOS.GUI.Apps
             int refresh = X + Width - 210;
             int end = X + Width - 114;
             int clock = Math.Max(contentX + 120, refresh - 154);
+            if (Width >= 820)
+            {
+                int searchX = contentX + 116;
+                int searchW = Math.Max(90, Math.Min(180, refresh - 256 - searchX));
+                if (searchW >= 80)
+                {
+                    canvas.DrawFilledRectangle(Color.FromArgb(22, 27, 33), searchX, Y + 12, searchW, 26);
+                    canvas.DrawRectangle(Color.FromArgb(62, 76, 90), searchX, Y + 12, searchW, 26);
+                    string searchLabel = string.IsNullOrEmpty(app.SearchQuery) ? "SEARCH PROCESS..." : app.SearchQuery;
+                    SmallTextRenderer.DrawClipped(canvas, searchLabel, searchX + 8, Y + 22, searchW - 16,
+                        string.IsNullOrEmpty(app.SearchQuery) ? Muted : Color.WhiteSmoke);
+                }
+                DrawButton(canvas, refresh - 246, Y + 10, 86, "EXPORT", IconType.File, false, true);
+                DrawButton(canvas, refresh - 154, Y + 10, 76, "DIAG", IconType.About, false, true);
+            }
             // At 550-579px the fixed clock position overlaps REFRESH.
             // Hide only the clock until a complete 72px slot fits before it.
             if (refresh - clock >= 72)
             {
-                SmallTextRenderer.DrawTime(canvas, app.ClockHour, app.ClockMinute, app.ClockSecondInt, clock, Y + 13, Color.WhiteSmoke);
-                SmallTextRenderer.Draw(canvas, app.DateText, clock, Y + 31, Muted);
+                if (Width < 820)
+                {
+                    SmallTextRenderer.DrawTime(canvas, app.ClockHour, app.ClockMinute, app.ClockSecondInt, clock, Y + 13, Color.WhiteSmoke);
+                    SmallTextRenderer.Draw(canvas, app.DateText, clock, Y + 31, Muted);
+                }
             }
             DrawButton(canvas, refresh, Y + 10, 88, "REFRESH", IconType.Refresh, false, true);
             DrawButton(canvas, end, Y + 10, 100, "END TASK", IconType.Close, true, app.CanEndSelectedTask);
@@ -1873,12 +2031,21 @@ namespace ZonderqOS.GUI.Apps
             DrawResource(canvas, resourceX, resourceY, 0, "CPU", (ulong)app.CpuUsagePercent, "%");
             DrawResourceText(canvas, resourceX, resourceY + 82, 1, "MEMORY", app.MemoryDetailText);
             DrawResource(canvas, resourceX, resourceY + 164, 2, "SYSTEM", (ulong)Math.Max(0, app.SchedulerThreadCount), "");
+            if (Height >= 520)
+            {
+                DrawResourceText(canvas, resourceX, resourceY + 246, 3, "STORAGE", app.Telemetry.ActiveSlotText);
+                DrawResourceText(canvas, resourceX, resourceY + 328, 4, "NETWORK", app.Telemetry.NetStateText);
+                DrawResourceText(canvas, resourceX, resourceY + 410, 5, "GPU", app.Telemetry.GpuResolutionText);
+            }
 
             int x = resourceX + 170;
             int y = resourceY;
             int width = Math.Max(360, Width - (x - X) - 10);
             if (app.PerformanceResource == 0) RenderCpu(canvas, x, y, width);
             else if (app.PerformanceResource == 1) RenderMemory(canvas, x, y, width);
+            else if (app.PerformanceResource == 3) RenderStorage(canvas, x, y, width);
+            else if (app.PerformanceResource == 4) RenderNetwork(canvas, x, y, width);
+            else if (app.PerformanceResource == 5) RenderGpu(canvas, x, y, width);
             else RenderSystem(canvas, x, y, width);
         }
 
@@ -2109,6 +2276,198 @@ namespace ZonderqOS.GUI.Apps
             DrawKey(canvas, right, row + 120, half, "STORAGE", (ulong)Math.Max(0, app.StorageDeviceCount), null);
             DrawKeyText(canvas, right, row + 140, half, "NETWORK", app.NetworkReady ? "READY" : "OFFLINE");
             DrawKeyText(canvas, right, row + 160, half, "RAM USED", app.MemoryDetailText);
+        }
+
+        private void RenderStorage(Canvas canvas, int x, int y, int width)
+        {
+            SmallTextRenderer.Draw(canvas, "STORAGE (PHYSICAL DISKS, PARTITIONS & A/B BOOT SLOTS)", x, y + 4, Color.WhiteSmoke);
+            int half = width / 2 - 8;
+            int right = x + width / 2 + 8;
+            DrawKeyText(canvas, x, y + 28, half, "ACTIVE BOOT SLOT", app.Telemetry.ActiveSlotText);
+            DrawKeyText(canvas, x, y + 48, half, "FALLBACK SLOT", app.Telemetry.FallbackSlotText);
+            DrawKeyText(canvas, right, y + 28, half, "BOOTGUARD", app.Telemetry.BootGuardText);
+            DrawKeyText(canvas, right, y + 48, half, "I/O THROUGHPUT", app.Telemetry.DiskThroughputText);
+
+            int tableY = y + 82;
+            canvas.DrawFilledRectangle(Color.FromArgb(33, 39, 46), x, tableY, width, 24);
+            SmallTextRenderer.Draw(canvas, "DISK / PART", x + 8, tableY + 8, Muted);
+            SmallTextRenderer.Draw(canvas, "CONTROLLER", x + 108, tableY + 8, Muted);
+            SmallTextRenderer.Draw(canvas, "FILESYSTEM / LABEL", x + 224, tableY + 8, Muted);
+            SmallTextRenderer.Draw(canvas, "MOUNT", x + Math.Max(350, width - 150), tableY + 8, Muted);
+            SmallTextRenderer.Draw(canvas, "SIZE", x + Math.Max(420, width - 74), tableY + 8, Muted);
+
+            int rowY = tableY + 28;
+            int maxRows = Math.Min(app.Telemetry.StorageRowCount, Math.Max(1, (Height - (rowY - Y) - FooterHeight - 12) / 24));
+            for (int i = 0; i < maxRows; i++)
+            {
+                TaskManagerStorageRow sr = app.Telemetry.StorageRows[i];
+                if ((i & 1) != 0)
+                    canvas.DrawFilledRectangle(Color.FromArgb(26, 32, 38), x, rowY, width, 22);
+                SmallTextRenderer.DrawClipped(canvas, sr.DiskId, x + 8, rowY + 7, 94, Text);
+                SmallTextRenderer.DrawClipped(canvas, sr.Controller, x + 108, rowY + 7, 110, Muted);
+                SmallTextRenderer.DrawClipped(canvas, sr.Filesystem, x + 224, rowY + 7, 130, Text);
+                SmallTextRenderer.DrawClipped(canvas, sr.MountPoint, x + Math.Max(350, width - 150), rowY + 7, 68, Good);
+                SmallTextRenderer.DrawClipped(canvas, sr.SizeText, x + Math.Max(420, width - 74), rowY + 7, 68, Text);
+                rowY += 24;
+            }
+        }
+
+        private void RenderNetwork(Canvas canvas, int x, int y, int width)
+        {
+            SmallTextRenderer.Draw(canvas, "NETWORK (ETHERNET, USB TETHERING & PROTOCOL TELEMETRY)", x, y + 4, Color.WhiteSmoke);
+            int half = width / 2 - 8;
+            int right = x + width / 2 + 8;
+            DrawKeyText(canvas, x, y + 32, half, "ACTIVE INTERFACE", app.Telemetry.NetAdapterText);
+            DrawKeyText(canvas, x, y + 54, half, "ADAPTER KIND", app.Telemetry.NetKindText);
+            DrawKeyText(canvas, x, y + 76, half, "CONNECTION STATE", app.Telemetry.NetStateText);
+            DrawKeyText(canvas, x, y + 98, half, "IPv4 ADDRESS", app.Telemetry.NetIpv4Text);
+            DrawKeyText(canvas, x, y + 120, half, "SUBNET MASK", app.Telemetry.NetMaskText);
+            DrawKeyText(canvas, right, y + 32, half, "DEFAULT GATEWAY", app.Telemetry.NetGatewayText);
+            DrawKeyText(canvas, right, y + 54, half, "DNS SERVER", app.Telemetry.NetDnsText);
+            DrawKeyText(canvas, right, y + 76, half, "DHCP STATUS", app.Telemetry.NetDhcpText);
+            DrawKeyText(canvas, right, y + 98, half, "WI-FI ADAPTER", app.Telemetry.NetWifiText);
+            DrawKeyText(canvas, x, y + 150, width, "TRAFFIC (RX/TX)", app.Telemetry.NetTrafficText);
+            DrawKeyText(canvas, x, y + 174, width, "USB TETHERING", app.Telemetry.NetUsbTetherText);
+        }
+
+        private void RenderGpu(Canvas canvas, int x, int y, int width)
+        {
+            SmallTextRenderer.Draw(canvas, "GPU & DISPLAY (FRAMEBUFFER, RENDERING ENGINE & TIMING)", x, y + 4, Color.WhiteSmoke);
+            int half = width / 2 - 8;
+            int right = x + width / 2 + 8;
+            DrawKeyText(canvas, x, y + 32, half, "GRAPHICS ADAPTER", app.Telemetry.GpuControllerText);
+            DrawKeyText(canvas, x, y + 54, half, "ACTIVE DRIVER", app.Telemetry.GpuDriverText);
+            DrawKeyText(canvas, x, y + 76, half, "RENDERING PIPELINE", app.Telemetry.GpuRenderModeText);
+            DrawKeyText(canvas, x, y + 98, half, "ACTIVE RESOLUTION", app.Telemetry.GpuResolutionText);
+            DrawKeyText(canvas, x, y + 120, half, "FRAMEBUFFER SIZE", app.Telemetry.GpuFramebufferBytesText);
+            DrawKey(canvas, right, y + 32, half, "DESKTOP FPS", (ulong)Math.Max(0, app.Telemetry.GpuFps), "FPS");
+            DrawKeyText(canvas, right, y + 54, half, "FRAME TIME", app.Telemetry.GpuFrameTimeText);
+            DrawKeyText(canvas, right, y + 76, half, "DEDICATED VRAM", app.Telemetry.GpuVramText);
+            DrawKeyText(canvas, right, y + 98, half, "3D CAPABILITY", app.Telemetry.Gpu3DCapabilityText);
+            DrawKeyText(canvas, right, y + 120, half, "GPU UTILIZATION", app.Telemetry.GpuAccelerationText);
+        }
+
+        private void RenderOverviewPage(Canvas canvas)
+        {
+            int x = X + SidebarWidth + 12;
+            int y = Y + 64;
+            int width = Math.Max(160, Width - SidebarWidth - 24);
+            int gap = 8;
+            int cardW = Math.Max(80, (width - gap * 4) / 5);
+            DrawSummary(canvas, x, cardW, "CPU", (ulong)app.CpuUsagePercent, "USAGE", true);
+            DrawSummaryText(canvas, x + (cardW + gap), cardW, "RAM", app.MemoryUsageText, app.Telemetry.MemoryPressureText);
+            DrawSummary(canvas, x + (cardW + gap) * 2, cardW, "DISKS", (ulong)Math.Max(0, app.StorageDeviceCount), "STORAGE", false);
+            DrawSummaryText(canvas, x + (cardW + gap) * 3, cardW, "NETWORK", app.NetworkReady ? "ONLINE" : "OFFLINE", app.Telemetry.NetIpv4Text);
+            DrawSummary(canvas, x + (cardW + gap) * 4, cardW, "GPU FPS", (ulong)Math.Max(0, app.Telemetry.GpuFps), "SOFTWARE", false);
+
+            int graphY = y + 58;
+            int graphW = Math.Max(140, (width - 12) / 2);
+            int graphH = Math.Max(90, Math.Min(150, Height - 330));
+            SmallTextRenderer.Draw(canvas, "CPU UTILIZATION HISTORY", x, graphY, Muted);
+            DrawGraph(canvas, x, graphY + 14, graphW, graphH, app.CpuHistoryCount, GraphCpu, Accent, true);
+            SmallTextRenderer.Draw(canvas, "ALLOCATOR MEMORY HISTORY", x + graphW + 12, graphY, Muted);
+            DrawGraph(canvas, x + graphW + 12, graphY + 14, graphW, graphH, app.MemoryHistoryCount, GraphMemory, Color.FromArgb(116, 174, 219), true);
+
+            int infoY = graphY + graphH + 28;
+            int half = width / 2 - 8;
+            int right = x + width / 2 + 8;
+            DrawKeyText(canvas, x, infoY, half, "PROCESSOR", app.CpuInfo.Brand);
+            DrawKeyText(canvas, x, infoY + 20, half, "INSTALLED / USABLE RAM", app.HardwareRamText);
+            DrawKeyText(canvas, x, infoY + 40, half, "ALLOCATOR / GC HEAP", app.MemoryDetailText);
+            DrawKeyText(canvas, x, infoY + 60, half, "MEMORY PRESSURE", app.Telemetry.MemoryPressureText);
+            DrawKeyText(canvas, right, infoY, half, "BOOT SLOT STATUS", app.Telemetry.ActiveSlotText);
+            DrawKeyText(canvas, right, infoY + 20, half, "NETWORK ADAPTER", app.Telemetry.NetAdapterText);
+            DrawKeyText(canvas, right, infoY + 40, half, "GRAPHICS / DISPLAY", app.Telemetry.GpuResolutionText);
+            DrawKeyText(canvas, right, infoY + 60, half, "SYSTEM DOCTOR", app.Telemetry.LastDiagnosticsSummary);
+        }
+
+        private void RenderDevicesPage(Canvas canvas)
+        {
+            int x = X + SidebarWidth + 12;
+            int y = Y + 64;
+            int width = Math.Max(160, Width - SidebarWidth - 24);
+            SmallTextRenderer.Draw(canvas, "HARDWARE DEVICES (PCI, USB, CPU, STORAGE, NETWORK, AUDIO, GRAPHICS & ACPI)", x, y, Color.WhiteSmoke);
+            int tableY = y + 18;
+            canvas.DrawFilledRectangle(Color.FromArgb(33, 39, 46), x, tableY, width, 24);
+            SmallTextRenderer.Draw(canvas, "CLASS", x + 8, tableY + 8, Muted);
+            SmallTextRenderer.Draw(canvas, "DEVICE NAME", x + 94, tableY + 8, Muted);
+            SmallTextRenderer.Draw(canvas, "VID:DID", x + Math.Max(310, width - 350), tableY + 8, Muted);
+            SmallTextRenderer.Draw(canvas, "DRIVER", x + Math.Max(395, width - 260), tableY + 8, Muted);
+            SmallTextRenderer.Draw(canvas, "STATUS", x + Math.Max(520, width - 135), tableY + 8, Muted);
+
+            int rowY = tableY + 26;
+            int maxRows = Math.Min(app.Telemetry.DeviceCount, Math.Max(1, (Height - (rowY - Y) - FooterHeight - 10) / 22));
+            for (int i = 0; i < maxRows; i++)
+            {
+                TaskManagerDeviceRow d = app.Telemetry.Devices[i];
+                if ((i & 1) != 0)
+                    canvas.DrawFilledRectangle(Color.FromArgb(26, 32, 38), x, rowY, width, 21);
+                SmallTextRenderer.DrawClipped(canvas, d.Category, x + 8, rowY + 7, 80, Accent);
+                SmallTextRenderer.DrawClipped(canvas, d.Name, x + 94, rowY + 7, Math.Max(80, width - 455), Text);
+                SmallTextRenderer.DrawClipped(canvas, d.VendorDeviceId, x + Math.Max(310, width - 350), rowY + 7, 80, Muted);
+                SmallTextRenderer.DrawClipped(canvas, d.DriverName, x + Math.Max(395, width - 260), rowY + 7, 118, Text);
+                SmallTextRenderer.DrawClipped(canvas, d.Status, x + Math.Max(520, width - 135), rowY + 7, 128,
+                    d.Status != null && d.Status.IndexOf("BOUND", StringComparison.Ordinal) >= 0 ? Good : Muted);
+                rowY += 22;
+            }
+        }
+
+        private void RenderDriversPage(Canvas canvas)
+        {
+            int x = X + SidebarWidth + 12;
+            int y = Y + 64;
+            int width = Math.Max(160, Width - SidebarWidth - 24);
+            SmallTextRenderer.Draw(canvas, "KERNEL & DRIVERKIT DRIVERS (BINDING STATUS, ASSIGNED HARDWARE & CAPABILITIES)", x, y, Color.WhiteSmoke);
+            int tableY = y + 18;
+            canvas.DrawFilledRectangle(Color.FromArgb(33, 39, 46), x, tableY, width, 24);
+            SmallTextRenderer.Draw(canvas, "DRIVER", x + 8, tableY + 8, Muted);
+            SmallTextRenderer.Draw(canvas, "SUBSYSTEM", x + 178, tableY + 8, Muted);
+            SmallTextRenderer.Draw(canvas, "STATE", x + 282, tableY + 8, Muted);
+            SmallTextRenderer.Draw(canvas, "BOUND DEVICES / CAPABILITIES", x + 418, tableY + 8, Muted);
+
+            int rowY = tableY + 26;
+            int maxRows = Math.Min(app.Telemetry.DriverCount, Math.Max(1, (Height - (rowY - Y) - FooterHeight - 10) / 26));
+            for (int i = 0; i < maxRows; i++)
+            {
+                TaskManagerDriverRow dr = app.Telemetry.Drivers[i];
+                if ((i & 1) != 0)
+                    canvas.DrawFilledRectangle(Color.FromArgb(26, 32, 38), x, rowY, width, 24);
+                SmallTextRenderer.DrawClipped(canvas, dr.Name, x + 8, rowY + 8, 164, Text);
+                SmallTextRenderer.DrawClipped(canvas, dr.Subsystem, x + 178, rowY + 8, 98, Accent);
+                SmallTextRenderer.DrawClipped(canvas, dr.State, x + 282, rowY + 8, 130,
+                    dr.State != null && dr.State.IndexOf("RUNNING", StringComparison.Ordinal) >= 0 ? Good : Muted);
+                SmallTextRenderer.DrawClipped(canvas, dr.Capabilities, x + 418, rowY + 8, Math.Max(60, width - 426), Muted);
+                rowY += 26;
+            }
+        }
+
+        private void RenderPowerSensorsPage(Canvas canvas)
+        {
+            int x = X + SidebarWidth + 12;
+            int y = Y + 64;
+            int width = Math.Max(160, Width - SidebarWidth - 24);
+            SmallTextRenderer.Draw(canvas, "POWER & HARDWARE SENSORS (STRICTLY HARDWARE-BACKED; NO FABRICATED VALUES)", x, y, Color.WhiteSmoke);
+            DrawKeyText(canvas, x, y + 32, width, "POWER / AC SOURCE", app.Telemetry.PowerSourceText);
+            DrawKeyText(canvas, x, y + 56, width, "BATTERY CAPACITY", app.Telemetry.BatteryLevelText);
+            DrawKeyText(canvas, x, y + 80, width, "CPU THERMAL SENSOR", app.Telemetry.CpuTempText);
+            DrawKeyText(canvas, x, y + 104, width, "COOLING FAN SPEED", app.Telemetry.FanSpeedText);
+            DrawKeyText(canvas, x, y + 128, width, "ACTIVE POWER PROFILE", app.Telemetry.PowerProfileText);
+            DrawKeyText(canvas, x, y + 152, width, "ACPI POWER HAL", "Cosmos ACPI Reboot / Shutdown Active");
+        }
+
+        private void RenderDiagnosticsPage(Canvas canvas)
+        {
+            int x = X + SidebarWidth + 12;
+            int y = Y + 64;
+            int width = Math.Max(160, Width - SidebarWidth - 24);
+            SmallTextRenderer.Draw(canvas, "SYSTEM DOCTOR, HARDWARE COMPATIBILITY & REPORT EXPORT", x, y, Color.WhiteSmoke);
+            DrawKeyText(canvas, x, y + 30, width, "DIAGNOSTICS STATUS", app.Telemetry.LastDiagnosticsSummary);
+            DrawKeyText(canvas, x, y + 54, width, "LAST REPORT EXPORT", app.Telemetry.LastExportPath);
+            DrawKeyText(canvas, x, y + 78, width, "BOOT SLOT HEALTH", app.Telemetry.ActiveSlotText);
+            DrawKeyText(canvas, x, y + 102, width, "MEMORY PRESSURE", app.Telemetry.MemoryPressureText);
+            DrawKeyText(canvas, x, y + 126, width, "NETWORK STACK", app.Telemetry.NetStateText);
+            SmallTextRenderer.Draw(canvas, "Use toolbar 'DIAG' (or F6) to run System Doctor and 'EXPORT' (or F7) to save sysreport to disk.",
+                x, y + 162, Muted);
         }
 
         private void DrawSystemCard(Canvas canvas, int x, int y, int width, string title, ulong value, string detail)
