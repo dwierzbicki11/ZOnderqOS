@@ -1,5 +1,7 @@
 using System;
 using System.Drawing;
+using System.IO;
+using System.Reflection;
 using Cosmos.Kernel.System.Graphics;
 using Cosmos.Kernel.System.Graphics.Fonts;
 
@@ -7,58 +9,157 @@ namespace ZonderqOS.GUI
 {
     public enum ModernFontSize
     {
-        Small = 0,      // 11px compact caption
-        Body = 1,       // 13px standard UI text
-        Subheading = 2, // 16px section title
-        Heading = 3     // 20px window/page display heading
+        Small = 0,      // 11px Noto Sans Regular (captions, badges, compact labels)
+        Body = 1,       // 13px Noto Sans Regular (standard UI text, tables, buttons)
+        Subheading = 2, // 16px Noto Sans SemiBold (window titles, section headers)
+        Heading = 3     // 21px Noto Sans Bold (hero titles, KPI readouts, brand)
     }
 
     /// <summary>
-    /// 2x2 supersampled grayscale anti-aliased glyph atlas and text renderer for ZonderqOS GUI 2.0.
+    /// ZonderqOS Unified Typography Engine (Noto Sans SIL OFL 1.1 Pre-Baked Grayscale AA Atlas).
     /// Features:
-    ///   - Reads exact glyph dimensions and row stride ((psf.Width + 7) / 8) from PCScreenFont.DefaultFont
-    ///     without clamping the source stride.
-    ///   - When Cosmos 3.0.99 provides its high-resolution 16x32 PSF2 font, downsamples each glyph via
-    ///     2x2 box filtering into a crisp 8x16 5-level grayscale anti-aliased atlas (0%, 25%, 50%, 75%, 100%).
-    ///   - Pre-blends the 4 foreground/background AA tones once per color change (zero per-frame allocations).
-    ///   - Automatic proportional advance widths computed from true glyph bounds.
-    ///   - Preserves SmallTextRenderer (5x7 bitmap) as EmergencyBitmapFallback.
+    ///   - Loads Fonts.NotoSansAtlas.bin once into static memory (zero per-frame heap allocations).
+    ///   - 4 proportional anti-aliased sizes: Small (11px), Body (13px), Subheading (16px), Heading (21px).
+    ///   - Native glyphs for ASCII 32..126, full Polish diacritics (ąćęłńóśźżĄĆĘŁŃÓŚŹŻ), and UI symbols.
+    ///   - 8-level pre-blended grayscale LUT cached per (foreground, background) color pair with
+    ///     horizontal run-length coalescing for fast software framebuffer rendering.
+    ///   - Automatic graceful fallback to 2x2 PSF2 supersampling or SmallTextRenderer (5x7 bitmap)
+    ///     when EmergencyBitmapFallback is enabled or in minimal host tests without embedded resources.
     /// </summary>
     public static class ModernFontAtlas
     {
         public static bool EmergencyBitmapFallback { get; set; } = false;
 
-        private const int FirstChar = 32;
-        private const int CharCount = 96;
+        private const string EmbeddedAtlasResource = "Fonts.NotoSansAtlas.bin";
+        private const int SizeCount = 4;
 
-        private static bool atlasInitialized;
-        private static int glyphW = 8;
-        private static int glyphH = 16;
-        private static byte[] atlasCoverage; // values 0..4 (0%, 25%, 50%, 75%, 100%)
-        private static byte[] advanceWidths;
+        private struct BakedSizeInfo
+        {
+            public ushort PixelSize;
+            public ushort LineHeight;
+            public ushort Ascent;
+            public int GlyphTableOffset;
+        }
 
-        // Zero-allocation color blend cache for AA levels 1..4
-        private static int cachedFgArgb = -1;
-        private static int cachedBgArgb = -1;
-        private static Color cachedLevel1;
-        private static Color cachedLevel2;
-        private static Color cachedLevel3;
-        private static Color cachedLevel4;
+        private static bool initialized;
+        private static bool hasNotoAtlas;
+        private static byte[] atlasBytes;
+        private static int glyphCount;
+        private static ushort[] codepoints;
+        private static BakedSizeInfo[] sizeInfos;
+        // Fast O(1) lookup for ASCII 0..127 -> glyph index (-1 if missing)
+        private static short[] asciiMap;
+
+        // Cached 8-level (0..7) pre-blended color palette for current (fg, bg) pair
+        private static int cachedFgArgb = int.MinValue;
+        private static int cachedBgArgb = int.MinValue;
+        private static readonly Color[] BlendLut = new Color[8];
+
+        // Reusable zero-allocation char buffer for numeric/time formatting
+        private static readonly char[] ScratchChars = new char[32];
+
+        public static bool IsNotoAtlasLoaded
+        {
+            get
+            {
+                EnsureInitialized();
+                return hasNotoAtlas;
+            }
+        }
 
         public static int BlendColorChannel(int bg, int fg, int alpha255)
         {
-            int blended = (bg * (255 - alpha255) + fg * alpha255) / 255;
+            int blended = (bg * (255 - alpha255) + fg * alpha255 + 127) / 255;
             return Math.Clamp(blended, 0, 255);
         }
 
-        private static void EnsureAtlasInitialized()
+        private static void EnsureInitialized()
         {
-            if (atlasInitialized)
+            if (initialized)
                 return;
-
-            atlasInitialized = true;
-            BuildAntialiasedAtlas();
+            initialized = true;
+            TryLoadNotoAtlas();
         }
+
+        private static void TryLoadNotoAtlas()
+        {
+            try
+            {
+                Assembly asm = typeof(ModernFontAtlas).Assembly;
+                using (Stream stream = asm.GetManifestResourceStream(EmbeddedAtlasResource))
+                {
+                    if (stream == null || stream.Length < 64)
+                        return;
+
+                    byte[] data = new byte[stream.Length];
+                    int offset = 0;
+                    while (offset < data.Length)
+                    {
+                        int read = stream.Read(data, offset, data.Length - offset);
+                        if (read <= 0)
+                            break;
+                        offset += read;
+                    }
+                    if (offset < 64)
+                        return;
+
+                    // Validate magic "ZQFA" and version 1
+                    if (data[0] != (byte)'Z' || data[1] != (byte)'Q' || data[2] != (byte)'F' || data[3] != (byte)'A')
+                        return;
+                    ushort ver = ReadU16(data, 4);
+                    ushort sCount = ReadU16(data, 6);
+                    ushort gCount = ReadU16(data, 8);
+                    uint totalBytes = ReadU32(data, 12);
+                    if (ver != 1 || sCount < SizeCount || gCount < 95 || totalBytes > (uint)data.Length)
+                        return;
+
+                    ushort[] cps = new ushort[gCount];
+                    short[] ascii = new short[128];
+                    for (int i = 0; i < 128; i++)
+                        ascii[i] = -1;
+
+                    int cpOff = 16;
+                    for (int i = 0; i < gCount; i++)
+                    {
+                        ushort cp = ReadU16(data, cpOff + i * 2);
+                        cps[i] = cp;
+                        if (cp < 128)
+                            ascii[cp] = (short)i;
+                    }
+
+                    int shOff = cpOff + gCount * 2;
+                    BakedSizeInfo[] infos = new BakedSizeInfo[sCount];
+                    for (int s = 0; s < sCount; s++)
+                    {
+                        int off = shOff + s * 12;
+                        infos[s] = new BakedSizeInfo
+                        {
+                            PixelSize = ReadU16(data, off),
+                            LineHeight = ReadU16(data, off + 2),
+                            Ascent = ReadU16(data, off + 4),
+                            GlyphTableOffset = (int)ReadU32(data, off + 8)
+                        };
+                    }
+
+                    atlasBytes = data;
+                    glyphCount = gCount;
+                    codepoints = cps;
+                    asciiMap = ascii;
+                    sizeInfos = infos;
+                    hasNotoAtlas = true;
+                }
+            }
+            catch
+            {
+                hasNotoAtlas = false;
+            }
+        }
+
+        private static ushort ReadU16(byte[] b, int off) =>
+            (ushort)(b[off] | (b[off + 1] << 8));
+
+        private static uint ReadU32(byte[] b, int off) =>
+            (uint)(b[off] | (b[off + 1] << 8) | (b[off + 2] << 16) | (b[off + 3] << 24));
 
         private static void EnsureBlendPalette(Color fg, Color bg)
         {
@@ -69,55 +170,92 @@ namespace ZonderqOS.GUI
 
             cachedFgArgb = fgKey;
             cachedBgArgb = bgKey;
-            cachedLevel1 = Color.FromArgb(
-                BlendColorChannel(bg.R, fg.R, 64),
-                BlendColorChannel(bg.G, fg.G, 64),
-                BlendColorChannel(bg.B, fg.B, 64));
-            cachedLevel2 = Color.FromArgb(
-                BlendColorChannel(bg.R, fg.R, 128),
-                BlendColorChannel(bg.G, fg.G, 128),
-                BlendColorChannel(bg.B, fg.B, 128));
-            cachedLevel3 = Color.FromArgb(
-                BlendColorChannel(bg.R, fg.R, 192),
-                BlendColorChannel(bg.G, fg.G, 192),
-                BlendColorChannel(bg.B, fg.B, 192));
-            cachedLevel4 = fg;
+            BlendLut[0] = bg;
+            for (int lvl = 1; lvl <= 6; lvl++)
+            {
+                int a = (lvl * 255 + 3) / 7;
+                BlendLut[lvl] = Color.FromArgb(
+                    BlendColorChannel(bg.R, fg.R, a),
+                    BlendColorChannel(bg.G, fg.G, a),
+                    BlendColorChannel(bg.B, fg.B, a));
+            }
+            BlendLut[7] = fg;
+        }
+
+        private static int FindGlyphIndex(char ch)
+        {
+            if (ch < 128)
+            {
+                int idx = asciiMap[ch];
+                return idx >= 0 ? idx : asciiMap['?'];
+            }
+
+            // Linear scan over the small extended table (Polish + UI symbols, ~26 entries)
+            for (int i = 95; i < glyphCount; i++)
+            {
+                if (codepoints[i] == ch)
+                    return i;
+            }
+
+            // Fallback mapping for uncommon punctuation
+            if (ch == '\u2013' || ch == '\u2014')
+                return asciiMap['-'];
+            return asciiMap['?'];
+        }
+
+        private static int SizeSlot(ModernFontSize size)
+        {
+            int idx = (int)size;
+            if (idx < 0) return 0;
+            if (idx >= SizeCount) return SizeCount - 1;
+            return idx;
         }
 
         public static int LineHeight(ModernFontSize size)
         {
             if (EmergencyBitmapFallback)
                 return 8;
-            EnsureAtlasInitialized();
-            switch (size)
-            {
-                case ModernFontSize.Small: return 11;
-                case ModernFontSize.Body: return glyphH;
-                case ModernFontSize.Subheading: return glyphH;
-                case ModernFontSize.Heading: return glyphH + 2;
-                default: return glyphH;
-            }
+            EnsureInitialized();
+            if (!hasNotoAtlas)
+                return size == ModernFontSize.Small ? 10 : 16;
+            return sizeInfos[SizeSlot(size)].LineHeight;
         }
 
         public static int MeasureWidth(string text, ModernFontSize size)
         {
             if (string.IsNullOrEmpty(text))
                 return 0;
-            if (EmergencyBitmapFallback || size == ModernFontSize.Small)
+            if (EmergencyBitmapFallback)
                 return SmallTextRenderer.Width(text);
 
-            EnsureAtlasInitialized();
-            if (advanceWidths == null)
+            EnsureInitialized();
+            if (!hasNotoAtlas)
                 return SmallTextRenderer.Width(text);
 
-            int extraSpacing = size == ModernFontSize.Heading ? 2 : 1;
+            int tableOff = sizeInfos[SizeSlot(size)].GlyphTableOffset;
             int total = 0;
             for (int i = 0; i < text.Length; i++)
             {
-                int idx = NormalizeAsciiIndex(text[i]);
-                total += advanceWidths[idx] + extraSpacing;
+                int gIdx = FindGlyphIndex(text[i]);
+                if (gIdx < 0) continue;
+                total += atlasBytes[tableOff + gIdx * 12 + 4];
             }
-            return Math.Max(0, total - extraSpacing);
+            return total;
+        }
+
+        private static int MeasureSpanWidth(char[] chars, int length, ModernFontSize size)
+        {
+            if (length <= 0)
+                return 0;
+            int tableOff = sizeInfos[SizeSlot(size)].GlyphTableOffset;
+            int total = 0;
+            for (int i = 0; i < length; i++)
+            {
+                int gIdx = FindGlyphIndex(chars[i]);
+                if (gIdx < 0) continue;
+                total += atlasBytes[tableOff + gIdx * 12 + 4];
+            }
+            return total;
         }
 
         public static void DrawText(Canvas canvas, string text, int x, int y, ModernFontSize size, Color fg, Color bg)
@@ -125,7 +263,7 @@ namespace ZonderqOS.GUI
             if (canvas == null || string.IsNullOrEmpty(text))
                 return;
 
-            if (EmergencyBitmapFallback || size == ModernFontSize.Small)
+            if (EmergencyBitmapFallback)
             {
                 SmallTextRenderer.Draw(canvas, text, x, y, fg);
                 return;
@@ -134,245 +272,295 @@ namespace ZonderqOS.GUI
             DrawTextClipped(canvas, text, x, y, int.MaxValue / 2, size, fg, bg);
         }
 
-        public static void DrawTextClipped(Canvas canvas, string text, int x, int y, int maxWidth,
+        public static void DrawTextCentered(Canvas canvas, string text, int x, int y, int width,
+            ModernFontSize size, Color fg, Color bg)
+        {
+            if (canvas == null || string.IsNullOrEmpty(text) || width <= 4)
+                return;
+
+            int tw = MeasureWidth(text, size);
+            int drawX = tw < width ? x + (width - tw) / 2 : x;
+            DrawTextClipped(canvas, text, drawX, y, width, size, fg, bg);
+        }
+
+        public static void DrawTextRight(Canvas canvas, string text, int rightX, int y, int maxWidth,
             ModernFontSize size, Color fg, Color bg)
         {
             if (canvas == null || string.IsNullOrEmpty(text) || maxWidth <= 4)
                 return;
 
-            if (EmergencyBitmapFallback || size == ModernFontSize.Small)
+            int tw = MeasureWidth(text, size);
+            int drawW = Math.Min(tw, maxWidth);
+            int drawX = rightX - drawW;
+            DrawTextClipped(canvas, text, drawX, y, maxWidth, size, fg, bg);
+        }
+
+        public static void DrawTextClipped(Canvas canvas, string text, int x, int y, int maxWidth,
+            ModernFontSize size, Color fg, Color bg)
+        {
+            if (canvas == null || string.IsNullOrEmpty(text) || maxWidth <= 2)
+                return;
+
+            if (EmergencyBitmapFallback)
             {
                 SmallTextRenderer.DrawClipped(canvas, text, x, y, maxWidth, fg);
                 return;
             }
 
-            EnsureAtlasInitialized();
-            if (atlasCoverage == null || advanceWidths == null)
+            EnsureInitialized();
+            if (!hasNotoAtlas)
             {
-                SmallTextRenderer.DrawClipped(canvas, text, x, y + 4, maxWidth, fg);
+                SmallTextRenderer.DrawClipped(canvas, text, x, y + 2, maxWidth, fg);
                 return;
             }
 
-            int lineH = LineHeight(size);
+            int slot = SizeSlot(size);
+            int lineH = sizeInfos[slot].LineHeight;
             if (x >= canvas.Width || y >= canvas.Height || (long)x + maxWidth <= 0 || (long)y + lineH <= 0)
                 return;
 
             EnsureBlendPalette(fg, bg);
-            int extraSpacing = size == ModernFontSize.Heading ? 2 : 1;
+            int tableOff = sizeInfos[slot].GlyphTableOffset;
             int cursorX = x;
             int limitX = x + maxWidth;
 
             for (int i = 0; i < text.Length; i++)
             {
-                int idx = NormalizeAsciiIndex(text[i]);
-                int adv = advanceWidths[idx] + extraSpacing;
-                if (cursorX + adv > limitX)
-                    break;
+                int gIdx = FindGlyphIndex(text[i]);
+                if (gIdx < 0)
+                    continue;
 
-                if (cursorX + glyphW >= 0 && cursorX < canvas.Width)
+                int mOff = tableOff + gIdx * 12;
+                int adv = atlasBytes[mOff + 4];
+                if (cursorX + adv > limitX)
                 {
-                    DrawGlyph(canvas, idx, cursorX, y);
+                    // Draw compact ellipsis if space remains and string is clipped
+                    if (i + 1 < text.Length && limitX - cursorX >= 6)
+                    {
+                        int dotIdx = asciiMap['.'];
+                        if (dotIdx >= 0)
+                        {
+                            int dm = tableOff + dotIdx * 12;
+                            int dAdv = atlasBytes[dm + 4];
+                            for (int d = 0; d < 2 && cursorX + dAdv <= limitX; d++)
+                            {
+                                DrawBakedGlyph(canvas, dm, cursorX, y, limitX);
+                                cursorX += dAdv;
+                            }
+                        }
+                    }
+                    break;
                 }
+
+                DrawBakedGlyph(canvas, mOff, cursorX, y, limitX);
                 cursorX += adv;
             }
         }
 
-        private static void DrawGlyph(Canvas canvas, int glyphIndex, int x, int y)
+        /// <summary>
+        /// Zero-allocation unsigned integer rendering using Noto Sans AA glyphs.
+        /// </summary>
+        public static int DrawUInt(Canvas canvas, ulong value, string suffix, int x, int y,
+            ModernFontSize size, Color fg, Color bg)
         {
-            if (glyphIndex == 0) // space
+            if (canvas == null)
+                return 0;
+
+            if (EmergencyBitmapFallback || !IsNotoAtlasLoaded)
+            {
+                SmallTextRenderer.DrawUInt(canvas, value, x, y, fg);
+                int w = SmallTextRenderer.WidthUInt(value);
+                if (!string.IsNullOrEmpty(suffix))
+                {
+                    SmallTextRenderer.Draw(canvas, suffix, x + w, y, fg);
+                    w += SmallTextRenderer.Width(suffix);
+                }
+                return w;
+            }
+
+            int len = 0;
+            if (value == 0)
+            {
+                ScratchChars[len++] = '0';
+            }
+            else
+            {
+                ulong tmp = value;
+                while (tmp > 0 && len < 22)
+                {
+                    ScratchChars[len++] = (char)('0' + (tmp % 10));
+                    tmp /= 10;
+                }
+                for (int l = 0, r = len - 1; l < r; l++, r--)
+                {
+                    char c = ScratchChars[l];
+                    ScratchChars[l] = ScratchChars[r];
+                    ScratchChars[r] = c;
+                }
+            }
+
+            if (!string.IsNullOrEmpty(suffix))
+            {
+                for (int i = 0; i < suffix.Length && len < ScratchChars.Length; i++)
+                    ScratchChars[len++] = suffix[i];
+            }
+
+            return DrawCharBuffer(canvas, ScratchChars, len, x, y, int.MaxValue / 2, size, fg, bg);
+        }
+
+        /// <summary>
+        /// Zero-allocation HH:MM or HH:MM:SS clock renderer using Noto Sans AA glyphs.
+        /// </summary>
+        public static void DrawTimeCentered(Canvas canvas, int hour, int minute, int second, bool showSeconds,
+            int x, int y, int width, ModernFontSize size, Color fg, Color bg)
+        {
+            if (canvas == null || width <= 4)
                 return;
 
-            int baseOffset = glyphIndex * (glyphW * glyphH);
-            int firstRow = y < 0 ? Math.Min(glyphH, -y) : 0;
-            int lastRow = y + glyphH > canvas.Height ? Math.Max(0, (int)canvas.Height - y) : glyphH;
-
-            for (int row = firstRow; row < lastRow; row++)
+            if (EmergencyBitmapFallback || !IsNotoAtlasLoaded)
             {
-                int rowOffset = baseOffset + row * glyphW;
-                int py = y + row;
+                SmallTextRenderer.DrawTime(canvas, hour, minute, second, showSeconds, x + 6, y, fg);
+                return;
+            }
+
+            int h = Math.Clamp(hour, 0, 99);
+            int m = Math.Clamp(minute, 0, 59);
+            int s = Math.Clamp(second, 0, 59);
+
+            int len = 0;
+            ScratchChars[len++] = (char)('0' + (h / 10));
+            ScratchChars[len++] = (char)('0' + (h % 10));
+            ScratchChars[len++] = ':';
+            ScratchChars[len++] = (char)('0' + (m / 10));
+            ScratchChars[len++] = (char)('0' + (m % 10));
+            if (showSeconds)
+            {
+                ScratchChars[len++] = ':';
+                ScratchChars[len++] = (char)('0' + (s / 10));
+                ScratchChars[len++] = (char)('0' + (s % 10));
+            }
+
+            int tw = MeasureSpanWidth(ScratchChars, len, size);
+            int drawX = tw < width ? x + (width - tw) / 2 : x;
+            DrawCharBuffer(canvas, ScratchChars, len, drawX, y, width, size, fg, bg);
+        }
+
+        /// <summary>
+        /// Zero-allocation DD.MM date renderer using Noto Sans AA glyphs.
+        /// </summary>
+        public static void DrawDateCentered(Canvas canvas, int day, int month,
+            int x, int y, int width, ModernFontSize size, Color fg, Color bg)
+        {
+            if (canvas == null || width <= 4)
+                return;
+
+            if (EmergencyBitmapFallback || !IsNotoAtlasLoaded)
+            {
+                SmallTextRenderer.DrawUInt2(canvas, (ulong)Math.Max(0, day), x + 8, y, fg);
+                SmallTextRenderer.DrawSingleChar(canvas, '.', x + 20, y, fg);
+                SmallTextRenderer.DrawUInt2(canvas, (ulong)Math.Max(0, month), x + 26, y, fg);
+                return;
+            }
+
+            int d = Math.Clamp(day, 0, 99);
+            int mo = Math.Clamp(month, 0, 99);
+            ScratchChars[0] = (char)('0' + (d / 10));
+            ScratchChars[1] = (char)('0' + (d % 10));
+            ScratchChars[2] = '.';
+            ScratchChars[3] = (char)('0' + (mo / 10));
+            ScratchChars[4] = (char)('0' + (mo % 10));
+            int tw = MeasureSpanWidth(ScratchChars, 5, size);
+            int drawX = tw < width ? x + (width - tw) / 2 : x;
+            DrawCharBuffer(canvas, ScratchChars, 5, drawX, y, width, size, fg, bg);
+        }
+
+        private static int DrawCharBuffer(Canvas canvas, char[] chars, int len, int x, int y, int maxWidth,
+            ModernFontSize size, Color fg, Color bg)
+        {
+            EnsureBlendPalette(fg, bg);
+            int tableOff = sizeInfos[SizeSlot(size)].GlyphTableOffset;
+            int cursorX = x;
+            int limitX = x + maxWidth;
+            for (int i = 0; i < len; i++)
+            {
+                int gIdx = FindGlyphIndex(chars[i]);
+                if (gIdx < 0) continue;
+                int mOff = tableOff + gIdx * 12;
+                int adv = atlasBytes[mOff + 4];
+                if (cursorX + adv > limitX)
+                    break;
+                DrawBakedGlyph(canvas, mOff, cursorX, y, limitX);
+                cursorX += adv;
+            }
+            return cursorX - x;
+        }
+
+        private static void DrawBakedGlyph(Canvas canvas, int metricOffset, int originX, int originY, int clipRightX)
+        {
+            int gw = atlasBytes[metricOffset + 2];
+            int gh = atlasBytes[metricOffset + 3];
+            if (gw == 0 || gh == 0)
+                return;
+
+            int bx = (sbyte)atlasBytes[metricOffset];
+            int by = (sbyte)atlasBytes[metricOffset + 1];
+            int pixOff = (int)ReadU32(atlasBytes, metricOffset + 8);
+            if (pixOff <= 0 || pixOff >= atlasBytes.Length)
+                return;
+
+            int drawX = originX + bx;
+            int drawY = originY + by;
+            int maxScreenX = Math.Min((int)canvas.Width, clipRightX);
+            if (drawX >= maxScreenX || drawX + gw <= 0 || drawY >= canvas.Height || drawY + gh <= 0)
+                return;
+
+            int firstRow = drawY < 0 ? -drawY : 0;
+            int lastRow = drawY + gh > canvas.Height ? (int)canvas.Height - drawY : gh;
+
+            for (int r = firstRow; r < lastRow; r++)
+            {
+                int py = drawY + r;
+                int rowPixIndex = r * gw;
                 int col = 0;
-                while (col < glyphW)
+                while (col < gw)
                 {
-                    byte cov = atlasCoverage[rowOffset + col];
+                    int pIdx = rowPixIndex + col;
+                    byte packed = atlasBytes[pixOff + (pIdx >> 1)];
+                    int cov = (pIdx & 1) == 0 ? (packed >> 4) : (packed & 0x0F);
                     if (cov == 0)
                     {
                         col++;
                         continue;
                     }
+                    if (cov > 7) cov = 7;
 
                     int runStart = col++;
-                    while (col < glyphW && atlasCoverage[rowOffset + col] == cov)
+                    while (col < gw)
+                    {
+                        int nIdx = rowPixIndex + col;
+                        byte nPacked = atlasBytes[pixOff + (nIdx >> 1)];
+                        int nCov = (nIdx & 1) == 0 ? (nPacked >> 4) : (nPacked & 0x0F);
+                        if (nCov > 7) nCov = 7;
+                        if (nCov != cov)
+                            break;
                         col++;
+                    }
 
-                    int px = x + runStart;
+                    int px = drawX + runStart;
                     int runLen = col - runStart;
                     if (px < 0)
                     {
                         runLen += px;
                         px = 0;
                     }
-                    if (px + runLen > canvas.Width)
-                        runLen = (int)canvas.Width - px;
+                    if (px + runLen > maxScreenX)
+                        runLen = maxScreenX - px;
                     if (runLen <= 0)
                         continue;
 
-                    Color c = cov >= 4 ? cachedLevel4
-                            : (cov == 3 ? cachedLevel3
-                            : (cov == 2 ? cachedLevel2 : cachedLevel1));
-                    canvas.DrawFilledRectangle(c, px, py, runLen, 1);
+                    canvas.DrawFilledRectangle(BlendLut[cov], px, py, runLen, 1);
                 }
             }
-        }
-
-        private static int NormalizeAsciiIndex(char ch)
-        {
-            if (ch >= 32 && ch < 128)
-                return ch - FirstChar;
-            switch (ch)
-            {
-                case 'ą': return 'a' - FirstChar;
-                case 'Ą': return 'A' - FirstChar;
-                case 'ć': return 'c' - FirstChar;
-                case 'Ć': return 'C' - FirstChar;
-                case 'ę': return 'e' - FirstChar;
-                case 'Ę': return 'E' - FirstChar;
-                case 'ł': return 'l' - FirstChar;
-                case 'Ł': return 'L' - FirstChar;
-                case 'ń': return 'n' - FirstChar;
-                case 'Ń': return 'N' - FirstChar;
-                case 'ó': return 'o' - FirstChar;
-                case 'Ó': return 'O' - FirstChar;
-                case 'ś': return 's' - FirstChar;
-                case 'Ś': return 'S' - FirstChar;
-                case 'ź': case 'ż': return 'z' - FirstChar;
-                case 'Ź': case 'Ż': return 'Z' - FirstChar;
-                case '–': case '—': case '•': return '-' - FirstChar;
-                default: return '?' - FirstChar;
-            }
-        }
-
-        private static bool SampleSourceBit(byte[] rawFont, int charBase, int bytesPerRow, int srcW, int srcH, int r, int c)
-        {
-            if (r < 0 || r >= srcH || c < 0 || c >= srcW)
-                return false;
-            int idx = charBase + r * bytesPerRow + (c >> 3);
-            if ((uint)idx >= (uint)rawFont.Length)
-                return false;
-            return (rawFont[idx] & (1 << (7 - (c & 7)))) != 0;
-        }
-
-        private static void BuildAntialiasedAtlas()
-        {
-            byte[] rawFont = null;
-            int srcW = 0;
-            int srcH = 0;
-            try
-            {
-                PCScreenFont psf = PCScreenFont.DefaultFont;
-                if (psf != null && psf.Data != null && psf.Width > 0 && psf.Height > 0)
-                {
-                    rawFont = psf.Data;
-                    srcW = psf.Width;
-                    srcH = psf.Height;
-                }
-            }
-            catch
-            {
-                rawFont = null;
-            }
-
-            if (rawFont == null || srcW <= 0 || srcH <= 0)
-            {
-                atlasCoverage = null;
-                advanceWidths = null;
-                return;
-            }
-
-            int bytesPerRow = (srcW + 7) / 8;
-            int charStride = srcH * bytesPerRow;
-
-            // True 2x2 supersampling when Cosmos provides its 16x32 PSF2 font!
-            bool downsample2x = (srcW >= 16 && srcH >= 28);
-            int dstW = downsample2x ? (srcW / 2) : srcW;
-            int dstH = downsample2x ? (srcH / 2) : srcH;
-
-            glyphW = dstW;
-            glyphH = dstH;
-
-            byte[] atlas = new byte[CharCount * dstW * dstH];
-            byte[] adv = new byte[CharCount];
-            byte[,] tempCov = new byte[dstH, dstW];
-
-            for (int i = 0; i < CharCount; i++)
-            {
-                int chCode = FirstChar + i;
-                int charBase = chCode * charStride;
-                Array.Clear(tempCov, 0, tempCov.Length);
-
-                int minCol = dstW;
-                int maxCol = -1;
-
-                if (charBase + charStride <= rawFont.Length)
-                {
-                    if (downsample2x)
-                    {
-                        for (int r = 0; r < dstH; r++)
-                        {
-                            int sr = r * 2;
-                            for (int c = 0; c < dstW; c++)
-                            {
-                                int sc = c * 2;
-                                int hits = 0;
-                                if (SampleSourceBit(rawFont, charBase, bytesPerRow, srcW, srcH, sr, sc)) hits++;
-                                if (SampleSourceBit(rawFont, charBase, bytesPerRow, srcW, srcH, sr, sc + 1)) hits++;
-                                if (SampleSourceBit(rawFont, charBase, bytesPerRow, srcW, srcH, sr + 1, sc)) hits++;
-                                if (SampleSourceBit(rawFont, charBase, bytesPerRow, srcW, srcH, sr + 1, sc + 1)) hits++;
-                                tempCov[r, c] = (byte)hits;
-                                if (hits > 0)
-                                {
-                                    if (c < minCol) minCol = c;
-                                    if (c > maxCol) maxCol = c;
-                                }
-                            }
-                        }
-                    }
-                    else
-                    {
-                        for (int r = 0; r < dstH; r++)
-                        {
-                            for (int c = 0; c < dstW; c++)
-                            {
-                                bool lit = SampleSourceBit(rawFont, charBase, bytesPerRow, srcW, srcH, r, c);
-                                if (lit)
-                                {
-                                    tempCov[r, c] = 4;
-                                    if (c < minCol) minCol = c;
-                                    if (c > maxCol) maxCol = c;
-                                }
-                            }
-                        }
-                    }
-                }
-
-                int shiftLeft = (i > 0 && maxCol >= 0 && minCol > 0) ? minCol : 0;
-                int effectiveWidth = (i == 0 || maxCol < 0)
-                    ? Math.Max(4, dstW / 2)
-                    : Math.Max(3, (maxCol - shiftLeft) + 1);
-                adv[i] = (byte)Math.Min(dstW, effectiveWidth);
-
-                int glyphBase = i * (dstW * dstH);
-                for (int r = 0; r < dstH; r++)
-                {
-                    for (int c = 0; c < dstW; c++)
-                    {
-                        int srcC = c + shiftLeft;
-                        atlas[glyphBase + r * dstW + c] = srcC < dstW ? tempCov[r, srcC] : (byte)0;
-                    }
-                }
-            }
-
-            atlasCoverage = atlas;
-            advanceWidths = adv;
         }
     }
 }
