@@ -76,16 +76,16 @@ namespace ZonderqOS.GUI.Apps
             IconType.About
         };
 
-        private static readonly Color Surface = Color.FromArgb(24, 29, 35);
-        private static readonly Color Sidebar = Color.FromArgb(21, 26, 32);
-        private static readonly Color Panel = Color.FromArgb(31, 38, 46);
-        private static readonly Color PanelHover = Color.FromArgb(38, 50, 61);
-        private static readonly Color Border = Color.FromArgb(53, 66, 78);
-        private static readonly Color Text = Color.FromArgb(232, 237, 242);
-        private static readonly Color Muted = Color.FromArgb(132, 149, 164);
-        private static readonly Color Good = Color.FromArgb(78, 185, 126);
-        private static readonly Color Warning = Color.FromArgb(224, 174, 76);
-        private static readonly Color Danger = Color.FromArgb(215, 86, 91);
+        private static Color Surface => SystemTheme.WindowBackground;
+        private static Color Sidebar => SystemTheme.SidebarSurface;
+        private static Color Panel => SystemTheme.SurfaceElevated;
+        private static Color PanelHover => SystemTheme.SurfaceHover;
+        private static Color Border => SystemTheme.Border;
+        private static Color Text => SystemTheme.PrimaryText;
+        private static Color Muted => SystemTheme.MutedText;
+        private static Color Good => SystemTheme.Success;
+        private static Color Warning => SystemTheme.Warning;
+        private static Color Danger => SystemTheme.Error;
 
         private readonly Action closeCallback;
         private readonly ApplicationManager applicationManager;
@@ -255,35 +255,35 @@ namespace ZonderqOS.GUI.Apps
         private void RenderSidebar(Canvas canvas, int sidebarWidth)
         {
             int x = Window.X + 1;
-            SmallTextRenderer.Draw(canvas, "SETTINGS", x + 16, Window.Y + 55, Text);
-            SmallTextRenderer.Draw(canvas, "SYSTEM", x + 16, Window.Y + 68, Muted);
+            UiTypography.Subheading(canvas, "Settings", x + 16, Window.Y + 46, Math.Max(40, sidebarWidth - 28), Text, Sidebar);
 
             for (int i = 0; i < PageNames.Length; i++)
             {
                 int y = Window.Y + SidebarTop + i * SidebarItemHeight;
                 bool selected = i == selectedPage;
                 bool hover = Hit(lastMouseX, lastMouseY, x + 8, y, sidebarWidth - 16, SidebarItemHeight - 4);
-                Color bg = selected ? global::ZonderqOS.GUI.SystemTheme.AccentSoft : hover ? Color.FromArgb(31, 40, 49) : Sidebar;
+                Color bg = selected ? SystemTheme.SurfaceSelected : hover ? PanelHover : Sidebar;
                 Color edge = selected ? Accent : hover ? Border : Sidebar;
 
                 UiPainter.RoundedPanel(canvas, x + 8, y, sidebarWidth - 16,
                     SidebarItemHeight - 4, UiMetrics.TileRadius, bg, edge);
                 if (selected)
-                    canvas.DrawFilledRectangle(Accent, x + 8, y + 5, 3, SidebarItemHeight - 14);
+                    canvas.DrawFilledRectangle(Accent, x + 8, y + 6, 3, SidebarItemHeight - 16);
 
+                UiPainter.RoundedFill(canvas, x + 16, y + 8, 24, 24, 4, SystemTheme.IconPlate);
                 IconManager.DrawScaled(canvas, PageIcons[i], x + 18, y + 10, 20, 20);
-                SmallTextRenderer.DrawClipped(canvas, PageNames[i], x + 48, y + 16,
-                    System.Math.Max(50, sidebarWidth - 64), selected ? Text : Muted);
+                ModernFontAtlas.DrawTextClipped(canvas, PageNames[i], x + 46, y + 13,
+                    System.Math.Max(50, sidebarWidth - 62), ModernFontSize.Small, selected ? Text : Muted, bg);
             }
 
             int cardY = Window.Y + Window.Height - 100;
             if (cardY > Window.Y + SidebarTop + PageNames.Length * SidebarItemHeight + 8)
             {
                 UiPainter.RoundedPanel(canvas, x + 10, cardY, sidebarWidth - 20, 66,
-                    UiMetrics.ButtonRadius, UiPalette.SurfaceRaised, Border);
-                SmallTextRenderer.Draw(canvas, "GUI PROFILE", x + 22, cardY + 14, Muted);
-                SmallTextRenderer.DrawClipped(canvas, global::ZonderqOS.SystemSettings.PerformanceProfileName,
-                    x + 22, cardY + 34, System.Math.Max(40, sidebarWidth - 44), Text);
+                    UiMetrics.ButtonRadius, Panel, Border);
+                UiTypography.Caption(canvas, "GUI PROFILE", x + 22, cardY + 12, Math.Max(40, sidebarWidth - 44), Muted, Panel);
+                UiTypography.Body(canvas, global::ZonderqOS.SystemSettings.PerformanceProfileName,
+                    x + 22, cardY + 32, System.Math.Max(40, sidebarWidth - 44), Text, Panel);
             }
         }
 
@@ -291,12 +291,12 @@ namespace ZonderqOS.GUI.Apps
         {
             int x = contentX + 24;
             int maxWidth = System.Math.Max(120, contentWidth - 48);
-            UiTypography.Heading(canvas, PageNames[selectedPage], x, Window.Y + 51,
-                maxWidth, UiPalette.Text);
-            SmallTextRenderer.DrawClipped(canvas, PageSubtitles[selectedPage], x, Window.Y + 88, maxWidth, Muted);
-            canvas.DrawLine(Border, x, Window.Y + 112, Window.X + Window.Width - 24, Window.Y + 112);
-            SmallTextRenderer.Draw(canvas, "F5 REFRESH  |  ESC CLOSE  |  ARROWS: SECTIONS",
-                x, Window.Y + 121, Color.FromArgb(102, 122, 139));
+            UiTypography.DisplayHeading(canvas, PageNames[selectedPage], x, Window.Y + 48,
+                maxWidth, Text, Surface);
+            UiTypography.Body(canvas, PageSubtitles[selectedPage], x, Window.Y + 80, maxWidth, Muted, Surface);
+            canvas.DrawLine(Border, x, Window.Y + 108, Window.X + Window.Width - 24, Window.Y + 108);
+            UiTypography.Caption(canvas, "F5 Refresh  |  Esc Close  |  Arrows: Sections",
+                x, Window.Y + 116, maxWidth, Muted, Surface);
         }
 
         private void RenderSystem(Canvas canvas, int contentX, int contentWidth)
@@ -474,23 +474,27 @@ namespace ZonderqOS.GUI.Apps
             bool hover = Hit(lastMouseX, lastMouseY, x, y, width, RowHeight);
 
             int rowHeight = EffectiveRowHeight;
+            Color cardBg = hover ? PanelHover : Panel;
             UiPainter.RoundedPanel(canvas, x, y, width, rowHeight, UiMetrics.TileRadius,
-                hover ? PanelHover : Panel, hover ? Accent : Border);
+                cardBg, hover ? Accent : Border);
             if (hover)
                 canvas.DrawFilledRectangle(Accent, x + 9, y + 2, width - 18, 2);
 
-            IconManager.DrawScaled(canvas, icon, x + 14, y + 20, 24, 24);
+            int iconTop = y + Math.Max(8, (rowHeight - 24) / 2);
+            UiPainter.RoundedFill(canvas, x + 12, iconTop - 2, 28, 28, 5, SystemTheme.IconPlate);
+            IconManager.DrawScaled(canvas, icon, x + 14, iconTop, 24, 24);
             int valueWidth = System.Math.Min(188, System.Math.Max(92, width / 4));
             int textWidth = System.Math.Max(80, width - valueWidth - 76);
-            SmallTextRenderer.DrawClipped(canvas, title, x + 52, y + 16, textWidth, Text);
-            SmallTextRenderer.DrawClipped(canvas, description, x + 52, y + 37, textWidth, Muted);
+            ModernFontAtlas.DrawTextClipped(canvas, title, x + 50, y + (rowHeight >= 60 ? 12 : 7), textWidth, ModernFontSize.Body, Text, cardBg);
+            ModernFontAtlas.DrawTextClipped(canvas, description, x + 50, y + (rowHeight >= 60 ? 34 : 26), textWidth, ModernFontSize.Small, Muted, cardBg);
 
             int chipX = x + width - valueWidth - 14;
-            int chipY = y + 16;
-            UiPainter.RoundedPanel(canvas, chipX, chipY, valueWidth, 34,
-                UiMetrics.TileRadius, UiPalette.Surface, Border);
-            SmallTextRenderer.DrawCentered(canvas, value ?? string.Empty, chipX + 8, chipY + 14,
-                System.Math.Max(20, valueWidth - 16), valueColor);
+            int chipY = y + Math.Max(8, (rowHeight - 32) / 2);
+            Color chipBg = SystemTheme.ButtonBackground;
+            UiPainter.RoundedPanel(canvas, chipX, chipY, valueWidth, 32,
+                UiMetrics.TileRadius, chipBg, Border);
+            ModernFontAtlas.DrawTextCentered(canvas, value ?? string.Empty, chipX + 6, chipY + 9,
+                System.Math.Max(20, valueWidth - 12), ModernFontSize.Small, valueColor, chipBg);
         }
 
         private void DrawNumericRow(Canvas canvas, int contentX, int contentWidth, int index, IconType icon,

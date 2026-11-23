@@ -523,6 +523,39 @@ namespace ZonderqOS.GUI.Apps
                 Close();
                 return;
             }
+            if (key.Key == ConsoleKeyEx.F1)
+            {
+                SetPage(PageOverview);
+                return;
+            }
+            if (key.Key == ConsoleKeyEx.F2)
+            {
+                SetPage(PagePerformance);
+                performanceResource = PerfCpu;
+                OnTelemetrySelectionChanged();
+                return;
+            }
+            if (key.Key == ConsoleKeyEx.F3)
+            {
+                SetPage(PagePerformance);
+                performanceResource = PerfGpu;
+                OnTelemetrySelectionChanged();
+                return;
+            }
+            if (key.Key == ConsoleKeyEx.F4)
+            {
+                SetPage(PagePerformance);
+                performanceResource = PerfStorage;
+                OnTelemetrySelectionChanged();
+                return;
+            }
+            if (key.Key == ConsoleKeyEx.F8)
+            {
+                SetPage(PagePerformance);
+                performanceResource = PerfNetwork;
+                OnTelemetrySelectionChanged();
+                return;
+            }
             if (key.Key == ConsoleKeyEx.F5)
             {
                 RefreshSnapshot();
@@ -1516,13 +1549,16 @@ namespace ZonderqOS.GUI.Apps
         private const int PerfCardHeight = 72;
         private const int PerfCardGap = 10;
 
-        private static readonly Color Chrome = Color.FromArgb(29, 34, 40);
-        private static readonly Color Sidebar = Color.FromArgb(24, 29, 35);
-        private static readonly Color Border = Color.FromArgb(64, 76, 88);
-        private static readonly Color Accent = Color.FromArgb(65, 140, 200);
-        private static readonly Color Text = Color.FromArgb(228, 234, 239);
-        private static readonly Color Muted = Color.FromArgb(139, 154, 168);
-        private static readonly Color Good = Color.FromArgb(111, 194, 145);
+        private static Color Chrome => SystemTheme.WindowBackground;
+        private static Color Sidebar => SystemTheme.SidebarSurface;
+        private static Color PanelBg => SystemTheme.SurfaceElevated;
+        private static Color PanelAlt => SystemTheme.WindowTitlebar;
+        private static Color SelectedBg => SystemTheme.SurfaceSelected;
+        private static Color Border => SystemTheme.Border;
+        private static Color Accent => SystemTheme.Accent;
+        private static Color Text => SystemTheme.PrimaryText;
+        private static Color Muted => SystemTheme.MutedText;
+        private static Color Good => SystemTheme.Success;
 
         private readonly TaskManagerModernApp app;
         private readonly ScrollBar scrollBar;
@@ -1716,17 +1752,19 @@ namespace ZonderqOS.GUI.Apps
                 return;
             int paintedWidth = Math.Min(SidebarWidth, Width - 1);
             canvas.DrawFilledRectangle(Sidebar, X + 1, Y + 1, paintedWidth - 1, Height - 2);
-            canvas.DrawLine(Color.FromArgb(52, 62, 72), X + paintedWidth, Y + 1, X + paintedWidth, Y + Height - 2);
+            canvas.DrawLine(Border, X + paintedWidth, Y + 1, X + paintedWidth, Y + Height - 2);
             if (Width < SidebarWidth || Height < 36)
                 return;
+            UiPainter.RoundedFill(canvas, X + 14, Y + 14, 24, 24, 5, SystemTheme.IconPlate);
             IconManager.DrawScaled(canvas, IconType.Settings, X + 16, Y + 16, 20, 20);
-            SmallTextRenderer.Draw(canvas, "TASK MANAGER", X + 46, Y + 23, Text);
+            ModernFontAtlas.DrawTextClipped(canvas, "Task Manager", X + 44, Y + 18, SidebarWidth - 52,
+                ModernFontSize.Body, Text, Sidebar);
             DrawNav(canvas, 0, "Processes", IconType.FileManager);
             DrawNav(canvas, 1, "Performance", IconType.Settings);
             DrawNav(canvas, 2, "Details", IconType.File);
             DrawNav(canvas, 3, "Services", IconType.Settings);
             if (Height < 300)
-                return; // The clock must not overlap compact 2x2 navigation.
+                return;
             DrawNav(canvas, 4, "Overview", IconType.About);
             DrawNav(canvas, 5, "Devices", IconType.Settings);
             DrawNav(canvas, 6, "Drivers", IconType.Settings);
@@ -1735,10 +1773,11 @@ namespace ZonderqOS.GUI.Apps
             int bottom = Y + Height - 62;
             if (bottom > Y + NavTop + 9 * NavHeight + 10)
             {
-                canvas.DrawLine(Color.FromArgb(48, 58, 68), X + 10, bottom - 8, X + SidebarWidth - 10, bottom - 8);
-                SmallTextRenderer.Draw(canvas, "SYSTEM CLOCK", X + 16, bottom + 2, Muted);
-                SmallTextRenderer.DrawTime(canvas, app.ClockHour, app.ClockMinute, app.ClockSecondInt, X + 16, bottom + 20, Color.WhiteSmoke);
-                SmallTextRenderer.Draw(canvas, app.DateText, X + 82, bottom + 20, Muted);
+                canvas.DrawLine(Border, X + 10, bottom - 8, X + SidebarWidth - 10, bottom - 8);
+                ModernFontAtlas.DrawTextClipped(canvas, "SYSTEM CLOCK", X + 14, bottom, SidebarWidth - 24, ModernFontSize.Small, Muted, Sidebar);
+                ModernFontAtlas.DrawTimeCentered(canvas, app.ClockHour, app.ClockMinute, app.ClockSecondInt, true,
+                    X + 10, bottom + 17, 74, ModernFontSize.Small, Text, Sidebar);
+                ModernFontAtlas.DrawTextClipped(canvas, app.DateText, X + 86, bottom + 17, 76, ModernFontSize.Small, Muted, Sidebar);
             }
         }
 
@@ -1751,30 +1790,32 @@ namespace ZonderqOS.GUI.Apps
                 int compactX = X + 6 + (page % 2) * 80;
                 int compactY = Y + NavTop + (page / 2) * 36;
                 bool compactActive = app.ActivePage == page;
-                canvas.DrawFilledRectangle(compactActive ? Color.FromArgb(38, 55, 70) :
-                    Sidebar, compactX, compactY, 76, 32);
+                Color cBg = compactActive ? SelectedBg : Sidebar;
+                UiPainter.RoundedPanel(canvas, compactX, compactY, 76, 32, UiMetrics.TileRadius, cBg, compactActive ? SystemTheme.AccentBorder : Sidebar);
                 if (compactActive)
-                    canvas.DrawFilledRectangle(Accent, compactX, compactY + 4, 3, 24);
-                // Icons alone are ambiguous in the short, wide layout
-                // (especially at Full HD). Keep a short readable label inside
-                // the same 76x32 hitbox without spilling into the next tile.
+                    canvas.DrawFilledRectangle(Accent, compactX, compactY + 5, 3, 22);
+                UiPainter.RoundedFill(canvas, compactX + 5, compactY + 5, 22, 22, 4, SystemTheme.IconPlate);
                 IconManager.DrawScaled(canvas, icon, compactX + 7, compactY + 7, 18, 18);
-                string compactLabel = page == 0 ? "PROC" : page == 1 ? "CPU" :
-                    page == 2 ? "DET" : "SVC";
-                SmallTextRenderer.DrawClipped(canvas, compactLabel,
-                    compactX + 29, compactY + 12, 42,
-                    compactActive ? Color.WhiteSmoke : Color.FromArgb(196, 205, 213));
+                string compactLabel = page == 0 ? "Proc" : page == 1 ? "Perf" :
+                    page == 2 ? "Det" : "Svc";
+                ModernFontAtlas.DrawTextClipped(canvas, compactLabel,
+                    compactX + 30, compactY + 9, 42, ModernFontSize.Small,
+                    compactActive ? Text : Muted, cBg);
                 return;
             }
             int y = Y + NavTop + page * NavHeight;
             bool active = app.ActivePage == page;
+            Color navBg = active ? SelectedBg : Sidebar;
             if (active)
             {
-                canvas.DrawFilledRectangle(Color.FromArgb(38, 55, 70), X + 8, y + 2, SidebarWidth - 16, NavHeight - 4);
-                canvas.DrawFilledRectangle(Accent, X + 8, y + 7, 3, NavHeight - 14);
+                UiPainter.RoundedPanel(canvas, X + 8, y + 2, SidebarWidth - 16, NavHeight - 4,
+                    UiMetrics.TileRadius, navBg, SystemTheme.AccentBorder);
+                canvas.DrawFilledRectangle(Accent, X + 8, y + 8, 3, NavHeight - 16);
             }
-            IconManager.DrawScaled(canvas, icon, X + 21, y + 13, 18, 18);
-            SmallTextRenderer.Draw(canvas, label, X + 52, y + 18, active ? Color.WhiteSmoke : Color.FromArgb(196, 205, 213));
+            UiPainter.RoundedFill(canvas, X + 17, y + 10, 22, 22, 4, SystemTheme.IconPlate);
+            IconManager.DrawScaled(canvas, icon, X + 19, y + 12, 18, 18);
+            ModernFontAtlas.DrawTextClipped(canvas, label, X + 46, y + 13, SidebarWidth - 56,
+                ModernFontSize.Small, active ? Text : SystemTheme.SecondaryText, navBg);
         }
 
         private void RenderHeader(Canvas canvas)
@@ -1785,63 +1826,59 @@ namespace ZonderqOS.GUI.Apps
             string title = TaskManagerModernApp.GetPageTitle(app.ActivePage);
             if (Width < 550)
             {
-                // Do not draw REFRESH, END TASK or the clock over the sidebar.
-                // The compact header retains a safe refresh-only button.
-                SmallTextRenderer.DrawClipped(canvas, title, contentX + 4, Y + 21,
-                    Math.Max(1, Width - SidebarWidth - 64), Color.WhiteSmoke);
+                UiTypography.Subheading(canvas, title, contentX + 4, Y + 14,
+                    Math.Max(1, Width - SidebarWidth - 64), Text, Chrome);
                 DrawButton(canvas, X + Width - 42, Y + 10, 32, "", IconType.Refresh, false, true);
-                canvas.DrawLine(Color.FromArgb(52, 63, 74), contentX,
-                    Y + HeaderHeight, X + Width - 4, Y + HeaderHeight);
+                canvas.DrawLine(Border, contentX, Y + HeaderHeight, X + Width - 4, Y + HeaderHeight);
                 return;
             }
-            SmallTextRenderer.Draw(canvas, title, contentX + 4, Y + 21, Color.WhiteSmoke);
+            UiTypography.Subheading(canvas, title, contentX + 4, Y + 14, 150, Text, Chrome);
             int refresh = X + Width - 210;
             int end = X + Width - 114;
             int clock = Math.Max(contentX + 120, refresh - 154);
             if (Width >= 820)
             {
-                int searchX = contentX + 116;
-                int searchW = Math.Max(90, Math.Min(180, refresh - 256 - searchX));
+                int searchX = contentX + 126;
+                int searchW = Math.Max(84, Math.Min(174, refresh - 256 - searchX));
                 if (searchW >= 80)
                 {
-                    canvas.DrawFilledRectangle(Color.FromArgb(22, 27, 33), searchX, Y + 12, searchW, 26);
-                    canvas.DrawRectangle(Color.FromArgb(62, 76, 90), searchX, Y + 12, searchW, 26);
-                    string searchLabel = string.IsNullOrEmpty(app.SearchQuery) ? "SEARCH PROCESS..." : app.SearchQuery;
-                    SmallTextRenderer.DrawClipped(canvas, searchLabel, searchX + 8, Y + 22, searchW - 16,
-                        string.IsNullOrEmpty(app.SearchQuery) ? Muted : Color.WhiteSmoke);
+                    Color inpBg = SystemTheme.InputBackground;
+                    UiPainter.RoundedPanel(canvas, searchX, Y + 11, searchW, 28, UiMetrics.TileRadius, inpBg, Border);
+                    string searchLabel = string.IsNullOrEmpty(app.SearchQuery) ? "Search process..." : app.SearchQuery;
+                    ModernFontAtlas.DrawTextClipped(canvas, searchLabel, searchX + 8, Y + 17, searchW - 16,
+                        ModernFontSize.Small, string.IsNullOrEmpty(app.SearchQuery) ? Muted : Text, inpBg);
                 }
-                DrawButton(canvas, refresh - 246, Y + 10, 86, "EXPORT", IconType.File, false, true);
-                DrawButton(canvas, refresh - 154, Y + 10, 76, "DIAG", IconType.About, false, true);
+                DrawButton(canvas, refresh - 246, Y + 10, 86, "Export", IconType.File, false, true);
+                DrawButton(canvas, refresh - 154, Y + 10, 76, "Diag", IconType.About, false, true);
             }
-            // At 550-579px the fixed clock position overlaps REFRESH.
-            // Hide only the clock until a complete 72px slot fits before it.
-            if (refresh - clock >= 72)
+            if (refresh - clock >= 72 && Width < 820)
             {
-                if (Width < 820)
-                {
-                    SmallTextRenderer.DrawTime(canvas, app.ClockHour, app.ClockMinute, app.ClockSecondInt, clock, Y + 13, Color.WhiteSmoke);
-                    SmallTextRenderer.Draw(canvas, app.DateText, clock, Y + 31, Muted);
-                }
+                ModernFontAtlas.DrawTimeCentered(canvas, app.ClockHour, app.ClockMinute, app.ClockSecondInt, true,
+                    clock, Y + 10, 72, ModernFontSize.Small, Text, Chrome);
+                ModernFontAtlas.DrawTextClipped(canvas, app.DateText, clock + 4, Y + 26, 72, ModernFontSize.Small, Muted, Chrome);
             }
-            DrawButton(canvas, refresh, Y + 10, 88, "REFRESH", IconType.Refresh, false, true);
-            DrawButton(canvas, end, Y + 10, 100, "END TASK", IconType.Close, true, app.CanEndSelectedTask);
-            canvas.DrawLine(Color.FromArgb(52, 63, 74), contentX, Y + HeaderHeight, X + Width - 4, Y + HeaderHeight);
+            DrawButton(canvas, refresh, Y + 10, 88, "Refresh", IconType.Refresh, false, true);
+            DrawButton(canvas, end, Y + 10, 100, "End Task", IconType.Close, true, app.CanEndSelectedTask);
+            canvas.DrawLine(Border, contentX, Y + HeaderHeight, X + Width - 4, Y + HeaderHeight);
         }
 
         private void DrawButton(Canvas canvas, int x, int y, int width, string label, IconType icon, bool danger, bool enabled)
         {
-            Color bg = !enabled ? Color.FromArgb(35, 40, 46) : danger ? Color.FromArgb(63, 42, 47) : Color.FromArgb(47, 55, 64);
-            Color border = !enabled ? Color.FromArgb(54, 62, 70) : danger ? Color.FromArgb(111, 65, 73) : Color.FromArgb(80, 94, 108);
-            canvas.DrawFilledRectangle(bg, x, y, width, 30);
-            canvas.DrawRectangle(border, x, y, width, 30);
+            Color bg = !enabled ? PanelAlt
+                : danger ? (SystemTheme.IsLightTheme ? Color.FromArgb(250, 232, 234) : Color.FromArgb(63, 36, 42))
+                : SystemTheme.ButtonBackground;
+            Color border = !enabled ? Border : danger ? SystemTheme.Error : Border;
+            UiPainter.RoundedPanel(canvas, x, y, width, 30, UiMetrics.TileRadius, bg, border);
             if (width < 40)
             {
-                // Compact refresh-only header: avoid a negative text width.
+                UiPainter.RoundedFill(canvas, x + (width - 20) / 2, y + 5, 20, 20, 3, SystemTheme.IconPlate);
                 IconManager.DrawScaled(canvas, icon, x + (width - 16) / 2, y + 7, 16, 16);
                 return;
             }
+            UiPainter.RoundedFill(canvas, x + 5, y + 5, 20, 20, 3, SystemTheme.IconPlate);
             IconManager.DrawScaled(canvas, icon, x + 7, y + 7, 16, 16);
-            SmallTextRenderer.DrawClipped(canvas, label, x + 29, y + 12, width - 34, enabled ? Color.WhiteSmoke : Muted);
+            Color fg = !enabled ? Muted : danger ? SystemTheme.Error : Text;
+            ModernFontAtlas.DrawTextClipped(canvas, label, x + 28, y + 8, width - 32, ModernFontSize.Small, fg, bg);
         }
 
         private void RenderProcessPage(Canvas canvas)
@@ -1850,76 +1887,74 @@ namespace ZonderqOS.GUI.Apps
             int width = Width - SidebarWidth - 12;
             if (CompactProcessLayout)
             {
-                // Summary cards also overlap the footer in short, wide windows.
-                // Use the available area for a compact, scrollable task list.
                 RenderTable(canvas, x, width);
                 return;
             }
             int gap = 8;
             int cardW = Math.Max(86, (width - gap * 3) / 4);
-            DrawSummary(canvas, x, cardW, "APPS", (ulong)app.GuiAppCount, "APPLICATIONS", false);
-            DrawSummary(canvas, x + cardW + gap, cardW, "THREADS", (ulong)Math.Max(0, app.SchedulerThreadCount), "SCHEDULER", false);
-            DrawSummary(canvas, x + (cardW + gap) * 2, cardW, "CPU", (ulong)app.CpuUsagePercent, "TOTAL USAGE", true);
-            DrawSummaryText(canvas, x + (cardW + gap) * 3, cardW, "MEMORY", app.MemoryUsageText, "COSMOS HEAP");
+            DrawSummary(canvas, x, cardW, "APPS", (ulong)app.GuiAppCount, "GUI running", false, SystemTheme.ChartCpu);
+            DrawSummary(canvas, x + cardW + gap, cardW, "THREADS", (ulong)Math.Max(0, app.SchedulerThreadCount), "Scheduler", false, SystemTheme.ChartStorage);
+            DrawSummary(canvas, x + (cardW + gap) * 2, cardW, "CPU", (ulong)app.CpuUsagePercent, "Total load", true, SystemTheme.Accent);
+            DrawSummaryText(canvas, x + (cardW + gap) * 3, cardW, "MEMORY", app.MemoryUsageText, "Cosmos heap", SystemTheme.ChartMemory);
             RenderTable(canvas, x, width);
         }
 
-        private void DrawSummary(Canvas canvas, int x, int width, string title, ulong value, string detail, bool percent)
+        private void DrawSummary(Canvas canvas, int x, int width, string title, ulong value, string detail, bool percent, Color stripe)
         {
             int y = Y + SummaryTop;
-            canvas.DrawFilledRectangle(Color.FromArgb(26, 32, 38), x, y, width, SummaryHeight);
-            canvas.DrawRectangle(Color.FromArgb(53, 65, 76), x, y, width, SummaryHeight);
-            SmallTextRenderer.Draw(canvas, title, x + 10, y + 12, Muted);
-            SmallTextRenderer.DrawUInt(canvas, value, x + 10, y + 27, Text);
-            if (percent) SmallTextRenderer.Draw(canvas, "%", x + 12 + SmallTextRenderer.WidthUInt(value), y + 27, Text);
-            SmallTextRenderer.DrawClipped(canvas, detail, x + 66, y + 27, Math.Max(20, width - 74), Muted);
+            UiPainter.RoundedPanel(canvas, x, y, width, SummaryHeight, UiMetrics.TileRadius, PanelBg, Border);
+            canvas.DrawFilledRectangle(stripe, x + 6, y + 1, Math.Max(4, width - 12), 2);
+            ModernFontAtlas.DrawTextClipped(canvas, title, x + 10, y + 7, width - 20, ModernFontSize.Small, Muted, PanelBg);
+            int valW = ModernFontAtlas.DrawUInt(canvas, value, percent ? "%" : "", x + 10, y + 23, ModernFontSize.Body, Text, PanelBg);
+            int detailX = x + 16 + valW;
+            if (x + width - detailX > 24)
+                ModernFontAtlas.DrawTextClipped(canvas, detail, detailX, y + 25, x + width - detailX - 8, ModernFontSize.Small, Muted, PanelBg);
         }
 
-        private void DrawSummaryText(Canvas canvas, int x, int width, string title, string value, string detail)
+        private void DrawSummaryText(Canvas canvas, int x, int width, string title, string value, string detail, Color stripe)
         {
             int y = Y + SummaryTop;
-            canvas.DrawFilledRectangle(Color.FromArgb(26, 32, 38), x, y, width, SummaryHeight);
-            canvas.DrawRectangle(Color.FromArgb(53, 65, 76), x, y, width, SummaryHeight);
-            SmallTextRenderer.Draw(canvas, title, x + 10, y + 12, Muted);
-            SmallTextRenderer.DrawClipped(canvas, value, x + 10, y + 27, 56, Text);
-            SmallTextRenderer.DrawClipped(canvas, detail, x + 72, y + 27, Math.Max(20, width - 80), Muted);
+            UiPainter.RoundedPanel(canvas, x, y, width, SummaryHeight, UiMetrics.TileRadius, PanelBg, Border);
+            canvas.DrawFilledRectangle(stripe, x + 6, y + 1, Math.Max(4, width - 12), 2);
+            ModernFontAtlas.DrawTextClipped(canvas, title, x + 10, y + 7, width - 20, ModernFontSize.Small, Muted, PanelBg);
+            int maxValW = Math.Max(48, Math.Min(92, width / 2));
+            ModernFontAtlas.DrawTextClipped(canvas, value, x + 10, y + 23, maxValW, ModernFontSize.Body, Text, PanelBg);
+            int detailX = x + 14 + maxValW;
+            if (x + width - detailX > 24)
+                ModernFontAtlas.DrawTextClipped(canvas, detail, detailX, y + 25, x + width - detailX - 8, ModernFontSize.Small, Muted, PanelBg);
         }
 
         private void RenderTable(Canvas canvas, int x, int width)
         {
-            // The sidebar can occupy nearly the whole view in tiny modes.
-            // Never send negative table/scrollbar dimensions to Canvas.
             if (!HasPaintedProcessRows)
                 return;
             int headerY = Y + TableHeaderTop;
             if (!CompactProcessLayout)
             {
-                canvas.DrawFilledRectangle(Color.FromArgb(33, 39, 46), x, headerY, width, TableHeaderHeight);
+                UiPainter.RoundedTop(canvas, x, headerY, width, TableHeaderHeight, UiMetrics.TileRadius, PanelAlt);
+                canvas.DrawLine(Border, x, headerY + TableHeaderHeight - 1, x + width - 1, headerY + TableHeaderHeight - 1);
             }
             if (CompactProcessLayout)
             {
-                // No header row in compact mode; the list starts at y=64.
             }
             else if (width < 520)
             {
-                // Narrow windows cannot fit four columns. The compact rows
-                // show name and state without drawing beyond the client area.
-                SmallTextRenderer.Draw(canvas, app.ActivePage == 2 ? "PID / NAME" : "NAME",
-                    x + 12, headerY + 11, Muted);
+                ModernFontAtlas.DrawTextClipped(canvas, app.ActivePage == 2 ? "PID / NAME" : "NAME",
+                    x + 12, headerY + 8, width - 24, ModernFontSize.Small, Muted, PanelAlt);
             }
             else
             {
-                SmallTextRenderer.Draw(canvas, app.ActivePage == 2 ? "PID" : "NAME", x + 12, headerY + 11, Muted);
-                SmallTextRenderer.Draw(canvas, app.ActivePage == 2 ? "NAME" : "TYPE", x + 90, headerY + 11, Muted);
-                SmallTextRenderer.Draw(canvas, "STATUS", x + Math.Max(370, width - 240), headerY + 11, Muted);
-                SmallTextRenderer.Draw(canvas, "DETAIL", x + Math.Max(470, width - 120), headerY + 11, Muted);
+                ModernFontAtlas.DrawTextClipped(canvas, app.ActivePage == 2 ? "PID" : "NAME", x + 12, headerY + 8, 72, ModernFontSize.Small, Muted, PanelAlt);
+                ModernFontAtlas.DrawTextClipped(canvas, app.ActivePage == 2 ? "NAME" : "TYPE", x + 90, headerY + 8, 120, ModernFontSize.Small, Muted, PanelAlt);
+                ModernFontAtlas.DrawTextClipped(canvas, "STATUS", x + Math.Max(370, width - 240), headerY + 8, 90, ModernFontSize.Small, Muted, PanelAlt);
+                ModernFontAtlas.DrawTextClipped(canvas, "DETAIL", x + Math.Max(470, width - 120), headerY + 8, 110, ModernFontSize.Small, Muted, PanelAlt);
             }
 
             int listY = Y + ListTopForView;
             int listH = ListHeightForView;
             int rowW = TableRowWidthForView;
-            canvas.DrawFilledRectangle(Color.FromArgb(24, 29, 35), x, listY, width, listH);
-            canvas.DrawRectangle(Color.FromArgb(50, 60, 70), x, listY, width, listH);
+            canvas.DrawFilledRectangle(Chrome, x, listY, width, listH);
+            canvas.DrawRectangle(Border, x, listY, width, listH);
 
             for (int rowIndex = 0; rowIndex < VisibleRows; rowIndex++)
             {
@@ -1928,16 +1963,18 @@ namespace ZonderqOS.GUI.Apps
                 ModernTaskRow row = app.Rows[index];
                 int y = listY + rowIndex * RowHeight;
                 bool selected = index == app.SelectedIndex;
-                if (selected) canvas.DrawFilledRectangle(Color.FromArgb(38, 62, 82), x + 2, y + 1, rowW - 2, RowHeight - 2);
-                else if ((rowIndex & 1) != 0) canvas.DrawFilledRectangle(Color.FromArgb(27, 33, 39), x + 2, y + 1, rowW - 2, RowHeight - 2);
-                DrawRow(canvas, row, x, rowW, y, selected);
+                Color rowBg = selected ? SelectedBg : ((rowIndex & 1) != 0 ? PanelBg : Chrome);
+                canvas.DrawFilledRectangle(rowBg, x + 2, y + 1, rowW - 2, RowHeight - 2);
+                if (selected)
+                    canvas.DrawFilledRectangle(Accent, x + 2, y + 3, 3, RowHeight - 6);
+                DrawRow(canvas, row, x, rowW, y, selected, rowBg);
             }
 
             UpdateScrollBar();
             scrollBar.Render(canvas);
         }
 
-        private void DrawRow(Canvas canvas, ModernTaskRow row, int x, int width, int y, bool selected)
+        private void DrawRow(Canvas canvas, ModernTaskRow row, int x, int width, int y, bool selected, Color rowBg)
         {
             if (width < 520)
             {
@@ -1945,42 +1982,44 @@ namespace ZonderqOS.GUI.Apps
                 if (app.ActivePage == 2)
                 {
                     if (row.KernelPid > 0)
-                        SmallTextRenderer.DrawUInt(canvas, (ulong)row.KernelPid, x + 8, y + 12, Muted);
+                        ModernFontAtlas.DrawUInt(canvas, (ulong)row.KernelPid, "", x + 8, y + 10, ModernFontSize.Small, Muted, rowBg);
                     else
-                        SmallTextRenderer.Draw(canvas, "GUI", x + 8, y + 12, Muted);
+                        ModernFontAtlas.DrawText(canvas, "GUI", x + 8, y + 10, ModernFontSize.Small, Muted, rowBg);
                     nameOffset = 52;
                 }
                 else
                 {
-                    IconManager.DrawScaled(canvas, row.IsKernel ? IconType.Settings : IconType.File,
-                        x + 8, y + 9, 18, 18);
+                    UiPainter.RoundedFill(canvas, x + 6, y + 7, 22, 22, 4, SystemTheme.IconPlate);
+                    IconManager.DrawScaled(canvas, row.IsKernel ? IconType.Settings : IconType.File, x + 8, y + 9, 18, 18);
                     nameOffset = 34;
                 }
 
-                int textWidth = Math.Max(1, width - nameOffset - 4);
-                SmallTextRenderer.DrawClipped(canvas, row.Name, x + nameOffset, y + 10,
-                    textWidth, selected ? Color.WhiteSmoke : Text);
-                SmallTextRenderer.DrawClipped(canvas, row.State, x + nameOffset, y + 23,
-                    textWidth, row.State == "ACTIVE" ? Good : Muted);
+                int textWidth = Math.Max(1, width - nameOffset - 6);
+                ModernFontAtlas.DrawTextClipped(canvas, row.Name, x + nameOffset, y + 4, textWidth, ModernFontSize.Small, Text, rowBg);
+                ModernFontAtlas.DrawTextClipped(canvas, row.State, x + nameOffset, y + 19, textWidth, ModernFontSize.Small,
+                    row.State == "ACTIVE" ? Good : Muted, rowBg);
                 return;
             }
 
             if (app.ActivePage == 2)
             {
-                if (row.KernelPid > 0) SmallTextRenderer.DrawUInt(canvas, (ulong)row.KernelPid, x + 12, y + 14, Muted);
-                else SmallTextRenderer.Draw(canvas, "GUI", x + 12, y + 14, Muted);
-                SmallTextRenderer.DrawClipped(canvas, row.Name, x + 90, y + 14, Math.Max(80, width - 380), selected ? Color.WhiteSmoke : Text);
+                if (row.KernelPid > 0) ModernFontAtlas.DrawUInt(canvas, (ulong)row.KernelPid, "", x + 12, y + 10, ModernFontSize.Small, Muted, rowBg);
+                else ModernFontAtlas.DrawText(canvas, "GUI", x + 12, y + 10, ModernFontSize.Small, Muted, rowBg);
+                ModernFontAtlas.DrawTextClipped(canvas, row.Name, x + 90, y + 9, Math.Max(80, width - 380), ModernFontSize.Body, Text, rowBg);
             }
             else
             {
+                UiPainter.RoundedFill(canvas, x + 10, y + 7, 22, 22, 4, SystemTheme.IconPlate);
                 IconManager.DrawScaled(canvas, row.IsKernel ? IconType.Settings : IconType.File, x + 12, y + 9, 18, 18);
-                SmallTextRenderer.DrawClipped(canvas, row.Name, x + 40, y + 14, Math.Max(80, width - 410), selected ? Color.WhiteSmoke : Text);
-                SmallTextRenderer.Draw(canvas, row.IsKernel ? "KERNEL" : "APP", x + 90, y + 25, Muted);
+                ModernFontAtlas.DrawTextClipped(canvas, row.Name, x + 40, y + 4, Math.Max(80, width - 410), ModernFontSize.Body, Text, rowBg);
+                ModernFontAtlas.DrawTextClipped(canvas, row.IsKernel ? "Kernel" : "Application", x + 40, y + 20, 120, ModernFontSize.Small, Muted, rowBg);
             }
             int statusX = x + Math.Max(370, width - 240);
             int detailX = x + Math.Max(470, width - 120);
-            SmallTextRenderer.DrawClipped(canvas, row.State, statusX, y + 14, 82, row.State == "ACTIVE" ? Good : Muted);
-            SmallTextRenderer.DrawClipped(canvas, row.Detail, detailX, y + 14, Math.Max(30, width - (detailX - x) - 6), Muted);
+            ModernFontAtlas.DrawTextClipped(canvas, row.State, statusX, y + 10, 86, ModernFontSize.Small,
+                row.State == "ACTIVE" ? Good : Muted, rowBg);
+            ModernFontAtlas.DrawTextClipped(canvas, row.Detail, detailX, y + 10, Math.Max(30, width - (detailX - x) - 6),
+                ModernFontSize.Small, Muted, rowBg);
         }
 
         private void RenderPerformance(Canvas canvas)
@@ -1990,38 +2029,58 @@ namespace ZonderqOS.GUI.Apps
                 return;
             if (CompactPerformanceLayout)
             {
-                // The normal graph needs both a wide and a tall client:
-                // 360px sidebar/resource offset + 540px = 900px view.
-                // Below that, use compact cards so 800x600 stays in bounds.
-                // Keep all three selectors usable, showing the selected
-                // telemetry without drawing an off-screen graph.
                 int left = X + SidebarWidth + 8;
                 int available = Math.Max(1, Width - SidebarWidth - 16);
                 int buttonWidth = Math.Max(1, (available - 8) / 3);
                 int top = Y + 64;
                 DrawCompactResource(canvas, left, top, buttonWidth, 0, "CPU", (ulong)app.CpuUsagePercent, "%");
-                DrawCompactResource(canvas, left + buttonWidth + 4, top, buttonWidth, 1, "MEM", app.MemoryUsageText);
-                DrawCompactResource(canvas, left + (buttonWidth + 4) * 2, top, buttonWidth, 2, "SYS", (ulong)Math.Max(0, app.SchedulerThreadCount), null);
+                DrawCompactResource(canvas, left + buttonWidth + 4, top, buttonWidth, 1, "MEMORY", app.MemoryUsageText);
+                DrawCompactResource(canvas, left + (buttonWidth + 4) * 2, top, buttonWidth, 2, "SYSTEM", (ulong)Math.Max(0, app.SchedulerThreadCount), " thr");
 
-                // Leave the 28px footer unobstructed on 320x240 desktops.
-                if (Height >= 180)
+                int bodyY = Y + 116;
+                int bodyH = Height - 116 - FooterHeight - 10;
+                if (bodyH >= 150)
                 {
+                    int graphH = Math.Min(130, Math.Max(84, bodyH - 110));
                     if (app.PerformanceResource == 0)
                     {
-                        SmallTextRenderer.Draw(canvas, "CPU ", left, Y + 122, Text);
-                        SmallTextRenderer.DrawUInt(canvas, (ulong)app.CpuUsagePercent, left + 24, Y + 122, Text);
-                        SmallTextRenderer.Draw(canvas, "%", left + 24 + SmallTextRenderer.WidthUInt((ulong)app.CpuUsagePercent), Y + 122, Text);
+                        ModernFontAtlas.DrawTextClipped(canvas, "CPU Utilization - " + app.CpuInfo.Brand, left, bodyY, available, ModernFontSize.Body, Text, Chrome);
+                        DrawGraph(canvas, left, bodyY + 20, available, graphH, app.CpuHistoryCount, GraphCpu, SystemTheme.ChartCpu, true);
+                        int sy = bodyY + 28 + graphH;
+                        DrawKey(canvas, left, sy, available / 2, "CORES / LOGICAL", (ulong)Math.Max(1, app.CpuInfo.LogicalProcessors), null);
+                        DrawKey(canvas, left + available / 2, sy, available / 2, "ONLINE CPU", app.OnlineCpuCount, null);
+                        DrawKeyText(canvas, left, sy + 20, available / 2, "SCHEDULER", app.SchedulerName);
+                        DrawKey(canvas, left + available / 2, sy + 20, available / 2, "THREADS", (ulong)Math.Max(0, app.SchedulerThreadCount), null);
+                        DrawKeyText(canvas, left, sy + 40, available, "BASE / MAX", app.BaseMaxSpeedText);
                     }
                     else if (app.PerformanceResource == 1)
                     {
-                        SmallTextRenderer.Draw(canvas, "RAM ", left, Y + 122, Text);
-                        SmallTextRenderer.DrawClipped(canvas, app.MemoryUsageText, left + 24, Y + 122, Math.Max(1, available - 24), Text);
+                        ModernFontAtlas.DrawTextClipped(canvas, "Memory - Physical RAM & Cosmos Allocator", left, bodyY, available, ModernFontSize.Body, Text, Chrome);
+                        DrawGraph(canvas, left, bodyY + 20, available, graphH, app.MemoryHistoryCount, GraphMemory, SystemTheme.ChartMemory, true);
+                        int sy = bodyY + 28 + graphH;
+                        DrawKeyText(canvas, left, sy, available, "INSTALLED / USABLE", app.HardwareRamText);
+                        DrawKeyText(canvas, left, sy + 20, available, "HEAP USED", app.MemoryDetailText);
+                        DrawKeyText(canvas, left, sy + 40, available, "GC HEAP / COMMITTED", app.GcHeapText);
+                        DrawKeyText(canvas, left, sy + 60, available, "PRESSURE", app.Telemetry.MemoryPressureText);
                     }
                     else
                     {
-                        SmallTextRenderer.Draw(canvas, "Threads ", left, Y + 122, Text);
-                        SmallTextRenderer.DrawUInt(canvas, (ulong)Math.Max(0, app.SchedulerThreadCount), left + 48, Y + 122, Text);
+                        ModernFontAtlas.DrawTextClipped(canvas, "System, Storage, Network & GPU", left, bodyY, available, ModernFontSize.Body, Text, Chrome);
+                        DrawKeyText(canvas, left, bodyY + 24, available, "OS BUILD", KernelBuildInfo.GetBuildBadge());
+                        DrawKeyText(canvas, left, bodyY + 46, available, "BOOT SLOT", app.Telemetry.ActiveSlotText);
+                        DrawKeyText(canvas, left, bodyY + 68, available, "NETWORK", app.Telemetry.NetStateText + " (" + app.Telemetry.NetIpv4Text + ")");
+                        DrawKeyText(canvas, left, bodyY + 90, available, "DISPLAY / GPU", app.Telemetry.GpuResolutionText + " | " + app.Telemetry.GpuRenderModeText);
+                        DrawKey(canvas, left, bodyY + 112, available, "THREADS", (ulong)Math.Max(0, app.SchedulerThreadCount), null);
                     }
+                }
+                else if (Height >= 180)
+                {
+                    if (app.PerformanceResource == 0)
+                        ModernFontAtlas.DrawUInt(canvas, (ulong)app.CpuUsagePercent, "% CPU", left, Y + 118, ModernFontSize.Body, Text, Chrome);
+                    else if (app.PerformanceResource == 1)
+                        ModernFontAtlas.DrawTextClipped(canvas, "RAM " + app.MemoryUsageText, left, Y + 118, available, ModernFontSize.Body, Text, Chrome);
+                    else
+                        ModernFontAtlas.DrawUInt(canvas, (ulong)Math.Max(0, app.SchedulerThreadCount), " threads", left, Y + 118, ModernFontSize.Body, Text, Chrome);
                 }
                 return;
             }
@@ -2053,60 +2112,50 @@ namespace ZonderqOS.GUI.Apps
             int resource, string title, string value)
         {
             bool active = app.PerformanceResource == resource;
-            canvas.DrawFilledRectangle(active ? Color.FromArgb(35, 55, 71) :
-                Color.FromArgb(26, 32, 38), x, y, width, 42);
-            canvas.DrawRectangle(active ? Color.FromArgb(65, 126, 169) :
-                Color.FromArgb(52, 63, 74), x, y, width, 42);
-            SmallTextRenderer.DrawClipped(canvas, title, x + 4, y + 10,
-                Math.Max(1, width - 8), active ? Color.WhiteSmoke : Text);
-            SmallTextRenderer.DrawClipped(canvas, value, x + 4, y + 25,
-                Math.Max(1, width - 8), active ? Color.FromArgb(126, 194, 238) : Muted);
+            Color bg = active ? SelectedBg : PanelBg;
+            UiPainter.RoundedPanel(canvas, x, y, width, 44, UiMetrics.TileRadius, bg, active ? SystemTheme.AccentBorder : Border);
+            if (active) canvas.DrawFilledRectangle(Accent, x + 6, y + 1, Math.Max(4, width - 12), 2);
+            ModernFontAtlas.DrawTextClipped(canvas, title, x + 8, y + 6, Math.Max(1, width - 16), ModernFontSize.Small, active ? Accent : Muted, bg);
+            ModernFontAtlas.DrawTextClipped(canvas, value, x + 8, y + 22, Math.Max(1, width - 16), ModernFontSize.Small, Text, bg);
         }
 
         private void DrawCompactResource(Canvas canvas, int x, int y, int width,
             int resource, string title, ulong value, string suffix)
         {
             bool active = app.PerformanceResource == resource;
-            canvas.DrawFilledRectangle(active ? Color.FromArgb(35, 55, 71) :
-                Color.FromArgb(26, 32, 38), x, y, width, 42);
-            canvas.DrawRectangle(active ? Color.FromArgb(65, 126, 169) :
-                Color.FromArgb(52, 63, 74), x, y, width, 42);
-            SmallTextRenderer.DrawClipped(canvas, title, x + 4, y + 10,
-                Math.Max(1, width - 8), active ? Color.WhiteSmoke : Text);
-            SmallTextRenderer.DrawUInt(canvas, value, x + 4, y + 25,
-                active ? Color.FromArgb(126, 194, 238) : Muted);
-            if (!string.IsNullOrEmpty(suffix))
-            {
-                SmallTextRenderer.Draw(canvas, suffix, x + 4 + SmallTextRenderer.WidthUInt(value), y + 25,
-                    active ? Color.FromArgb(126, 194, 238) : Muted);
-            }
+            Color bg = active ? SelectedBg : PanelBg;
+            UiPainter.RoundedPanel(canvas, x, y, width, 44, UiMetrics.TileRadius, bg, active ? SystemTheme.AccentBorder : Border);
+            if (active) canvas.DrawFilledRectangle(Accent, x + 6, y + 1, Math.Max(4, width - 12), 2);
+            ModernFontAtlas.DrawTextClipped(canvas, title, x + 8, y + 6, Math.Max(1, width - 16), ModernFontSize.Small, active ? Accent : Muted, bg);
+            ModernFontAtlas.DrawUInt(canvas, value, suffix ?? "", x + 8, y + 22, ModernFontSize.Small, Text, bg);
         }
 
         private void DrawResource(Canvas canvas, int x, int y, int resource, string title, ulong value, string suffix)
         {
             bool active = app.PerformanceResource == resource;
-            canvas.DrawFilledRectangle(active ? Color.FromArgb(35, 55, 71) : Color.FromArgb(26, 32, 38), x, y, 154, 72);
-            canvas.DrawRectangle(active ? Color.FromArgb(65, 126, 169) : Color.FromArgb(52, 63, 74), x, y, 154, 72);
-            SmallTextRenderer.Draw(canvas, title, x + 12, y + 13, active ? Color.WhiteSmoke : Text);
-            SmallTextRenderer.DrawUInt(canvas, value, x + 12, y + 32, active ? Color.FromArgb(126, 194, 238) : Text);
-            if (!string.IsNullOrEmpty(suffix)) SmallTextRenderer.Draw(canvas, suffix, x + 14 + SmallTextRenderer.WidthUInt(value), y + 32, Text);
+            Color bg = active ? SelectedBg : PanelBg;
+            UiPainter.RoundedPanel(canvas, x, y, 154, 72, UiMetrics.TileRadius, bg, active ? SystemTheme.AccentBorder : Border);
+            if (active) canvas.DrawFilledRectangle(Accent, x + 2, y + 10, 3, 52);
+            ModernFontAtlas.DrawTextClipped(canvas, title, x + 12, y + 12, 130, ModernFontSize.Small, active ? Accent : Muted, bg);
+            ModernFontAtlas.DrawUInt(canvas, value, suffix ?? "", x + 12, y + 32, ModernFontSize.Subheading, Text, bg);
         }
 
         private void DrawResourceText(Canvas canvas, int x, int y, int resource, string title, string value)
         {
             bool active = app.PerformanceResource == resource;
-            canvas.DrawFilledRectangle(active ? Color.FromArgb(35, 55, 71) : Color.FromArgb(26, 32, 38), x, y, 154, 72);
-            canvas.DrawRectangle(active ? Color.FromArgb(65, 126, 169) : Color.FromArgb(52, 63, 74), x, y, 154, 72);
-            SmallTextRenderer.Draw(canvas, title, x + 12, y + 13, active ? Color.WhiteSmoke : Text);
-            SmallTextRenderer.DrawClipped(canvas, value, x + 12, y + 32, 130, active ? Color.FromArgb(126, 194, 238) : Text);
+            Color bg = active ? SelectedBg : PanelBg;
+            UiPainter.RoundedPanel(canvas, x, y, 154, 72, UiMetrics.TileRadius, bg, active ? SystemTheme.AccentBorder : Border);
+            if (active) canvas.DrawFilledRectangle(Accent, x + 2, y + 10, 3, 52);
+            ModernFontAtlas.DrawTextClipped(canvas, title, x + 12, y + 12, 130, ModernFontSize.Small, active ? Accent : Muted, bg);
+            ModernFontAtlas.DrawTextClipped(canvas, value, x + 12, y + 34, 130, ModernFontSize.Body, Text, bg);
         }
 
         private void RenderCpu(Canvas canvas, int x, int y, int width)
         {
-            SmallTextRenderer.Draw(canvas, "CPU", x, y + 4, Color.WhiteSmoke);
-            SmallTextRenderer.DrawClipped(canvas, app.CpuInfo.Brand, x + 44, y + 4, width - 48, Text);
-            DrawMode(canvas, x, y + 22, 92, 0, "TOTAL");
-            DrawMode(canvas, x + 98, y + 22, 114, 1, "LOGICAL");
+            UiTypography.Subheading(canvas, "CPU", x, y, 52, Text, Chrome);
+            ModernFontAtlas.DrawTextClipped(canvas, app.CpuInfo.Brand, x + 48, y + 3, width - 52, ModernFontSize.Body, SystemTheme.SecondaryText, Chrome);
+            DrawMode(canvas, x, y + 24, 92, 0, "Total");
+            DrawMode(canvas, x + 98, y + 24, 114, 1, "Logical");
 
             if (app.CpuGraphMode == TaskManagerModernApp.CpuGraphLogical)
                 RenderLogicalCpu(canvas, x, y + 58, width);
@@ -2117,9 +2166,9 @@ namespace ZonderqOS.GUI.Apps
         private void DrawMode(Canvas canvas, int x, int y, int width, int mode, string text)
         {
             bool active = app.CpuGraphMode == mode;
-            canvas.DrawFilledRectangle(active ? Color.FromArgb(38, 67, 88) : Color.FromArgb(31, 38, 45), x, y, width, 26);
-            canvas.DrawRectangle(active ? Color.FromArgb(73, 139, 184) : Color.FromArgb(58, 69, 80), x, y, width, 26);
-            SmallTextRenderer.DrawClipped(canvas, text, x + 9, y + 10, width - 18, active ? Color.WhiteSmoke : Muted);
+            Color bg = active ? SelectedBg : SystemTheme.ButtonBackground;
+            UiPainter.RoundedPanel(canvas, x, y, width, 26, UiMetrics.TileRadius, bg, active ? SystemTheme.AccentBorder : Border);
+            ModernFontAtlas.DrawTextCentered(canvas, text, x + 4, y + 6, width - 8, ModernFontSize.Small, active ? Accent : Muted, bg);
         }
 
         private const int GraphCpu = -1;
@@ -2182,33 +2231,30 @@ namespace ZonderqOS.GUI.Apps
 
         private void DrawArrow(Canvas canvas, int x, int y, string text)
         {
-            canvas.DrawFilledRectangle(Color.FromArgb(31, 38, 45), x, y, 26, 26);
-            canvas.DrawRectangle(Color.FromArgb(58, 69, 80), x, y, 26, 26);
-            SmallTextRenderer.Draw(canvas, text, x + 9, y + 10, Text);
+            Color bg = SystemTheme.ButtonBackground;
+            UiPainter.RoundedPanel(canvas, x, y, 26, 26, UiMetrics.TileRadius, bg, Border);
+            ModernFontAtlas.DrawTextCentered(canvas, text, x, y + 5, 26, ModernFontSize.Small, Text, bg);
         }
 
         private void DrawLogicalCard(Canvas canvas, int cpu, int x, int y, int width, int height)
         {
             bool online = (uint)cpu < app.OnlineCpuCount;
             int usage = online ? app.GetLogicalUsage(cpu) : 0;
-            canvas.DrawFilledRectangle(Color.FromArgb(24, 30, 36), x, y, width, height);
-            canvas.DrawRectangle(online ? Color.FromArgb(61, 91, 113) : Color.FromArgb(52, 58, 64), x, y, width, height);
-            SmallTextRenderer.Draw(canvas, "CPU", x + 7, y + 8, online ? Text : Muted);
-            SmallTextRenderer.DrawUInt(canvas, (ulong)cpu, x + 34, y + 8, online ? Text : Muted);
+            UiPainter.RoundedPanel(canvas, x, y, width, height, UiMetrics.TileRadius, PanelBg, online ? SystemTheme.AccentBorder : Border);
+            ModernFontAtlas.DrawText(canvas, "CPU", x + 7, y + 6, ModernFontSize.Small, online ? Text : Muted, PanelBg);
+            ModernFontAtlas.DrawUInt(canvas, (ulong)cpu, "", x + 34, y + 6, ModernFontSize.Small, online ? Text : Muted, PanelBg);
             if (online)
-            {
-                SmallTextRenderer.DrawUInt(canvas, (ulong)usage, x + width - 42, y + 8, Color.FromArgb(126, 194, 238));
-                SmallTextRenderer.Draw(canvas, "%", x + width - 18, y + 8, Color.FromArgb(126, 194, 238));
-            }
-            else SmallTextRenderer.Draw(canvas, "OFF", x + width - 30, y + 8, Muted);
+                ModernFontAtlas.DrawUInt(canvas, (ulong)usage, "%", x + width - 38, y + 6, ModernFontSize.Small, Accent, PanelBg);
+            else
+                ModernFontAtlas.DrawText(canvas, "OFF", x + width - 32, y + 6, ModernFontSize.Small, Muted, PanelBg);
             DrawGraph(canvas, x + 5, y + 24, width - 10, Math.Max(32, height - 30), app.GetLogicalHistoryCount(cpu), cpu, online ? Accent : Muted, false);
         }
 
         private void RenderMemory(Canvas canvas, int x, int y, int width)
         {
-            SmallTextRenderer.Draw(canvas, "MEMORY (PHYSICAL RAM AND COSMOS ALLOCATOR)", x, y + 4, Color.WhiteSmoke);
+            UiTypography.Subheading(canvas, "Memory (Physical RAM & Cosmos Allocator)", x, y, width, Text, Chrome);
             int graphH = Math.Max(120, Height - 430);
-            DrawGraph(canvas, x, y + 36, width, graphH, app.MemoryHistoryCount, GraphMemory, Color.FromArgb(116, 174, 219), true);
+            DrawGraph(canvas, x, y + 32, width, graphH, app.MemoryHistoryCount, GraphMemory, SystemTheme.ChartMemory, true);
             int stats = y + graphH + 50;
             int half = width / 2;
 
@@ -2245,7 +2291,7 @@ namespace ZonderqOS.GUI.Apps
 
         private void RenderSystem(Canvas canvas, int x, int y, int width)
         {
-            SmallTextRenderer.Draw(canvas, "SYSTEM", x, y + 4, Color.WhiteSmoke);
+            UiTypography.Subheading(canvas, "System & Scheduler", x, y, width, Text, Chrome);
             int cardY = y + 36;
             int gap = 8;
             int cardW = Math.Max(100, (width - gap * 3) / 4);
@@ -2280,7 +2326,7 @@ namespace ZonderqOS.GUI.Apps
 
         private void RenderStorage(Canvas canvas, int x, int y, int width)
         {
-            SmallTextRenderer.Draw(canvas, "STORAGE (PHYSICAL DISKS, PARTITIONS & A/B BOOT SLOTS)", x, y + 4, Color.WhiteSmoke);
+            UiTypography.Subheading(canvas, "Storage (Disks, Partitions & A/B Boot Slots)", x, y, width, Text, Chrome);
             int half = width / 2 - 8;
             int right = x + width / 2 + 8;
             DrawKeyText(canvas, x, y + 28, half, "ACTIVE BOOT SLOT", app.Telemetry.ActiveSlotText);
@@ -2289,32 +2335,33 @@ namespace ZonderqOS.GUI.Apps
             DrawKeyText(canvas, right, y + 48, half, "I/O THROUGHPUT", app.Telemetry.DiskThroughputText);
 
             int tableY = y + 82;
-            canvas.DrawFilledRectangle(Color.FromArgb(33, 39, 46), x, tableY, width, 24);
-            SmallTextRenderer.Draw(canvas, "DISK / PART", x + 8, tableY + 8, Muted);
-            SmallTextRenderer.Draw(canvas, "CONTROLLER", x + 108, tableY + 8, Muted);
-            SmallTextRenderer.Draw(canvas, "FILESYSTEM / LABEL", x + 224, tableY + 8, Muted);
-            SmallTextRenderer.Draw(canvas, "MOUNT", x + Math.Max(350, width - 150), tableY + 8, Muted);
-            SmallTextRenderer.Draw(canvas, "SIZE", x + Math.Max(420, width - 74), tableY + 8, Muted);
+            UiPainter.RoundedTop(canvas, x, tableY, width, 24, UiMetrics.TileRadius, PanelAlt);
+            ModernFontAtlas.DrawText(canvas, "DISK / PART", x + 8, tableY + 5, ModernFontSize.Small, Muted, PanelAlt);
+            ModernFontAtlas.DrawText(canvas, "CONTROLLER", x + 108, tableY + 5, ModernFontSize.Small, Muted, PanelAlt);
+            ModernFontAtlas.DrawText(canvas, "FILESYSTEM / LABEL", x + 224, tableY + 5, ModernFontSize.Small, Muted, PanelAlt);
+            ModernFontAtlas.DrawText(canvas, "MOUNT", x + Math.Max(350, width - 150), tableY + 5, ModernFontSize.Small, Muted, PanelAlt);
+            ModernFontAtlas.DrawText(canvas, "SIZE", x + Math.Max(420, width - 74), tableY + 5, ModernFontSize.Small, Muted, PanelAlt);
 
             int rowY = tableY + 28;
             int maxRows = Math.Min(app.Telemetry.StorageRowCount, Math.Max(1, (Height - (rowY - Y) - FooterHeight - 12) / 24));
             for (int i = 0; i < maxRows; i++)
             {
                 TaskManagerStorageRow sr = app.Telemetry.StorageRows[i];
+                Color rbg = (i & 1) != 0 ? PanelBg : Chrome;
                 if ((i & 1) != 0)
-                    canvas.DrawFilledRectangle(Color.FromArgb(26, 32, 38), x, rowY, width, 22);
-                SmallTextRenderer.DrawClipped(canvas, sr.DiskId, x + 8, rowY + 7, 94, Text);
-                SmallTextRenderer.DrawClipped(canvas, sr.Controller, x + 108, rowY + 7, 110, Muted);
-                SmallTextRenderer.DrawClipped(canvas, sr.Filesystem, x + 224, rowY + 7, 130, Text);
-                SmallTextRenderer.DrawClipped(canvas, sr.MountPoint, x + Math.Max(350, width - 150), rowY + 7, 68, Good);
-                SmallTextRenderer.DrawClipped(canvas, sr.SizeText, x + Math.Max(420, width - 74), rowY + 7, 68, Text);
+                    canvas.DrawFilledRectangle(rbg, x, rowY, width, 22);
+                ModernFontAtlas.DrawTextClipped(canvas, sr.DiskId, x + 8, rowY + 4, 94, ModernFontSize.Small, Text, rbg);
+                ModernFontAtlas.DrawTextClipped(canvas, sr.Controller, x + 108, rowY + 4, 110, ModernFontSize.Small, Muted, rbg);
+                ModernFontAtlas.DrawTextClipped(canvas, sr.Filesystem, x + 224, rowY + 4, 130, ModernFontSize.Small, Text, rbg);
+                ModernFontAtlas.DrawTextClipped(canvas, sr.MountPoint, x + Math.Max(350, width - 150), rowY + 4, 68, ModernFontSize.Small, Good, rbg);
+                ModernFontAtlas.DrawTextClipped(canvas, sr.SizeText, x + Math.Max(420, width - 74), rowY + 4, 68, ModernFontSize.Small, Text, rbg);
                 rowY += 24;
             }
         }
 
         private void RenderNetwork(Canvas canvas, int x, int y, int width)
         {
-            SmallTextRenderer.Draw(canvas, "NETWORK (ETHERNET, USB TETHERING & PROTOCOL TELEMETRY)", x, y + 4, Color.WhiteSmoke);
+            UiTypography.Subheading(canvas, "Network (Ethernet, USB Tethering & Protocol Telemetry)", x, y, width, Text, Chrome);
             int half = width / 2 - 8;
             int right = x + width / 2 + 8;
             DrawKeyText(canvas, x, y + 32, half, "ACTIVE INTERFACE", app.Telemetry.NetAdapterText);
@@ -2332,7 +2379,7 @@ namespace ZonderqOS.GUI.Apps
 
         private void RenderGpu(Canvas canvas, int x, int y, int width)
         {
-            SmallTextRenderer.Draw(canvas, "GPU & DISPLAY (FRAMEBUFFER, RENDERING ENGINE & TIMING)", x, y + 4, Color.WhiteSmoke);
+            UiTypography.Subheading(canvas, "GPU & Display (Framebuffer, Software Pipeline & Timing)", x, y, width, Text, Chrome);
             int half = width / 2 - 8;
             int right = x + width / 2 + 8;
             DrawKeyText(canvas, x, y + 32, half, "GRAPHICS ADAPTER", app.Telemetry.GpuControllerText);
@@ -2350,35 +2397,102 @@ namespace ZonderqOS.GUI.Apps
         private void RenderOverviewPage(Canvas canvas)
         {
             int x = X + SidebarWidth + 12;
-            int y = Y + 64;
+            int y = Y + 60;
             int width = Math.Max(160, Width - SidebarWidth - 24);
             int gap = 8;
-            int cardW = Math.Max(80, (width - gap * 4) / 5);
-            DrawSummary(canvas, x, cardW, "CPU", (ulong)app.CpuUsagePercent, "USAGE", true);
-            DrawSummaryText(canvas, x + (cardW + gap), cardW, "RAM", app.MemoryUsageText, app.Telemetry.MemoryPressureText);
-            DrawSummary(canvas, x + (cardW + gap) * 2, cardW, "DISKS", (ulong)Math.Max(0, app.StorageDeviceCount), "STORAGE", false);
-            DrawSummaryText(canvas, x + (cardW + gap) * 3, cardW, "NETWORK", app.NetworkReady ? "ONLINE" : "OFFLINE", app.Telemetry.NetIpv4Text);
-            DrawSummary(canvas, x + (cardW + gap) * 4, cardW, "GPU FPS", (ulong)Math.Max(0, app.Telemetry.GpuFps), "SOFTWARE", false);
+            bool compact = width < 720;
 
-            int graphY = y + 58;
-            int graphW = Math.Max(140, (width - 12) / 2);
-            int graphH = Math.Max(90, Math.Min(150, Height - 330));
-            SmallTextRenderer.Draw(canvas, "CPU UTILIZATION HISTORY", x, graphY, Muted);
-            DrawGraph(canvas, x, graphY + 14, graphW, graphH, app.CpuHistoryCount, GraphCpu, Accent, true);
-            SmallTextRenderer.Draw(canvas, "ALLOCATOR MEMORY HISTORY", x + graphW + 12, graphY, Muted);
-            DrawGraph(canvas, x + graphW + 12, graphY + 14, graphW, graphH, app.MemoryHistoryCount, GraphMemory, Color.FromArgb(116, 174, 219), true);
+            // Stage 3: Modern 6-Card Overview Dashboard (6-across on HD, 3x2 grid on 800x600)
+            int cols = compact ? 3 : 6;
+            int cardW = Math.Max(78, (width - gap * (cols - 1)) / cols);
+            int cardH = compact ? 52 : 60;
 
-            int infoY = graphY + graphH + 28;
-            int half = width / 2 - 8;
-            int right = x + width / 2 + 8;
-            DrawKeyText(canvas, x, infoY, half, "PROCESSOR", app.CpuInfo.Brand);
-            DrawKeyText(canvas, x, infoY + 20, half, "INSTALLED / USABLE RAM", app.HardwareRamText);
-            DrawKeyText(canvas, x, infoY + 40, half, "ALLOCATOR / GC HEAP", app.MemoryDetailText);
-            DrawKeyText(canvas, x, infoY + 60, half, "MEMORY PRESSURE", app.Telemetry.MemoryPressureText);
-            DrawKeyText(canvas, right, infoY, half, "BOOT SLOT STATUS", app.Telemetry.ActiveSlotText);
-            DrawKeyText(canvas, right, infoY + 20, half, "NETWORK ADAPTER", app.Telemetry.NetAdapterText);
-            DrawKeyText(canvas, right, infoY + 40, half, "GRAPHICS / DISPLAY", app.Telemetry.GpuResolutionText);
-            DrawKeyText(canvas, right, infoY + 60, half, "SYSTEM DOCTOR", app.Telemetry.LastDiagnosticsSummary);
+            DrawOverviewCardNum(canvas, x, y, cardW, cardH, "CPU", (ulong)app.CpuUsagePercent, "%", app.SchedulerName, SystemTheme.ChartCpu);
+            DrawOverviewCardText(canvas, x + (cardW + gap), y, cardW, cardH, "RAM", app.MemoryUsageText, app.Telemetry.MemoryPressureText, SystemTheme.ChartMemory);
+            DrawOverviewCardNum(canvas, x + (cardW + gap) * 2, y, cardW, cardH, "STORAGE", (ulong)Math.Max(0, app.StorageDeviceCount), " disks", app.Telemetry.ActiveSlotText, SystemTheme.ChartStorage);
+
+            int row2Y = compact ? y + cardH + gap : y;
+            int row2X = compact ? x : x + (cardW + gap) * 3;
+            DrawOverviewCardText(canvas, row2X, row2Y, cardW, cardH, "NETWORK", app.NetworkReady ? "Online" : "Offline", app.Telemetry.NetIpv4Text, SystemTheme.ChartNetwork);
+            DrawOverviewCardNum(canvas, row2X + (cardW + gap), row2Y, cardW, cardH, "GPU (SW)", (ulong)Math.Max(0, app.Telemetry.GpuFps), " FPS", app.Telemetry.GpuResolutionText, SystemTheme.ChartGpu);
+            DrawOverviewCardText(canvas, row2X + (cardW + gap) * 2, row2Y, cardW, cardH, "HEALTH", app.Telemetry.BootGuardText, app.Telemetry.LastDiagnosticsSummary, SystemTheme.Success);
+
+            int graphY = (compact ? row2Y + cardH : y + cardH) + 12;
+            int graphW = Math.Max(120, (width - 12) / 2);
+            int availH = (Y + Height - FooterHeight - 8) - graphY;
+            int graphH = Math.Max(76, Math.Min(142, availH - 126));
+
+            ModernFontAtlas.DrawTextClipped(canvas, "CPU Usage History (60s)", x, graphY, graphW, ModernFontSize.Small, Muted, Chrome);
+            DrawGraph(canvas, x, graphY + 16, graphW, graphH, app.CpuHistoryCount, GraphCpu, SystemTheme.ChartCpu, true);
+            ModernFontAtlas.DrawTextClipped(canvas, "Allocator Memory History (60s)", x + graphW + 12, graphY, graphW, ModernFontSize.Small, Muted, Chrome);
+            DrawGraph(canvas, x + graphW + 12, graphY + 16, graphW, graphH, app.MemoryHistoryCount, GraphMemory, SystemTheme.ChartMemory, true);
+
+            int bottomY = graphY + 16 + graphH + 12;
+            int bottomH = (Y + Height - FooterHeight - 8) - bottomY;
+            if (bottomH < 56)
+                return;
+
+            int leftW = compact ? width : (width - 12) / 2;
+            if (!compact)
+            {
+                // Left panel: Top Processes (strictly real processes from app.Rows)
+                UiPainter.RoundedPanel(canvas, x, bottomY, leftW, bottomH, UiMetrics.TileRadius, PanelBg, Border);
+                ModernFontAtlas.DrawTextClipped(canvas, "Top Active Processes", x + 10, bottomY + 7, leftW - 20, ModernFontSize.Small, Muted, PanelBg);
+                int maxTop = Math.Min(app.Rows.Count, Math.Max(1, (bottomH - 28) / 20));
+                for (int i = 0; i < maxTop; i++)
+                {
+                    ModernTaskRow r = app.Rows[i];
+                    int ry = bottomY + 25 + i * 20;
+                    ModernFontAtlas.DrawTextClipped(canvas, r.Name, x + 10, ry, Math.Max(60, leftW - 140), ModernFontSize.Small, Text, PanelBg);
+                    ModernFontAtlas.DrawTextRight(canvas, r.State, x + leftW - 10, ry, 80, ModernFontSize.Small,
+                        r.State == "ACTIVE" ? Good : Muted, PanelBg);
+                }
+
+                // Right panel: Hardware & System Info
+                int rx = x + leftW + 12;
+                int rightW = width - leftW - 12;
+                UiPainter.RoundedPanel(canvas, rx, bottomY, rightW, bottomH, UiMetrics.TileRadius, PanelBg, Border);
+                ModernFontAtlas.DrawTextClipped(canvas, "System & Hardware Info", rx + 10, bottomY + 7, rightW - 20, ModernFontSize.Small, Muted, PanelBg);
+                DrawKeyTextInPanel(canvas, rx + 10, bottomY + 25, rightW - 20, "OS", KernelBuildInfo.GetBuildBadge(), PanelBg);
+                DrawKeyTextInPanel(canvas, rx + 10, bottomY + 43, rightW - 20, "CPU", app.CpuInfo.Brand, PanelBg);
+                DrawKeyTextInPanel(canvas, rx + 10, bottomY + 61, rightW - 20, "RAM", app.HardwareRamText, PanelBg);
+                if (bottomH >= 98)
+                    DrawKeyTextInPanel(canvas, rx + 10, bottomY + 79, rightW - 20, "NET", app.Telemetry.NetAdapterText, PanelBg);
+            }
+            else
+            {
+                UiPainter.RoundedPanel(canvas, x, bottomY, width, bottomH, UiMetrics.TileRadius, PanelBg, Border);
+                DrawKeyTextInPanel(canvas, x + 10, bottomY + 8, width - 20, "OS", KernelBuildInfo.GetBuildBadge(), PanelBg);
+                DrawKeyTextInPanel(canvas, x + 10, bottomY + 26, width - 20, "CPU", app.CpuInfo.Brand, PanelBg);
+                if (bottomH >= 64)
+                    DrawKeyTextInPanel(canvas, x + 10, bottomY + 44, width - 20, "RAM", app.HardwareRamText, PanelBg);
+            }
+        }
+
+        private void DrawOverviewCardNum(Canvas canvas, int x, int y, int w, int h, string label, ulong val, string suffix, string sub, Color stripe)
+        {
+            UiPainter.RoundedPanel(canvas, x, y, w, h, UiMetrics.TileRadius, PanelBg, Border);
+            canvas.DrawFilledRectangle(stripe, x + 6, y + 1, Math.Max(4, w - 12), 2);
+            ModernFontAtlas.DrawTextClipped(canvas, label, x + 8, y + 6, w - 16, ModernFontSize.Small, Muted, PanelBg);
+            ModernFontAtlas.DrawUInt(canvas, val, suffix, x + 8, y + 21, ModernFontSize.Body, Text, PanelBg);
+            if (h >= 56)
+                ModernFontAtlas.DrawTextClipped(canvas, sub, x + 8, y + 40, w - 16, ModernFontSize.Small, Muted, PanelBg);
+        }
+
+        private void DrawOverviewCardText(Canvas canvas, int x, int y, int w, int h, string label, string val, string sub, Color stripe)
+        {
+            UiPainter.RoundedPanel(canvas, x, y, w, h, UiMetrics.TileRadius, PanelBg, Border);
+            canvas.DrawFilledRectangle(stripe, x + 6, y + 1, Math.Max(4, w - 12), 2);
+            ModernFontAtlas.DrawTextClipped(canvas, label, x + 8, y + 6, w - 16, ModernFontSize.Small, Muted, PanelBg);
+            ModernFontAtlas.DrawTextClipped(canvas, val, x + 8, y + 21, w - 16, ModernFontSize.Body, Text, PanelBg);
+            if (h >= 56)
+                ModernFontAtlas.DrawTextClipped(canvas, sub, x + 8, y + 40, w - 16, ModernFontSize.Small, Muted, PanelBg);
+        }
+
+        private void DrawKeyTextInPanel(Canvas canvas, int x, int y, int w, string key, string value, Color bg)
+        {
+            ModernFontAtlas.DrawTextClipped(canvas, key, x, y, 48, ModernFontSize.Small, Muted, bg);
+            ModernFontAtlas.DrawTextClipped(canvas, value, x + 52, y, Math.Max(20, w - 52), ModernFontSize.Small, Text, bg);
         }
 
         private void RenderDevicesPage(Canvas canvas)
@@ -2386,28 +2500,29 @@ namespace ZonderqOS.GUI.Apps
             int x = X + SidebarWidth + 12;
             int y = Y + 64;
             int width = Math.Max(160, Width - SidebarWidth - 24);
-            SmallTextRenderer.Draw(canvas, "HARDWARE DEVICES (PCI, USB, CPU, STORAGE, NETWORK, AUDIO, GRAPHICS & ACPI)", x, y, Color.WhiteSmoke);
-            int tableY = y + 18;
-            canvas.DrawFilledRectangle(Color.FromArgb(33, 39, 46), x, tableY, width, 24);
-            SmallTextRenderer.Draw(canvas, "CLASS", x + 8, tableY + 8, Muted);
-            SmallTextRenderer.Draw(canvas, "DEVICE NAME", x + 94, tableY + 8, Muted);
-            SmallTextRenderer.Draw(canvas, "VID:DID", x + Math.Max(310, width - 350), tableY + 8, Muted);
-            SmallTextRenderer.Draw(canvas, "DRIVER", x + Math.Max(395, width - 260), tableY + 8, Muted);
-            SmallTextRenderer.Draw(canvas, "STATUS", x + Math.Max(520, width - 135), tableY + 8, Muted);
+            UiTypography.Subheading(canvas, "Hardware Devices (PCI, USB, CPU, Storage, Network & Display)", x, y - 4, width, Text, Chrome);
+            int tableY = y + 22;
+            UiPainter.RoundedTop(canvas, x, tableY, width, 24, UiMetrics.TileRadius, PanelAlt);
+            ModernFontAtlas.DrawText(canvas, "CLASS", x + 8, tableY + 5, ModernFontSize.Small, Muted, PanelAlt);
+            ModernFontAtlas.DrawText(canvas, "DEVICE NAME", x + 94, tableY + 5, ModernFontSize.Small, Muted, PanelAlt);
+            ModernFontAtlas.DrawText(canvas, "VID:DID", x + Math.Max(310, width - 350), tableY + 5, ModernFontSize.Small, Muted, PanelAlt);
+            ModernFontAtlas.DrawText(canvas, "DRIVER", x + Math.Max(395, width - 260), tableY + 5, ModernFontSize.Small, Muted, PanelAlt);
+            ModernFontAtlas.DrawText(canvas, "STATUS", x + Math.Max(520, width - 135), tableY + 5, ModernFontSize.Small, Muted, PanelAlt);
 
             int rowY = tableY + 26;
             int maxRows = Math.Min(app.Telemetry.DeviceCount, Math.Max(1, (Height - (rowY - Y) - FooterHeight - 10) / 22));
             for (int i = 0; i < maxRows; i++)
             {
                 TaskManagerDeviceRow d = app.Telemetry.Devices[i];
+                Color rbg = (i & 1) != 0 ? PanelBg : Chrome;
                 if ((i & 1) != 0)
-                    canvas.DrawFilledRectangle(Color.FromArgb(26, 32, 38), x, rowY, width, 21);
-                SmallTextRenderer.DrawClipped(canvas, d.Category, x + 8, rowY + 7, 80, Accent);
-                SmallTextRenderer.DrawClipped(canvas, d.Name, x + 94, rowY + 7, Math.Max(80, width - 455), Text);
-                SmallTextRenderer.DrawClipped(canvas, d.VendorDeviceId, x + Math.Max(310, width - 350), rowY + 7, 80, Muted);
-                SmallTextRenderer.DrawClipped(canvas, d.DriverName, x + Math.Max(395, width - 260), rowY + 7, 118, Text);
-                SmallTextRenderer.DrawClipped(canvas, d.Status, x + Math.Max(520, width - 135), rowY + 7, 128,
-                    d.Status != null && d.Status.IndexOf("BOUND", StringComparison.Ordinal) >= 0 ? Good : Muted);
+                    canvas.DrawFilledRectangle(rbg, x, rowY, width, 21);
+                ModernFontAtlas.DrawTextClipped(canvas, d.Category, x + 8, rowY + 4, 80, ModernFontSize.Small, Accent, rbg);
+                ModernFontAtlas.DrawTextClipped(canvas, d.Name, x + 94, rowY + 4, Math.Max(80, width - 455), ModernFontSize.Small, Text, rbg);
+                ModernFontAtlas.DrawTextClipped(canvas, d.VendorDeviceId, x + Math.Max(310, width - 350), rowY + 4, 80, ModernFontSize.Small, Muted, rbg);
+                ModernFontAtlas.DrawTextClipped(canvas, d.DriverName, x + Math.Max(395, width - 260), rowY + 4, 118, ModernFontSize.Small, Text, rbg);
+                ModernFontAtlas.DrawTextClipped(canvas, d.Status, x + Math.Max(520, width - 135), rowY + 4, 128, ModernFontSize.Small,
+                    d.Status != null && d.Status.IndexOf("BOUND", StringComparison.Ordinal) >= 0 ? Good : Muted, rbg);
                 rowY += 22;
             }
         }
@@ -2417,26 +2532,27 @@ namespace ZonderqOS.GUI.Apps
             int x = X + SidebarWidth + 12;
             int y = Y + 64;
             int width = Math.Max(160, Width - SidebarWidth - 24);
-            SmallTextRenderer.Draw(canvas, "KERNEL & DRIVERKIT DRIVERS (BINDING STATUS, ASSIGNED HARDWARE & CAPABILITIES)", x, y, Color.WhiteSmoke);
-            int tableY = y + 18;
-            canvas.DrawFilledRectangle(Color.FromArgb(33, 39, 46), x, tableY, width, 24);
-            SmallTextRenderer.Draw(canvas, "DRIVER", x + 8, tableY + 8, Muted);
-            SmallTextRenderer.Draw(canvas, "SUBSYSTEM", x + 178, tableY + 8, Muted);
-            SmallTextRenderer.Draw(canvas, "STATE", x + 282, tableY + 8, Muted);
-            SmallTextRenderer.Draw(canvas, "BOUND DEVICES / CAPABILITIES", x + 418, tableY + 8, Muted);
+            UiTypography.Subheading(canvas, "Kernel & DriverKit Drivers", x, y - 4, width, Text, Chrome);
+            int tableY = y + 22;
+            UiPainter.RoundedTop(canvas, x, tableY, width, 24, UiMetrics.TileRadius, PanelAlt);
+            ModernFontAtlas.DrawText(canvas, "DRIVER", x + 8, tableY + 5, ModernFontSize.Small, Muted, PanelAlt);
+            ModernFontAtlas.DrawText(canvas, "SUBSYSTEM", x + 178, tableY + 5, ModernFontSize.Small, Muted, PanelAlt);
+            ModernFontAtlas.DrawText(canvas, "STATE", x + 282, tableY + 5, ModernFontSize.Small, Muted, PanelAlt);
+            ModernFontAtlas.DrawText(canvas, "CAPABILITIES", x + 418, tableY + 5, ModernFontSize.Small, Muted, PanelAlt);
 
             int rowY = tableY + 26;
             int maxRows = Math.Min(app.Telemetry.DriverCount, Math.Max(1, (Height - (rowY - Y) - FooterHeight - 10) / 26));
             for (int i = 0; i < maxRows; i++)
             {
                 TaskManagerDriverRow dr = app.Telemetry.Drivers[i];
+                Color rbg = (i & 1) != 0 ? PanelBg : Chrome;
                 if ((i & 1) != 0)
-                    canvas.DrawFilledRectangle(Color.FromArgb(26, 32, 38), x, rowY, width, 24);
-                SmallTextRenderer.DrawClipped(canvas, dr.Name, x + 8, rowY + 8, 164, Text);
-                SmallTextRenderer.DrawClipped(canvas, dr.Subsystem, x + 178, rowY + 8, 98, Accent);
-                SmallTextRenderer.DrawClipped(canvas, dr.State, x + 282, rowY + 8, 130,
-                    dr.State != null && dr.State.IndexOf("RUNNING", StringComparison.Ordinal) >= 0 ? Good : Muted);
-                SmallTextRenderer.DrawClipped(canvas, dr.Capabilities, x + 418, rowY + 8, Math.Max(60, width - 426), Muted);
+                    canvas.DrawFilledRectangle(rbg, x, rowY, width, 24);
+                ModernFontAtlas.DrawTextClipped(canvas, dr.Name, x + 8, rowY + 5, 164, ModernFontSize.Small, Text, rbg);
+                ModernFontAtlas.DrawTextClipped(canvas, dr.Subsystem, x + 178, rowY + 5, 98, ModernFontSize.Small, Accent, rbg);
+                ModernFontAtlas.DrawTextClipped(canvas, dr.State, x + 282, rowY + 5, 130, ModernFontSize.Small,
+                    dr.State != null && dr.State.IndexOf("RUNNING", StringComparison.Ordinal) >= 0 ? Good : Muted, rbg);
+                ModernFontAtlas.DrawTextClipped(canvas, dr.Capabilities, x + 418, rowY + 5, Math.Max(60, width - 426), ModernFontSize.Small, Muted, rbg);
                 rowY += 26;
             }
         }
@@ -2446,7 +2562,7 @@ namespace ZonderqOS.GUI.Apps
             int x = X + SidebarWidth + 12;
             int y = Y + 64;
             int width = Math.Max(160, Width - SidebarWidth - 24);
-            SmallTextRenderer.Draw(canvas, "POWER & HARDWARE SENSORS (STRICTLY HARDWARE-BACKED; NO FABRICATED VALUES)", x, y, Color.WhiteSmoke);
+            UiTypography.Subheading(canvas, "Power & Hardware Sensors (Hardware-Backed Only)", x, y - 4, width, Text, Chrome);
             DrawKeyText(canvas, x, y + 32, width, "POWER / AC SOURCE", app.Telemetry.PowerSourceText);
             DrawKeyText(canvas, x, y + 56, width, "BATTERY CAPACITY", app.Telemetry.BatteryLevelText);
             DrawKeyText(canvas, x, y + 80, width, "CPU THERMAL SENSOR", app.Telemetry.CpuTempText);
@@ -2460,50 +2576,62 @@ namespace ZonderqOS.GUI.Apps
             int x = X + SidebarWidth + 12;
             int y = Y + 64;
             int width = Math.Max(160, Width - SidebarWidth - 24);
-            SmallTextRenderer.Draw(canvas, "SYSTEM DOCTOR, HARDWARE COMPATIBILITY & REPORT EXPORT", x, y, Color.WhiteSmoke);
-            DrawKeyText(canvas, x, y + 30, width, "DIAGNOSTICS STATUS", app.Telemetry.LastDiagnosticsSummary);
-            DrawKeyText(canvas, x, y + 54, width, "LAST REPORT EXPORT", app.Telemetry.LastExportPath);
-            DrawKeyText(canvas, x, y + 78, width, "BOOT SLOT HEALTH", app.Telemetry.ActiveSlotText);
-            DrawKeyText(canvas, x, y + 102, width, "MEMORY PRESSURE", app.Telemetry.MemoryPressureText);
-            DrawKeyText(canvas, x, y + 126, width, "NETWORK STACK", app.Telemetry.NetStateText);
-            SmallTextRenderer.Draw(canvas, "Use toolbar 'DIAG' (or F6) to run System Doctor and 'EXPORT' (or F7) to save sysreport to disk.",
-                x, y + 162, Muted);
+            UiTypography.Subheading(canvas, "System Doctor, Compatibility & Report Export", x, y - 4, width, Text, Chrome);
+            DrawKeyText(canvas, x, y + 32, width, "DIAGNOSTICS STATUS", app.Telemetry.LastDiagnosticsSummary);
+            DrawKeyText(canvas, x, y + 56, width, "LAST REPORT EXPORT", app.Telemetry.LastExportPath);
+            DrawKeyText(canvas, x, y + 80, width, "BOOT SLOT HEALTH", app.Telemetry.ActiveSlotText);
+            DrawKeyText(canvas, x, y + 104, width, "MEMORY PRESSURE", app.Telemetry.MemoryPressureText);
+            DrawKeyText(canvas, x, y + 128, width, "NETWORK STACK", app.Telemetry.NetStateText);
+            ModernFontAtlas.DrawTextClipped(canvas, "Use toolbar 'Diag' (or F6) to run System Doctor and 'Export' (or F7) to save sysreport to disk.",
+                x, y + 162, width, ModernFontSize.Small, Muted, Chrome);
         }
 
         private void DrawSystemCard(Canvas canvas, int x, int y, int width, string title, ulong value, string detail)
         {
-            canvas.DrawFilledRectangle(Color.FromArgb(26, 32, 38), x, y, width, 68);
-            canvas.DrawRectangle(Color.FromArgb(53, 65, 76), x, y, width, 68);
-            SmallTextRenderer.Draw(canvas, title, x + 12, y + 13, Muted);
-            SmallTextRenderer.DrawUInt(canvas, value, x + 12, y + 31, Text);
-            SmallTextRenderer.DrawClipped(canvas, detail, x + 12, y + 49, width - 24, Muted);
+            UiPainter.RoundedPanel(canvas, x, y, width, 68, UiMetrics.TileRadius, PanelBg, Border);
+            ModernFontAtlas.DrawTextClipped(canvas, title, x + 12, y + 9, width - 24, ModernFontSize.Small, Muted, PanelBg);
+            ModernFontAtlas.DrawUInt(canvas, value, "", x + 12, y + 25, ModernFontSize.Subheading, Text, PanelBg);
+            ModernFontAtlas.DrawTextClipped(canvas, detail, x + 12, y + 48, width - 24, ModernFontSize.Small, Muted, PanelBg);
         }
 
         private void DrawGraph(Canvas canvas, int x, int y, int width, int height, int count, int graphKind, Color line, bool labels)
         {
-            canvas.DrawFilledRectangle(Color.FromArgb(23, 29, 35), x, y, width, height);
-            canvas.DrawRectangle(Color.FromArgb(66, 111, 145), x, y, width, height);
-            for (int i = 1; i < 4; i++) canvas.DrawLine(Color.FromArgb(39, 52, 63), x + 1, y + i * height / 4, x + width - 1, y + i * height / 4);
-            for (int i = 1; i < 6; i++) canvas.DrawLine(Color.FromArgb(35, 47, 58), x + i * width / 6, y + 1, x + i * width / 6, y + height - 1);
+            Color chartBg = SystemTheme.ChartBackground;
+            Color chartGrid = SystemTheme.ChartGrid;
+            UiPainter.RoundedPanel(canvas, x, y, width, height, UiMetrics.TileRadius, chartBg, Border);
+            for (int i = 1; i < 4; i++) canvas.DrawLine(chartGrid, x + 2, y + i * height / 4, x + width - 2, y + i * height / 4);
+            for (int i = 1; i < 6; i++) canvas.DrawLine(chartGrid, x + i * width / 6, y + 2, x + i * width / 6, y + height - 2);
+
+            Color fillShade = Color.FromArgb(
+                ModernFontAtlas.BlendColorChannel(chartBg.R, line.R, 52),
+                ModernFontAtlas.BlendColorChannel(chartBg.G, line.G, 52),
+                ModernFontAtlas.BlendColorChannel(chartBg.B, line.B, 52));
 
             if (count > 1)
             {
                 int denom = Math.Max(1, app.HistoryCapacity - 1);
                 int offset = app.HistoryCapacity - count;
-                int previousX = x + offset * width / denom;
+                int previousX = x + 2 + offset * (width - 4) / denom;
                 int previousValue = graphKind == GraphCpu ? app.GetCpuHistory(0) :
                                     graphKind == GraphMemory ? app.GetMemoryHistory(0) :
                                     graphKind >= 0 ? app.GetLogicalHistory(graphKind, 0) : 0;
-                int previousY = y + height - previousValue * height / 100;
+                int previousY = y + height - 2 - previousValue * (height - 4) / 100;
                 for (int i = 1; i < count; i++)
                 {
                     int value = graphKind == GraphCpu ? app.GetCpuHistory(i) :
                                 graphKind == GraphMemory ? app.GetMemoryHistory(i) :
                                 graphKind >= 0 ? app.GetLogicalHistory(graphKind, i) : 0;
-                    int px = x + (offset + i) * width / denom;
-                    int py = y + height - value * height / 100;
+                    int px = x + 2 + (offset + i) * (width - 4) / denom;
+                    int py = y + height - 2 - value * (height - 4) / 100;
+
+                    int barW = Math.Max(1, px - previousX);
+                    int fillTop = Math.Min(previousY, py) + 2;
+                    int fillH = (y + height - 2) - fillTop;
+                    if (fillH > 0)
+                        canvas.DrawFilledRectangle(fillShade, previousX, fillTop, barW, fillH);
+
                     canvas.DrawLine(line, previousX, previousY, px, py);
-                    if (previousY + 1 < y + height && py + 1 < y + height)
+                    if (previousY + 1 < y + height - 2 && py + 1 < y + height - 2)
                         canvas.DrawLine(line, previousX, previousY + 1, px, py + 1);
                     previousX = px;
                     previousY = py;
@@ -2511,42 +2639,41 @@ namespace ZonderqOS.GUI.Apps
             }
             if (labels)
             {
-                SmallTextRenderer.Draw(canvas, "100%", x + 6, y + 7, Muted);
-                SmallTextRenderer.Draw(canvas, "0%", x + 6, y + height - 12, Muted);
+                ModernFontAtlas.DrawText(canvas, "100%", x + 6, y + 4, ModernFontSize.Small, Muted, chartBg);
+                ModernFontAtlas.DrawText(canvas, "0%", x + 6, y + height - 16, ModernFontSize.Small, Muted, chartBg);
             }
         }
 
         private void DrawPercent(Canvas canvas, int value, int x, int y)
         {
             ulong bounded = (ulong)Math.Max(0, Math.Min(100, value));
-            SmallTextRenderer.DrawUInt(canvas, bounded, x, y, Color.WhiteSmoke);
-            SmallTextRenderer.Draw(canvas, "% UTILIZATION", x + SmallTextRenderer.WidthUInt(bounded) + 8, y, Muted);
+            int w = ModernFontAtlas.DrawUInt(canvas, bounded, "%", x, y - 4, ModernFontSize.Heading, Text, Chrome);
+            ModernFontAtlas.DrawText(canvas, "Utilization", x + w + 8, y + 4, ModernFontSize.Small, Muted, Chrome);
         }
 
         private int DrawKeyLabel(Canvas canvas, int x, int y, int width, string key)
         {
-            int keyW = Math.Min(142, Math.Max(84, width / 2));
-            SmallTextRenderer.DrawClipped(canvas, key, x, y, keyW - 4, Muted);
+            int keyW = Math.Min(146, Math.Max(84, width / 2));
+            ModernFontAtlas.DrawTextClipped(canvas, key, x, y, keyW - 6, ModernFontSize.Small, Muted, Chrome);
             return x + keyW;
         }
 
         private void DrawKey(Canvas canvas, int x, int y, int width, string key, ulong value, string suffix)
         {
             int valueX = DrawKeyLabel(canvas, x, y, width, key);
-            SmallTextRenderer.DrawUInt(canvas, value, valueX, y, Text);
-            if (!string.IsNullOrEmpty(suffix)) SmallTextRenderer.Draw(canvas, suffix, valueX + SmallTextRenderer.WidthUInt(value) + 6, y, Text);
+            ModernFontAtlas.DrawUInt(canvas, value, suffix ?? "", valueX, y, ModernFontSize.Small, Text, Chrome);
         }
 
         private void DrawKeyText(Canvas canvas, int x, int y, int width, string key, string value)
         {
             int valueX = DrawKeyLabel(canvas, x, y, width, key);
-            SmallTextRenderer.DrawClipped(canvas, value, valueX, y, Math.Max(20, x + width - valueX), Text);
+            ModernFontAtlas.DrawTextClipped(canvas, value, valueX, y, Math.Max(20, x + width - valueX), ModernFontSize.Small, Text, Chrome);
         }
 
         private void DrawKeyClock(Canvas canvas, int x, int y, int width, string key, int hour, int min, int sec)
         {
             int valueX = DrawKeyLabel(canvas, x, y, width, key);
-            SmallTextRenderer.DrawTime(canvas, hour, min, sec, valueX, y, Text);
+            ModernFontAtlas.DrawTimeCentered(canvas, hour, min, sec, true, valueX - 4, y, 76, ModernFontSize.Small, Text, Chrome);
         }
 
         private void RenderFooter(Canvas canvas)
@@ -2556,20 +2683,19 @@ namespace ZonderqOS.GUI.Apps
             int width = Width - SidebarWidth - 12;
             if (width <= 0 || Height < FooterHeight)
                 return;
-            canvas.DrawFilledRectangle(Color.FromArgb(24, 29, 35), x, y, width, FooterHeight - 4);
-            canvas.DrawLine(Color.FromArgb(58, 69, 80), x, y, x + width, y);
+            canvas.DrawFilledRectangle(PanelAlt, x, y, width, FooterHeight - 4);
+            canvas.DrawLine(Border, x, y, x + width, y);
             if (width < 520)
             {
-                // At minimum window width, the fixed shortcut/clock columns
-                // would start inside the sidebar and overlap the status.
-                SmallTextRenderer.DrawClipped(canvas, app.Status, x + 8, y + 9,
-                    Math.Max(1, width - 16), Text);
+                ModernFontAtlas.DrawTextClipped(canvas, app.Status, x + 8, y + 5,
+                    Math.Max(1, width - 16), ModernFontSize.Small, Text, PanelAlt);
             }
             else
             {
-                SmallTextRenderer.DrawClipped(canvas, app.Status, x + 8, y + 9, Math.Max(20, width - 260), Text);
-                SmallTextRenderer.Draw(canvas, "F5 REFRESH   DEL END TASK", x + width - 244, y + 9, Muted);
-                SmallTextRenderer.DrawTime(canvas, app.ClockHour, app.ClockMinute, app.ClockSecondInt, x + width - 72, y + 9, Text);
+                ModernFontAtlas.DrawTextClipped(canvas, app.Status, x + 8, y + 5, Math.Max(20, width - 270), ModernFontSize.Small, Text, PanelAlt);
+                ModernFontAtlas.DrawText(canvas, "F5 Refresh  |  Del End Task", x + width - 252, y + 5, ModernFontSize.Small, Muted, PanelAlt);
+                ModernFontAtlas.DrawTimeCentered(canvas, app.ClockHour, app.ClockMinute, app.ClockSecondInt, true,
+                    x + width - 74, y + 5, 68, ModernFontSize.Small, Text, PanelAlt);
             }
         }
     }

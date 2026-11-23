@@ -508,7 +508,7 @@ namespace ZonderqOS.GUI.Apps
             Color bannerBorder = Border;
             string title = "ZonderqOS kernel is up to date";
             Color titleCol = GreenColor;
-            string subtitle = $"Kernel: {KernelBuildInfo.KernelVersion} (Build {KernelBuildInfo.KernelBuild}) | Slot: {BootSlotManager.ActiveSlot} | Cosmos 3.0.95";
+            string subtitle = $"{KernelBuildInfo.DisplayTitle} (Kernel {KernelBuildInfo.KernelVersion}, Build {KernelBuildInfo.KernelBuild}) | Slot: {BootSlotManager.ActiveSlot} | {KernelBuildInfo.CosmosVersion}";
 
             if (UpdateManager.IsRebootRequired)
             {

@@ -2332,15 +2332,15 @@ namespace ZonderqOS.GUI.Apps
         private readonly FileManagerApp app;
         private readonly Font font = PCScreenFont.DefaultFont;
 
-        private static readonly Color Chrome = Color.FromArgb(30, 35, 41);
-        private static readonly Color ChromeRaised = Color.FromArgb(40, 47, 55);
-        private static readonly Color ChromeBorder = Color.FromArgb(68, 78, 90);
-        private static readonly Color Accent = Color.FromArgb(65, 140, 200);
-        private static readonly Color ContentBackground = Color.FromArgb(28, 33, 39);
-        private static readonly Color SidebarBackground = Color.FromArgb(24, 29, 35);
-        private static readonly Color FooterText = Color.FromArgb(190, 199, 208);
-        private static readonly Color MainText = Color.FromArgb(224, 230, 236);
-        private static readonly Color SecondaryText = Color.FromArgb(142, 156, 170);
+        private static Color Chrome => SystemTheme.WindowBackground;
+        private static Color ChromeRaised => SystemTheme.SurfaceElevated;
+        private static Color ChromeBorder => SystemTheme.Border;
+        private static Color Accent => SystemTheme.Accent;
+        private static Color ContentBackground => SystemTheme.Surface;
+        private static Color SidebarBackground => SystemTheme.SidebarSurface;
+        private static Color FooterText => SystemTheme.SecondaryText;
+        private static Color MainText => SystemTheme.PrimaryText;
+        private static Color SecondaryText => SystemTheme.MutedText;
 
         public FileManagerView(int x, int y, int width, int height, FileManagerApp owner) : base(x, y, width, height)
         {
@@ -2368,14 +2368,14 @@ namespace ZonderqOS.GUI.Apps
             if (sidebarW > 0 && contentH > 0)
             {
                 canvas.DrawFilledRectangle(SidebarBackground, sidebarX, contentY, sidebarW, contentH);
-                canvas.DrawRectangle(Color.FromArgb(53, 62, 72), sidebarX, contentY, sidebarW, contentH);
+                canvas.DrawRectangle(ChromeBorder, sidebarX, contentY, sidebarW, contentH);
                 RenderSidebar(canvas, sidebarX, contentY, sidebarW, contentH);
             }
 
             if (contentH > 0 && gridW > 0)
             {
                 canvas.DrawFilledRectangle(ContentBackground, gridX, contentY, gridW, contentH);
-                canvas.DrawRectangle(Color.FromArgb(53, 62, 72), gridX, contentY, gridW, contentH);
+                canvas.DrawRectangle(ChromeBorder, gridX, contentY, gridW, contentH);
                 Grid(canvas, gridX, contentY, gridW, contentH);
             }
 
@@ -2414,10 +2414,10 @@ namespace ZonderqOS.GUI.Apps
                 // At 300-307px a forced 120px bar overran the client edge.
                 int pathW = Width - 188;
                 UiPainter.RoundedPanel(canvas, pathX, Y + 9, pathW, 30,
-                    UiMetrics.ButtonRadius, UiPalette.Surface, UiPalette.AccentBorder);
+                    UiMetrics.ButtonRadius, SystemTheme.InputBackground, UiPalette.AccentBorder);
 
-                SmallTextRenderer.DrawClipped(canvas, app.CurrentPath, pathX + 10, Y + 20,
-                    Math.Max(20, pathW - 20), MainText);
+                ModernFontAtlas.DrawTextClipped(canvas, app.CurrentPath, pathX + 10, Y + 16,
+                    Math.Max(20, pathW - 20), ModernFontSize.Body, MainText, SystemTheme.InputBackground);
 
                 if (!string.IsNullOrEmpty(app.SearchText) && pathW >= 250)
                 {

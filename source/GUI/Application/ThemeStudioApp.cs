@@ -361,23 +361,22 @@ namespace ZonderqOS.GUI.Apps
             // Background
             canvas.DrawFilledRectangle(surface, contentX, contentY, contentWidth, contentHeight);
 
-            // Header labels
-            SmallTextRenderer.Draw(canvas, "ZONDERQOS THEME ENGINE 2.0", contentX + 14, contentY + 12, SystemTheme.Accent);
-            SmallTextRenderer.Draw(canvas, "Preview or apply full system themes, contrast, custom RGB accents and .ztheme files.",
-                contentX + 14, contentY + 26, mutedColor);
+            // Header labels (Noto Sans)
+            UiTypography.Subheading(canvas, "Theme Engine 2.0", contentX + 14, contentY + 10,
+                Math.Max(80, contentWidth - 250), SystemTheme.Accent, surface);
+            UiTypography.Caption(canvas, "Preview or apply system themes, high contrast, RGB accents & .ztheme files.",
+                contentX + 14, contentY + 34, Math.Max(80, contentWidth - 250), mutedColor, surface);
 
             // Live Preview Card (Top Right)
             int prevW = 216;
-            int prevH = 68;
+            int prevH = 70;
             int prevX = contentX + contentWidth - prevW - 14;
             int prevY = contentY + 8;
 
-            canvas.DrawFilledRectangle(panel, prevX, prevY, prevW, prevH);
-            canvas.DrawRectangle(SystemTheme.AccentBorder, prevX, prevY, prevW, prevH);
-
-            canvas.DrawFilledRectangle(SystemTheme.Accent, prevX + 1, prevY + 1, prevW - 2, 14);
-            SmallTextRenderer.Draw(canvas, SystemTheme.IsPreviewActive ? "LIVE PREVIEW (UNSAVED)" : "ACTIVE SYSTEM THEME",
-                prevX + 6, prevY + 4, Color.White);
+            UiPainter.RoundedPanel(canvas, prevX, prevY, prevW, prevH, UiMetrics.TileRadius, panel, SystemTheme.AccentBorder);
+            UiPainter.RoundedTop(canvas, prevX + 1, prevY + 1, prevW - 2, 18, UiMetrics.TileRadius - 1, SystemTheme.Accent);
+            ModernFontAtlas.DrawTextClipped(canvas, SystemTheme.IsPreviewActive ? "Live Preview (Unsaved)" : "Active System Theme",
+                prevX + 8, prevY + 3, prevW - 16, ModernFontSize.Small, Color.White, SystemTheme.Accent);
 
             int curAccent = SystemTheme.EffectiveThemeId;
             if (curAccent != cachedPreviewAccent)
@@ -391,14 +390,15 @@ namespace ZonderqOS.GUI.Apps
                 cachedPreviewBg = curBg;
                 cachedBgLine = "Wallpaper: " + BackgroundNames[Math.Max(0, Math.Min(6, curBg))];
             }
-            SmallTextRenderer.Draw(canvas, cachedAccentLine, prevX + 8, prevY + 22, textColor);
-            SmallTextRenderer.Draw(canvas, cachedBgLine, prevX + 8, prevY + 36, mutedColor);
+            ModernFontAtlas.DrawTextClipped(canvas, cachedAccentLine, prevX + 8, prevY + 22, prevW - 16, ModernFontSize.Small, textColor, panel);
+            ModernFontAtlas.DrawTextClipped(canvas, cachedBgLine, prevX + 8, prevY + 38, prevW - 16, ModernFontSize.Small, mutedColor, panel);
 
-            canvas.DrawFilledRectangle(SystemTheme.AccentSoft, prevX + 1, prevY + prevH - 12, prevW - 2, 11);
-            canvas.DrawFilledRectangle(SystemTheme.Accent, prevX + 6, prevY + prevH - 3, 24, 2);
+            canvas.DrawFilledRectangle(SystemTheme.AccentSoft, prevX + 2, prevY + prevH - 12, prevW - 4, 10);
+            canvas.DrawFilledRectangle(SystemTheme.Accent, prevX + 8, prevY + prevH - 4, 28, 2);
 
             // Section 1: 8 System Themes
-            SmallTextRenderer.Draw(canvas, "SYSTEM THEME PRESET (SURFACES, TEXT, WINDOWS & TASKBAR):", contentX + 14, contentY + 96, textColor);
+            UiTypography.Caption(canvas, "SYSTEM THEME PRESETS (APPLIES TO ALL APPS, WINDOWS & TASKBAR)",
+                contentX + 14, contentY + 94, contentWidth - 28, mutedColor, surface);
 
             int themeGridY = contentY + 114;
             int tileW = (contentWidth - 28 - 3 * 8) / 4;
@@ -418,23 +418,23 @@ namespace ZonderqOS.GUI.Apps
                 Color bg = isSelected ? panelSelected : (isHovered ? panelHover : panel);
                 Color tileBorder = isSelected ? SystemTheme.AccentBorder : (isHovered ? SystemTheme.Accent : border);
 
-                canvas.DrawFilledRectangle(bg, tx, ty, tileW, tileH);
-                canvas.DrawRectangle(tileBorder, tx, ty, tileW, tileH);
+                UiPainter.RoundedPanel(canvas, tx, ty, tileW, tileH, UiMetrics.TileRadius, bg, tileBorder);
 
                 Color swatch = i == 7 ? SystemTheme.Accent : ThemeAccentColors[i];
-                canvas.DrawFilledRectangle(swatch, tx + 5, ty + 5, 14, tileH - 10);
+                UiPainter.RoundedFill(canvas, tx + 6, ty + 6, 14, tileH - 12, 3, swatch);
 
-                SmallTextRenderer.DrawClipped(canvas, ThemeNames[i], tx + 24, ty + 14, tileW - 32,
-                    isSelected ? SystemTheme.Accent : textColor);
+                ModernFontAtlas.DrawTextClipped(canvas, ThemeNames[i], tx + 25, ty + 11, tileW - 34,
+                    ModernFontSize.Small, isSelected ? SystemTheme.Accent : textColor, bg);
 
                 if (isSelected)
                 {
-                    canvas.DrawFilledRectangle(SystemTheme.Accent, tx + tileW - 6, ty + 6, 3, tileH - 12);
+                    canvas.DrawFilledRectangle(SystemTheme.Accent, tx + tileW - 5, ty + 6, 3, tileH - 12);
                 }
             }
 
             // Section 2: Desktop Background
-            SmallTextRenderer.Draw(canvas, "DESKTOP WALLPAPER & BACKGROUND STYLE:", contentX + 14, contentY + 208, textColor);
+            UiTypography.Caption(canvas, "DESKTOP WALLPAPER & BACKGROUND STYLE",
+                contentX + 14, contentY + 206, contentWidth - 28, mutedColor, surface);
 
             int bgGridY = contentY + 224;
             int bgTileW = (contentWidth - 28 - 6 * 6) / 7;
@@ -451,47 +451,46 @@ namespace ZonderqOS.GUI.Apps
 
                 Color tileBorder = isSelected ? SystemTheme.AccentBorder : (isHovered ? SystemTheme.Accent : border);
 
-                canvas.DrawFilledRectangle(panel, bx, by, bgTileW, bgTileH);
-                canvas.DrawRectangle(tileBorder, bx, by, bgTileW, bgTileH);
+                UiPainter.RoundedPanel(canvas, bx, by, bgTileW, bgTileH, UiMetrics.TileRadius, panel, tileBorder);
+                UiPainter.RoundedFill(canvas, bx + 3, by + 3, bgTileW - 6, 24, 3, BackgroundPreviewColors[i]);
 
-                canvas.DrawFilledRectangle(BackgroundPreviewColors[i], bx + 3, by + 3, bgTileW - 6, 24);
-
-                SmallTextRenderer.DrawCentered(canvas, BackgroundNames[i], bx, by + 33, bgTileW,
-                    isSelected ? SystemTheme.Accent : mutedColor);
+                ModernFontAtlas.DrawTextCentered(canvas, BackgroundNames[i], bx + 2, by + 31, bgTileW - 4,
+                    ModernFontSize.Small, isSelected ? SystemTheme.Accent : mutedColor, panel);
 
                 if (isSelected)
                 {
-                    canvas.DrawFilledRectangle(SystemTheme.Accent, bx + 4, by + bgTileH - 3, bgTileW - 8, 2);
+                    canvas.DrawFilledRectangle(SystemTheme.Accent, bx + 6, by + bgTileH - 4, bgTileW - 12, 2);
                 }
             }
 
             // Action Buttons Row 1
             int row1Y = contentY + 294;
             int btnH = 26;
-            DrawBtn(canvas, contentX + 14, row1Y, 126, btnH, "APPLY THEME", SystemTheme.IsPreviewActive);
-            DrawBtn(canvas, contentX + 148, row1Y, 134, btnH, previewOnlyMode ? "MODE: PREVIEW" : "MODE: DIRECT", previewOnlyMode);
-            DrawBtn(canvas, contentX + 290, row1Y, 134, btnH, SystemTheme.EffectiveHighContrast ? "CONTRAST: HIGH" : "CONTRAST: STD", SystemTheme.EffectiveHighContrast);
-            DrawBtn(canvas, contentX + 432, row1Y, 118, btnH, "CUSTOM RGB", activeAccent == SystemTheme.ThemeCustom);
+            DrawBtn(canvas, contentX + 14, row1Y, 126, btnH, "Apply Theme", SystemTheme.IsPreviewActive);
+            DrawBtn(canvas, contentX + 148, row1Y, 134, btnH, previewOnlyMode ? "Mode: Preview" : "Mode: Direct", previewOnlyMode);
+            DrawBtn(canvas, contentX + 290, row1Y, 134, btnH, SystemTheme.EffectiveHighContrast ? "Contrast: High" : "Contrast: Std", SystemTheme.EffectiveHighContrast);
+            DrawBtn(canvas, contentX + 432, row1Y, 118, btnH, "Custom RGB", activeAccent == SystemTheme.ThemeCustom);
 
             // Action Buttons Row 2
             int row2Y = contentY + 330;
-            DrawBtn(canvas, contentX + 14, row2Y, 126, btnH, "EXPORT .ZTHEME", false);
-            DrawBtn(canvas, contentX + 148, row2Y, 134, btnH, "IMPORT .ZTHEME", false);
-            DrawBtn(canvas, contentX + 290, row2Y, 150, btnH, "RESTORE DEFAULTS", false);
+            DrawBtn(canvas, contentX + 14, row2Y, 126, btnH, "Export .ztheme", false);
+            DrawBtn(canvas, contentX + 148, row2Y, 134, btnH, "Import .ztheme", false);
+            DrawBtn(canvas, contentX + 290, row2Y, 150, btnH, "Restore Defaults", false);
 
             // Status & Footer
-            SmallTextRenderer.DrawClipped(canvas, statusLine, contentX + 14, contentY + 372, contentWidth - 28, SystemTheme.Accent);
-            SmallTextRenderer.Draw(canvas, "Shortcuts: Tab = Cycle Theme  |  B = Cycle Wallpaper  |  Enter = Apply Preview",
-                contentX + 14, contentY + 392, mutedColor);
+            ModernFontAtlas.DrawTextClipped(canvas, statusLine, contentX + 14, contentY + 368, contentWidth - 28,
+                ModernFontSize.Small, SystemTheme.Accent, surface);
+            ModernFontAtlas.DrawTextClipped(canvas, "Shortcuts: Tab = Cycle Theme  |  B = Cycle Wallpaper  |  Enter = Apply Preview",
+                contentX + 14, contentY + 388, contentWidth - 28, ModernFontSize.Small, mutedColor, surface);
         }
 
         private static void DrawBtn(Canvas canvas, int x, int y, int w, int h, string label, bool highlighted)
         {
-            Color bg = highlighted ? SystemTheme.AccentSoft : SystemTheme.PanelSurface;
+            Color bg = highlighted ? SystemTheme.SurfaceSelected : SystemTheme.ButtonBackground;
             Color border = highlighted ? SystemTheme.AccentBorder : SystemTheme.Border;
-            canvas.DrawFilledRectangle(bg, x, y, w, h);
-            canvas.DrawRectangle(border, x, y, w, h);
-            SmallTextRenderer.DrawCentered(canvas, label, x, y + 9, w, highlighted ? SystemTheme.Accent : SystemTheme.TextPrimary);
+            UiPainter.RoundedPanel(canvas, x, y, w, h, UiMetrics.TileRadius, bg, border);
+            ModernFontAtlas.DrawTextCentered(canvas, label, x + 2, y + (h - 14) / 2, w - 4,
+                ModernFontSize.Small, highlighted ? SystemTheme.Accent : SystemTheme.PrimaryText, bg);
         }
     }
 }
