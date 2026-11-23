@@ -1,0 +1,198 @@
+{
+  "iso": "output-x64/ZonderqOS.iso",
+  "sessions": [
+    {
+      "label": "1360x768",
+      "requested_resolution": "1360x768x32",
+      "display_lines": [],
+      "random_lines": [
+        "[Random] Kernel CSPRNG seeded: RDSEED (512 bits) + 4096 jitter samples, health tests passed"
+      ],
+      "mem_start": {
+        "sec": 34,
+        "total_p": 481308,
+        "free_p": 460205,
+        "used_p": 21103,
+        "used_mb": 82.43,
+        "pool_mb": 1880,
+        "gc_heap_kb": 74214,
+        "gc_comm_kb": 77564,
+        "gc_frag_kb": 59,
+        "gc_gen": 0,
+        "gc_freed": 0,
+        "p_gc": 19391,
+        "p_rat": 15,
+        "p_sys": 1697,
+        "delta_p": 0,
+        "threads": 5,
+        "mo_checks": 3,
+        "mo_req": 0,
+        "mo_sweep": 0,
+        "mo_detached": 0,
+        "mo_candidate_kb": 0
+      },
+      "mem_end": {
+        "sec": 54,
+        "total_p": 481308,
+        "free_p": 458199,
+        "used_p": 23109,
+        "used_mb": 90.26,
+        "pool_mb": 1880,
+        "gc_heap_kb": 81366,
+        "gc_comm_kb": 85583,
+        "gc_frag_kb": 55,
+        "gc_gen": 0,
+        "gc_freed": 0,
+        "p_gc": 21395,
+        "p_rat": 15,
+        "p_sys": 1699,
+        "delta_p": 1958,
+        "threads": 5,
+        "mo_checks": 5,
+        "mo_req": 0,
+        "mo_sweep": 0,
+        "mo_detached": 0,
+        "mo_candidate_kb": 0
+      },
+      "mem_delta_mb": 7.83,
+      "screenshots": [
+        {
+          "file": "docs/screenshots/qemu-audit-v2-alpha/taskmgr_1360x768_processes.png",
+          "width": 1360,
+          "height": 768,
+          "bytes": 116561,
+          "sha256": "75bfadebb795097e44252d5863fe2c9d563a42d9e601285488a7f76c580dcfed"
+        },
+        {
+          "file": "docs/screenshots/qemu-audit-v2-alpha/taskmgr_1360x768_performance.png",
+          "width": 1360,
+          "height": 768,
+          "bytes": 120045,
+          "sha256": "fcf9ebda0dea4d230423991130ac17535b67b8d81fe901a36beaf0dff4e0ab8e"
+        },
+        {
+          "file": "docs/screenshots/qemu-audit-v2-alpha/theme_studio_1360x768_dark.png",
+          "width": 1360,
+          "height": 768,
+          "bytes": 372742,
+          "sha256": "a79c96fa3fbbbed48a9b005b71206a00f0f939fdbd7c83264d01664dd7a1aa5b"
+        },
+        {
+          "file": "docs/screenshots/qemu-audit-v2-alpha/theme_studio_1360x768_light.png",
+          "width": 1360,
+          "height": 768,
+          "bytes": 372643,
+          "sha256": "ff5f664b57f6fede5995981bb9e385ff1fa87265bfd95aea28b97bced6176ac4"
+        },
+        {
+          "file": "docs/screenshots/qemu-audit-v2-alpha/theme_studio_1360x768_cyberpunk.png",
+          "width": 1360,
+          "height": 768,
+          "bytes": 372632,
+          "sha256": "96a21f13b55b6932fe59e3eca640cc52e3acb5b338b00277191af7529d785c90"
+        },
+        {
+          "file": "docs/screenshots/qemu-audit-v2-alpha/demo3d_software_1360x768.png",
+          "width": 1360,
+          "height": 768,
+          "bytes": 401499,
+          "sha256": "fe4b52edeb5ddd5a2556bf04c0ca0bde202a841b8e4f00246a59afea2706f397"
+        }
+      ],
+      "status": "PASS"
+    },
+    {
+      "label": "800x600",
+      "requested_resolution": "800x600x32",
+      "display_lines": [],
+      "random_lines": [
+        "[Random] Kernel CSPRNG seeded: RDSEED (512 bits) + 4096 jitter samples, health tests passed"
+      ],
+      "mem_start": {
+        "sec": 32,
+        "total_p": 481376,
+        "free_p": 461369,
+        "used_p": 20007,
+        "used_mb": 78.15,
+        "pool_mb": 1880,
+        "gc_heap_kb": 69894,
+        "gc_comm_kb": 73182,
+        "gc_frag_kb": 64,
+        "gc_gen": 0,
+        "gc_freed": 0,
+        "p_gc": 18295,
+        "p_rat": 15,
+        "p_sys": 1697,
+        "delta_p": 0,
+        "threads": 5,
+        "mo_checks": 4,
+        "mo_req": 0,
+        "mo_sweep": 0,
+        "mo_detached": 0,
+        "mo_candidate_kb": 0
+      },
+      "mem_end": {
+        "sec": 42,
+        "total_p": 481376,
+        "free_p": 461321,
+        "used_p": 20055,
+        "used_mb": 78.33,
+        "pool_mb": 1880,
+        "gc_heap_kb": 70014,
+        "gc_comm_kb": 73374,
+        "gc_frag_kb": 59,
+        "gc_gen": 0,
+        "gc_freed": 0,
+        "p_gc": 18343,
+        "p_rat": 15,
+        "p_sys": 1697,
+        "delta_p": 48,
+        "threads": 5,
+        "mo_checks": 4,
+        "mo_req": 0,
+        "mo_sweep": 0,
+        "mo_detached": 0,
+        "mo_candidate_kb": 0
+      },
+      "mem_delta_mb": 0.18,
+      "screenshots": [
+        {
+          "file": "docs/screenshots/qemu-audit-v2-alpha/taskmgr_800x600_processes.png",
+          "width": 800,
+          "height": 600,
+          "bytes": 15239,
+          "sha256": "f273176b2a75d5229c48926a78e74fb419fd163df1359bfde82d9abb61b786d9"
+        },
+        {
+          "file": "docs/screenshots/qemu-audit-v2-alpha/taskmgr_800x600_performance.png",
+          "width": 800,
+          "height": 600,
+          "bytes": 13473,
+          "sha256": "4ba944e50271b918866388d21a34ebd90747917fe748ddcf63a7eba5c2e92c4b"
+        },
+        {
+          "file": "docs/screenshots/qemu-audit-v2-alpha/theme_studio_800x600_dark.png",
+          "width": 800,
+          "height": 600,
+          "bytes": 82901,
+          "sha256": "a4484b02a106066df8047f45bd24ecce65050648a4cc62756d8f2f0091dd338c"
+        },
+        {
+          "file": "docs/screenshots/qemu-audit-v2-alpha/theme_studio_800x600_light.png",
+          "width": 800,
+          "height": 600,
+          "bytes": 82928,
+          "sha256": "bc7a3f38ac21ceef5da7cc2e826e1c0308d2d17f2f19a0ff5f0a985fec544ca1"
+        },
+        {
+          "file": "docs/screenshots/qemu-audit-v2-alpha/theme_studio_800x600_cyberpunk.png",
+          "width": 800,
+          "height": 600,
+          "bytes": 82810,
+          "sha256": "62a8087929d6457eaf36ae1015c93084534a36393d18a3ab563135c394afe20d"
+        }
+      ],
+      "status": "PASS"
+    }
+  ]
+}
