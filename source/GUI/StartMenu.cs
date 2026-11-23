@@ -88,18 +88,15 @@ namespace ZonderqOS.GUI
         private int ToolsCardsHeight => CompactLayout ? 30 : ToolHeight;
         private int ToolsCardsGap => CompactLayout ? 4 : 8;
 
-        private static readonly Color Background = Color.FromArgb(24, 29, 35);
-        private static readonly Color Header = Color.FromArgb(29, 36, 44);
-        private static readonly Color Panel = Color.FromArgb(31, 38, 46);
-        private static readonly Color PanelHover = Color.FromArgb(40, 55, 68);
-        private static readonly Color Border = Color.FromArgb(59, 72, 84);
-        private static readonly Color Text = Color.FromArgb(232, 237, 242);
-        private static readonly Color Muted = Color.FromArgb(132, 149, 164);
+        private static Color Background => SystemTheme.WindowBackground;
+        private static Color Header => SystemTheme.WindowTitlebar;
+        private static Color Panel => SystemTheme.SurfaceElevated;
+        private static Color PanelHover => SystemTheme.SurfaceHover;
+        private static Color Border => SystemTheme.Border;
+        private static Color Text => SystemTheme.PrimaryText;
+        private static Color Muted => SystemTheme.MutedText;
 
-        private static Color Accent
-        {
-            get { return SystemTheme.Accent; }
-        }
+        private static Color Accent => SystemTheme.Accent;
 
         public StartMenu(int x, int y, int width, int height) : base(x, y, width, height)
         {
@@ -549,17 +546,19 @@ namespace ZonderqOS.GUI
             if (openingFrames > 0)
                 openingFrames--;
 
-            // Modern Windows & Zorin 4-tile emblem
+            // Modern ZonderqOS 4-tile emblem
             int emblemX = X + 18;
-            int emblemY = Y + 16;
+            int emblemY = Y + 18;
             canvas.DrawFilledRectangle(Accent, emblemX, emblemY, 11, 11);
             canvas.DrawFilledRectangle(SystemTheme.AccentBorder, emblemX + 14, emblemY, 11, 11);
             canvas.DrawFilledRectangle(SystemTheme.AccentBorder, emblemX, emblemY + 14, 11, 11);
             canvas.DrawFilledRectangle(Accent, emblemX + 14, emblemY + 14, 11, 11);
 
-            canvas.DrawString("ZOnderqOS", PCScreenFont.DefaultFont, Text, X + 60, Y + 7);
-            SmallTextRenderer.Draw(canvas, "ZORIN & WINDOWS FLUENT DESKTOP", X + 62, Y + 43, Muted);
-            canvas.DrawLine(Color.FromArgb(49, 61, 72), X + 1, Y + HeaderHeight, X + Width - 2, Y + HeaderHeight);
+            UiTypography.DisplayHeading(canvas, ZonderqOS.SystemCore.KernelBuildInfo.ProductName,
+                X + 56, Y + 10, Math.Max(40, Width - 74), Text, Header);
+            UiTypography.Caption(canvas, ZonderqOS.SystemCore.KernelBuildInfo.GetBuildBadge(),
+                X + 57, Y + 39, Math.Max(40, Width - 74), Muted, Header);
+            canvas.DrawLine(Border, X + 1, Y + HeaderHeight, X + Width - 2, Y + HeaderHeight);
         }
 
         private void RenderSearch(Canvas canvas)
@@ -567,27 +566,30 @@ namespace ZonderqOS.GUI
             int searchX = X + Padding;
             int searchY = Y + SearchTop;
             int searchWidth = Width - Padding * 2;
+            Color inputBg = SystemTheme.InputBackground;
             UiPainter.RoundedPanel(canvas, searchX, searchY, searchWidth, SearchHeight,
-                UiMetrics.ButtonRadius, UiPalette.SurfaceRaised,
-                string.IsNullOrEmpty(searchText) ? UiPalette.Border : Accent);
+                UiMetrics.ButtonRadius, inputBg,
+                string.IsNullOrEmpty(searchText) ? Border : Accent);
+            UiPainter.RoundedFill(canvas, searchX + 8, searchY + 7, 24, 24, 4, SystemTheme.IconPlate);
             IconManager.DrawScaled(canvas, IconType.Search, searchX + 10, searchY + 9, 20, 20);
 
             if (string.IsNullOrEmpty(searchText))
             {
-                SmallTextRenderer.Draw(canvas, "Search applications...", searchX + 40, searchY + 16, Muted);
+                UiTypography.Body(canvas, "Search applications...", searchX + 40, searchY + 11,
+                    Math.Max(20, searchWidth - 52), Muted, inputBg);
             }
             else
             {
-                SmallTextRenderer.DrawClipped(canvas, searchText, searchX + 40, searchY + 16,
-                    Math.Max(20, searchWidth - 56), Text);
-                int caretX = searchX + 40 + Math.Min(SmallTextRenderer.Width(searchText) + 5, searchWidth - 14);
-                canvas.DrawFilledRectangle(Accent, caretX, searchY + 12, 1, 14);
+                UiTypography.Body(canvas, searchText, searchX + 40, searchY + 11,
+                    Math.Max(20, searchWidth - 56), Text, inputBg);
+                int caretX = searchX + 40 + Math.Min(ModernFontAtlas.MeasureWidth(searchText, ModernFontSize.Body) + 3, searchWidth - 14);
+                canvas.DrawFilledRectangle(Accent, caretX, searchY + 10, 2, 16);
             }
         }
 
         private void RenderPinned(Canvas canvas)
         {
-            SmallTextRenderer.Draw(canvas, "PINNED", X + Padding, Y + PinnedLabelY, Muted);
+            UiTypography.Caption(canvas, "PINNED APPS", X + Padding, Y + PinnedLabelY - 2, 140, Muted, Background);
 
             int visibleCount = 0;
             for (int i = 0; i < pinnedButtons.Count; i++)
@@ -603,20 +605,21 @@ namespace ZonderqOS.GUI
                 UiPainter.RoundedPanel(canvas, button.X, button.Y, button.Width, button.Height,
                     UiMetrics.TileRadius, background, border);
                 if (highlighted)
-                    canvas.DrawFilledRectangle(Accent, button.X, button.Y, button.Width, 2);
+                    canvas.DrawFilledRectangle(Accent, button.X + 8, button.Y + 1, Math.Max(4, button.Width - 16), 2);
 
                 int iconSize = CompactLayout ? 24 : 32;
                 int iconX = button.X + (button.Width - iconSize) / 2;
-                IconManager.DrawScaled(canvas, pinnedIcons[i], iconX,
-                    button.Y + (CompactLayout ? 5 : 13), iconSize, iconSize);
-                SmallTextRenderer.DrawCentered(canvas, pinnedLabels[i], button.X + 7,
+                int iconY = button.Y + (CompactLayout ? 5 : 12);
+                UiPainter.RoundedFill(canvas, iconX - 4, iconY - 2, iconSize + 8, iconSize + 4, 5, SystemTheme.IconPlate);
+                IconManager.DrawScaled(canvas, pinnedIcons[i], iconX, iconY, iconSize, iconSize);
+                ModernFontAtlas.DrawTextCentered(canvas, pinnedLabels[i], button.X + 6,
                     button.Y + (CompactLayout ? 33 : 56),
-                    Math.Max(20, button.Width - 14), Text);
+                    Math.Max(20, button.Width - 12), ModernFontSize.Small, Text, background);
                 visibleCount++;
             }
 
             if (visibleCount == 0)
-                SmallTextRenderer.Draw(canvas, "NO RESULTS", X + Padding, Y + PinnedCardsY + 18, Muted);
+                UiTypography.Body(canvas, "No matching apps", X + Padding, Y + PinnedCardsY + 18, 200, Muted, Background);
         }
 
         private void RenderTools(Canvas canvas)
@@ -669,22 +672,25 @@ namespace ZonderqOS.GUI
 
                 bool highlighted = selectedResult >= 0
                     ? selectedResult == visibleIndex : button.IsHovered;
+                Color toolBg = highlighted ? PanelHover : Panel;
                 UiPainter.RoundedPanel(canvas, button.X, button.Y, button.Width, button.Height,
-                    UiMetrics.TileRadius, highlighted ? PanelHover : Panel,
+                    UiMetrics.TileRadius, toolBg,
                     highlighted ? UiPalette.AccentBorder : Border);
                 int toolIconSize = CompactLayout ? 16 : 20;
-                IconManager.DrawScaled(canvas, toolIcons[i], button.X + 9,
-                    button.Y + (CompactLayout ? 7 : 10), toolIconSize, toolIconSize);
-                SmallTextRenderer.DrawClipped(canvas, toolLabels[i],
-                    button.X + (CompactLayout ? 30 : 36),
-                    button.Y + (CompactLayout ? 10 : 17),
-                    Math.Max(18, button.Width - (CompactLayout ? 37 : 43)), Text);
+                int tiY = button.Y + (CompactLayout ? 7 : 10);
+                UiPainter.RoundedFill(canvas, button.X + 7, tiY - 2, toolIconSize + 4, toolIconSize + 4, 3, SystemTheme.IconPlate);
+                IconManager.DrawScaled(canvas, toolIcons[i], button.X + 9, tiY, toolIconSize, toolIconSize);
+                ModernFontAtlas.DrawTextClipped(canvas, toolLabels[i],
+                    button.X + (CompactLayout ? 31 : 37),
+                    button.Y + (CompactLayout ? 9 : 14),
+                    Math.Max(18, button.Width - (CompactLayout ? 37 : 43)),
+                    ModernFontSize.Small, Text, toolBg);
 
                 if (HasPendingUpdate && toolLabels[i] != null && toolLabels[i].IndexOf("Update", StringComparison.OrdinalIgnoreCase) >= 0)
                 {
                     int dotX = button.X + button.Width - 14;
                     int dotY = button.Y + 6;
-                    canvas.DrawFilledRectangle(Color.FromArgb(40, 160, 240), dotX, dotY, 7, 7);
+                    canvas.DrawFilledRectangle(SystemTheme.Accent, dotX, dotY, 7, 7);
                 }
 
                 visibleIndex++;
@@ -695,50 +701,56 @@ namespace ZonderqOS.GUI
         {
             int footerY = Y + Height - FooterHeight;
             UiPainter.RoundedFill(canvas, X + 2, footerY, Width - 4, FooterHeight - 3,
-                UiMetrics.ButtonRadius, Color.FromArgb(20, 27, 36));
-            canvas.DrawLine(Color.FromArgb(49, 61, 72), X + 1, footerY, X + Width - 2, footerY);
+                UiMetrics.ButtonRadius, Header);
+            canvas.DrawLine(Border, X + 1, footerY, X + Width - 2, footerY);
 
-            // Modern Zorin OS & Windows user avatar
             int avatarX = X + Padding;
-            int avatarY = footerY + 20;
-            UiPainter.RoundedPanel(canvas, avatarX, avatarY, 26, 26, 6, SystemTheme.AccentSoft, SystemTheme.AccentBorder);
-            SmallTextRenderer.DrawCentered(canvas, "Z", avatarX, avatarY + 9, 26, Color.White);
+            int avatarY = footerY + 22;
+            UiPainter.RoundedPanel(canvas, avatarX, avatarY, 28, 28, 6, SystemTheme.AccentSoft, SystemTheme.AccentBorder);
+            ModernFontAtlas.DrawTextCentered(canvas, "Z", avatarX, avatarY + 5, 28, ModernFontSize.Body, Text, SystemTheme.AccentSoft);
 
             string currentUser = SecurityContext.CurrentUser;
             if (string.IsNullOrEmpty(currentUser))
                 currentUser = "USER";
-            SmallTextRenderer.DrawClipped(canvas, currentUser, X + Padding + 34, footerY + 22, 58, Text);
-            SmallTextRenderer.Draw(canvas, "Admin", X + Padding + 34, footerY + 38, SystemTheme.Accent);
+            UiTypography.Body(canvas, currentUser, X + Padding + 36, footerY + 19, 64, Text, Header);
+            UiTypography.Caption(canvas, "Admin", X + Padding + 36, footerY + 38, 64, SystemTheme.Accent, Header);
 
             if (lockButton != null)
-                RenderPowerButton(canvas, lockButton, IconType.Settings, "LOCK", false);
+                RenderPowerButton(canvas, lockButton, IconType.Settings, "Lock", false);
             if (exitButton != null)
-                RenderPowerButton(canvas, exitButton, IconType.Close, "LOG OUT", false);
+                RenderPowerButton(canvas, exitButton, IconType.Close, "Log out", false);
             if (rebootButton != null)
-                RenderPowerButton(canvas, rebootButton, IconType.Reboot, "REBOOT", false);
+                RenderPowerButton(canvas, rebootButton, IconType.Reboot, "Reboot", false);
             if (shutdownButton != null)
-                RenderPowerButton(canvas, shutdownButton, IconType.Shutdown, "SHUT DOWN", true);
+                RenderPowerButton(canvas, shutdownButton, IconType.Shutdown, "Power", true);
         }
 
         private static void RenderPowerButton(Canvas canvas, Button button, IconType icon, string label, bool danger)
         {
-            Color normal = danger ? Color.FromArgb(57, 38, 43) : Color.FromArgb(31, 39, 47);
-            Color hover = danger ? Color.FromArgb(86, 45, 52) : SystemTheme.AccentSoft;
-            Color border = danger ? Color.FromArgb(112, 61, 69) : Color.FromArgb(61, 80, 96);
+            Color normal = danger
+                ? (SystemTheme.IsLightTheme ? Color.FromArgb(250, 232, 234) : Color.FromArgb(56, 32, 38))
+                : SystemTheme.ButtonBackground;
+            Color hover = danger
+                ? (SystemTheme.IsLightTheme ? Color.FromArgb(244, 210, 214) : Color.FromArgb(88, 42, 50))
+                : SystemTheme.SurfaceSelected;
+            Color border = danger ? SystemTheme.Error : SystemTheme.Border;
+            Color bg = button.IsHovered ? hover : normal;
             UiPainter.RoundedPanel(canvas, button.X, button.Y, button.Width, button.Height,
-                UiMetrics.ButtonRadius, button.IsHovered ? hover : normal,
+                UiMetrics.ButtonRadius, bg,
                 button.IsHovered ? (danger ? UiPalette.DangerBorder : Accent) : border);
             if (button.Width < 72)
             {
-                // Narrow screens cannot fit four power labels beside the user.
-                IconManager.DrawScaled(canvas, icon, button.X + (button.Width - 20) / 2,
-                    button.Y + 11, 20, 20);
+                int ix = button.X + (button.Width - 20) / 2;
+                UiPainter.RoundedFill(canvas, ix - 2, button.Y + 9, 24, 24, 4, SystemTheme.IconPlate);
+                IconManager.DrawScaled(canvas, icon, ix, button.Y + 11, 20, 20);
             }
             else
             {
-                IconManager.DrawScaled(canvas, icon, button.X + 8, button.Y + 11, 20, 20);
-                SmallTextRenderer.DrawClipped(canvas, label, button.X + 34, button.Y + 18,
-                    Math.Max(16, button.Width - 40), Text);
+                UiPainter.RoundedFill(canvas, button.X + 6, button.Y + 9, 22, 22, 4, SystemTheme.IconPlate);
+                IconManager.DrawScaled(canvas, icon, button.X + 8, button.Y + 11, 18, 18);
+                ModernFontAtlas.DrawTextClipped(canvas, label, button.X + 32, button.Y + 15,
+                    Math.Max(16, button.Width - 36), ModernFontSize.Small,
+                    danger ? SystemTheme.Error : Text, bg);
             }
         }
 

@@ -5,11 +5,15 @@ using ZonderqOS.GUI.Icons;
 
 namespace ZonderqOS.GUI
 {
+    /// <summary>
+    /// Theme-aware modern desktop shortcut tile with high-contrast icon backing plate
+    /// (ensuring crisp icon visibility on both dark and light wallpapers) and Noto Sans AA labels.
+    /// </summary>
     public sealed class DesktopShortcut
     {
-        private const int WidthValue = 92;
-        private const int HeightValue = 86;
-        private const int IconSize = 46;
+        private const int WidthValue = 94;
+        private const int HeightValue = 90;
+        private const int IconSize = 42;
 
         public int X { get; }
         public int Y { get; }
@@ -47,74 +51,43 @@ namespace ZonderqOS.GUI
 
             if (IsSelected)
             {
-                panel = Color.FromArgb(34, 65, 91);
-                border = Color.FromArgb(78, 156, 218);
+                panel = SystemTheme.SurfaceSelected;
+                border = SystemTheme.AccentBorder;
             }
             else if (IsHovered)
             {
-                panel = Color.FromArgb(28, 42, 54);
-                border = Color.FromArgb(72, 108, 136);
+                panel = SystemTheme.SurfaceHover;
+                border = SystemTheme.Accent;
             }
             else
             {
-                // A permanent dark plate keeps PNG icons and captions readable on
-                // both bright and dark parts of the wallpaper.
-                panel = Color.FromArgb(19, 26, 33);
-                border = Color.FromArgb(48, 59, 70);
+                panel = SystemTheme.Surface;
+                border = SystemTheme.Border;
             }
 
-            // Small offset shadow separates the shortcut from detailed wallpapers.
-            canvas.DrawFilledRectangle(Color.FromArgb(10, 14, 18), X + 4, Y + 4, WidthValue - 4, HeightValue - 4);
-            canvas.DrawFilledRectangle(panel, X + 2, Y + 2, WidthValue - 4, HeightValue - 4);
-            canvas.DrawRectangle(border, X + 2, Y + 2, WidthValue - 4, HeightValue - 4);
+            // Subtle rounded card separates shortcut cleanly from any wallpaper brightness
+            UiPainter.Shadow(canvas, X + 2, Y + 2, WidthValue - 4, HeightValue - 4, UiMetrics.TileRadius);
+            UiPainter.RoundedPanel(canvas, X + 2, Y + 2, WidthValue - 4, HeightValue - 4,
+                UiMetrics.TileRadius, panel, border);
+
+            if (IsSelected)
+                canvas.DrawFilledRectangle(SystemTheme.Accent, X + 14, Y + 3, WidthValue - 28, 2);
 
             int iconX = X + (WidthValue - IconSize) / 2;
-            int iconY = Y + 7;
+            int iconY = Y + 9;
 
-            // Dedicated icon well gives transparent PNGs a stable background.
-            canvas.DrawFilledRectangle(Color.FromArgb(24, 31, 39), iconX - 5, iconY - 3, IconSize + 10, IconSize + 8);
-            canvas.DrawRectangle(IsSelected ? Color.FromArgb(62, 128, 180) : Color.FromArgb(43, 54, 65),
-                iconX - 5, iconY - 3, IconSize + 10, IconSize + 8);
+            // High-contrast icon plate ensures dark/outlined PNG assets remain vividly legible on dark themes
+            Color plateBg = IsSelected ? SystemTheme.IconPlate : SystemTheme.IconPlate;
+            Color plateBorder = IsSelected ? SystemTheme.AccentBorder : SystemTheme.IconPlateBorder;
+            UiPainter.RoundedPanel(canvas, iconX - 6, iconY - 3, IconSize + 12, IconSize + 6,
+                UiMetrics.TileRadius, plateBg, plateBorder);
             IconManager.DrawScaled(canvas, Icon, iconX, iconY, IconSize, IconSize);
 
-            // Caption strip stays readable regardless of wallpaper brightness.
-            canvas.DrawFilledRectangle(Color.FromArgb(13, 18, 24), X + 6, Y + 59, WidthValue - 12, 17);
-            DrawCenteredLabel(canvas, Label, X + 8, Y + 64, WidthValue - 16);
-        }
-
-        private static void DrawCenteredLabel(Canvas canvas, string text, int x, int y, int width)
-        {
-            if (string.IsNullOrEmpty(text))
-                return;
-
-            const int glyphStep = 6;
-            int maxChars = Math.Max(1, width / glyphStep);
-            int count = Math.Min(text.Length, maxChars);
-            bool clipped = count < text.Length;
-            if (clipped && count > 3)
-                count -= 3;
-
-            int totalChars = count + (clipped ? 3 : 0);
-            int textWidth = totalChars * glyphStep - 1;
-            int startX = x + Math.Max(0, (width - textWidth) / 2);
-
-            DrawTinyRange(canvas, text, 0, count, startX + 1, y + 1, Color.FromArgb(8, 11, 15));
-            if (clipped)
-                DrawTiny(canvas, "...", startX + count * glyphStep + 1, y + 1, Color.FromArgb(8, 11, 15));
-
-            DrawTinyRange(canvas, text, 0, count, startX, y, Color.FromArgb(238, 243, 248));
-            if (clipped)
-                DrawTiny(canvas, "...", startX + count * glyphStep, y, Color.FromArgb(238, 243, 248));
-        }
-
-        private static void DrawTinyRange(Canvas canvas, string text, int start, int count, int x, int y, Color color)
-        {
-            SmallTextRenderer.DrawRange(canvas, text, start, count, x, y, color);
-        }
-
-        private static void DrawTiny(Canvas canvas, string text, int x, int y, Color color)
-        {
-            SmallTextRenderer.Draw(canvas, text, x, y, color);
+            // Clean Noto Sans caption strip
+            Color labelBg = IsSelected ? SystemTheme.SurfaceSelected : SystemTheme.SurfaceElevated;
+            UiPainter.RoundedFill(canvas, X + 6, Y + 60, WidthValue - 12, 22, 4, labelBg);
+            ModernFontAtlas.DrawTextCentered(canvas, Label, X + 8, Y + 64, WidthValue - 16,
+                ModernFontSize.Small, SystemTheme.PrimaryText, labelBg);
         }
     }
 }

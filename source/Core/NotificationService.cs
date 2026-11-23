@@ -32,7 +32,7 @@ namespace ZonderqOS
     public static class NotificationService
     {
         public const int Capacity = 64;
-        private const int ToastSeconds = 6;
+        private const int ToastSeconds = 4;
         private const int MaxSourceLength = 24;
         private const int MaxTitleLength = 96;
         private const int MaxMessageLength = 240;

@@ -559,15 +559,15 @@ namespace ZonderqOS.GUI
 
             SyncDesktopBounds();
             focusProgress = UiAnimator.Approach(focusProgress, IsActive ? 1f : 0f, 0.22f);
-            Color border = UiAnimator.Blend(UiPalette.Border, UiPalette.AccentBorder, focusProgress);
-            Color titleBar = UiAnimator.Blend(UiPalette.SurfaceRaised, UiPalette.AccentSoft, focusProgress * 0.45f);
+            Color border = UiAnimator.Blend(UiPalette.WindowBorder, UiPalette.AccentBorder, focusProgress);
+            Color titleBar = UiAnimator.Blend(UiPalette.WindowTitlebar, UiPalette.AccentSoft, focusProgress * 0.45f);
             Color titleText = UiAnimator.Blend(UiPalette.TextMuted, UiPalette.Text, focusProgress);
 
             if (!IsMaximized)
                 UiPainter.Shadow(canvas, X, Y, Width, Height, UiMetrics.WindowRadius);
 
             UiPainter.RoundedPanel(canvas, X, Y, Width, Height,
-                IsMaximized ? 0 : UiMetrics.WindowRadius, UiPalette.Surface, border);
+                IsMaximized ? 0 : UiMetrics.WindowRadius, UiPalette.WindowBackground, border);
             // On exceptionally small firmware modes, the normal 38px
             // caption is taller than the entire window. Do not submit
             // negative or off-window title rectangles to the framebuffer.
@@ -591,13 +591,13 @@ namespace ZonderqOS.GUI
             }
 
             if (Width >= 3 && Height > TitleBarHeight)
-                canvas.DrawLine(Color.FromArgb(48, 57, 67), X + 1, Y + TitleBarHeight,
+                canvas.DrawLine(UiPalette.Border, X + 1, Y + TitleBarHeight,
                     X + Width - 2, Y + TitleBarHeight);
             int visibleControls = VisibleCaptionControls();
             int titleWidth = Width - visibleControls * ButtonSize - 28;
             if (Height >= TitleBarHeight && titleWidth > 0)
-                UiTypography.Heading(canvas, Title, X + 12, Y + 4,
-                    titleWidth, titleText);
+                UiTypography.Heading(canvas, Title, X + 14, Y + 5,
+                    titleWidth, titleText, titleBar);
 
             int closeX = X + Width - RightPadding - ButtonSize;
             int maximizeX = closeX - ButtonSize;
@@ -607,34 +607,32 @@ namespace ZonderqOS.GUI
             if (visibleControls >= 3)
             {
                 DrawCaptionButton(canvas, minimizeX, buttonY, 1);
-                canvas.DrawLine(Color.FromArgb(220, 226, 232), minimizeX + 9, buttonY + 18,
-                    minimizeX + 21, buttonY + 18);
+                canvas.DrawFilledRectangle(titleText, minimizeX + 9, buttonY + 17, 12, 2);
             }
 
             if (visibleControls >= 2)
             {
                 DrawCaptionButton(canvas, maximizeX, buttonY, 2);
-#if ZONDERQ_READONLY_HARDWARE_PROBE
-            // The Gen3 PNG icon cache uses File.WriteAllBytes. Never invoke it
-            // from a diskless read-only desktop on bare-metal 3.0.94.
-            canvas.DrawRectangle(Color.White, maximizeX + 8, buttonY + 7, 14, 13);
-#else
-            IconManager.DrawScaled(canvas, IsMaximized ? IconType.Restore : IconType.Maximize,
-                maximizeX + 7, buttonY + 6, 16, 16);
-#endif
+                if (IsMaximized)
+                {
+                    canvas.DrawRectangle(titleText, maximizeX + 11, buttonY + 8, 10, 9);
+                    canvas.DrawRectangle(titleText, maximizeX + 8, buttonY + 11, 10, 9);
+                }
+                else
+                {
+                    canvas.DrawRectangle(titleText, maximizeX + 9, buttonY + 9, 12, 11);
+                    canvas.DrawLine(titleText, maximizeX + 9, buttonY + 10, maximizeX + 20, buttonY + 10);
+                }
             }
 
             if (visibleControls >= 1)
             {
                 DrawCaptionButton(canvas, closeX, buttonY, 3);
-#if ZONDERQ_READONLY_HARDWARE_PROBE
-            canvas.DrawLine(Color.White, closeX + 9, buttonY + 9,
-                closeX + 21, buttonY + 21);
-            canvas.DrawLine(Color.White, closeX + 21, buttonY + 9,
-                closeX + 9, buttonY + 21);
-#else
-            IconManager.DrawScaled(canvas, IconType.Close, closeX + 7, buttonY + 6, 16, 16);
-#endif
+                Color closeFg = hoveredControl == 3 ? Color.White : titleText;
+                canvas.DrawLine(closeFg, closeX + 10, buttonY + 10, closeX + 20, buttonY + 20);
+                canvas.DrawLine(closeFg, closeX + 11, buttonY + 10, closeX + 20, buttonY + 19);
+                canvas.DrawLine(closeFg, closeX + 20, buttonY + 10, closeX + 10, buttonY + 20);
+                canvas.DrawLine(closeFg, closeX + 19, buttonY + 10, closeX + 10, buttonY + 19);
             }
 
             if (!IsMaximized && hoveredResizeMode != 0)

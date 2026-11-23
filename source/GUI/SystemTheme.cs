@@ -6,18 +6,16 @@ using System.Text;
 namespace ZonderqOS.GUI
 {
     /// <summary>
-    /// ZonderqOS Theme Engine 2.0.
-    /// Central zero-allocation shell palette supporting 8 full system themes:
-    ///   0: Zonderq Dark (Default modern slate + fluent blue)
-    ///   1: Zonderq Light (Daylight high-legibility light surfaces)
-    ///   2: OLED Midnight (Pitch-black OLED surfaces with gold/amber accents)
-    ///   3: Cyberpunk Neon (Deep synthwave indigo with neon magenta & cyan)
-    ///   4: Nordic Frost (Arctic slate with frost cyan highlights)
-    ///   5: Retro Classic (Classic workstation teal/navy palette)
-    ///   6: Emerald Forest (Deep forest charcoal with emerald green accents)
-    ///   7: Custom (User-defined custom RGB accent, contrast & background)
-    /// Supports live preview before applying, custom RGB accents, UI contrast/scale presets,
-    /// and safe key=value (.ztheme) import/export.
+    /// ZonderqOS Theme Engine 2.0 & Complete Design System Token Registry.
+    /// Zero-allocation semantic color tokens supporting 8 full system themes:
+    ///   0: Zonderq Dark   (Modern slate + refined Fluent blue)
+    ///   1: Zonderq Light  (Clean daylight surfaces + deep ink typography)
+    ///   2: OLED Midnight  (True pitch-black OLED + warm amber/gold)
+    ///   3: Cyberpunk Neon (Refined deep violet/indigo + controlled magenta/cyan)
+    ///   4: Nordic Frost   (Cool arctic slate + crisp ice cyan)
+    ///   5: Retro Classic  (Classic workstation teal/slate)
+    ///   6: Emerald Forest (Deep pine charcoal + emerald accent)
+    ///   7: Custom         (User-defined custom RGB accent, contrast & background)
     /// </summary>
     public static class SystemTheme
     {
@@ -33,9 +31,9 @@ namespace ZonderqOS.GUI
         private static bool previewActive;
         private static int previewThemeId;
         private static int previewBackgroundId;
-        private static byte previewCustomR = 27;
-        private static byte previewCustomG = 117;
-        public static byte previewCustomB = 208;
+        private static byte previewCustomR = 38;
+        private static byte previewCustomG = 132;
+        public static byte previewCustomB = 228;
         private static bool previewHighContrast;
 
         public static bool IsPreviewActive => previewActive;
@@ -113,6 +111,10 @@ namespace ZonderqOS.GUI
             previewActive = false;
         }
 
+        // =========================================================================
+        // 1. Accent & Interactive Tokens
+        // =========================================================================
+
         public static Color Accent
         {
             get
@@ -120,18 +122,29 @@ namespace ZonderqOS.GUI
                 switch (EffectiveThemeId)
                 {
                     case ThemeZonderqLight: return Color.FromArgb(0, 103, 192);
-                    case ThemeOledMidnight: return Color.FromArgb(240, 195, 45);
-                    case ThemeCyberpunkNeon: return Color.FromArgb(245, 55, 150);
-                    case ThemeNordicFrost: return Color.FromArgb(90, 205, 240);
-                    case ThemeRetroClassic: return Color.FromArgb(0, 145, 145);
-                    case ThemeEmeraldForest: return Color.FromArgb(62, 168, 118);
+                    case ThemeOledMidnight: return Color.FromArgb(236, 186, 48);
+                    case ThemeCyberpunkNeon: return Color.FromArgb(216, 66, 152); // Refined rose-magenta
+                    case ThemeNordicFrost: return Color.FromArgb(78, 194, 232);
+                    case ThemeRetroClassic: return Color.FromArgb(14, 152, 152);
+                    case ThemeEmeraldForest: return Color.FromArgb(56, 174, 122);
                     case ThemeCustom:
                         byte r = previewActive ? previewCustomR : (byte)global::ZonderqOS.SystemSettings.CustomAccentR;
                         byte g = previewActive ? previewCustomG : (byte)global::ZonderqOS.SystemSettings.CustomAccentG;
                         byte b = previewActive ? previewCustomB : (byte)global::ZonderqOS.SystemSettings.CustomAccentB;
                         return Color.FromArgb(r, g, b);
-                    default: return Color.FromArgb(27, 117, 208); // Zonderq Dark Fluent Blue
+                    default: return Color.FromArgb(42, 134, 232); // Zonderq Dark Fluent Blue
                 }
+            }
+        }
+
+        public static Color AccentHover
+        {
+            get
+            {
+                Color a = Accent;
+                if (IsLightTheme)
+                    return Color.FromArgb(Math.Max(0, a.R - 14), Math.Max(0, a.G - 14), Math.Max(0, a.B - 14));
+                return Color.FromArgb(Math.Min(255, a.R + 22), Math.Min(255, a.G + 22), Math.Min(255, a.B + 22));
             }
         }
 
@@ -141,16 +154,16 @@ namespace ZonderqOS.GUI
             {
                 switch (EffectiveThemeId)
                 {
-                    case ThemeZonderqLight: return Color.FromArgb(214, 232, 250);
-                    case ThemeOledMidnight: return Color.FromArgb(65, 55, 20);
-                    case ThemeCyberpunkNeon: return Color.FromArgb(70, 24, 52);
-                    case ThemeNordicFrost: return Color.FromArgb(32, 60, 75);
-                    case ThemeRetroClassic: return Color.FromArgb(32, 68, 72);
-                    case ThemeEmeraldForest: return Color.FromArgb(34, 68, 53);
+                    case ThemeZonderqLight: return Color.FromArgb(214, 233, 250);
+                    case ThemeOledMidnight: return Color.FromArgb(52, 43, 16);
+                    case ThemeCyberpunkNeon: return Color.FromArgb(58, 26, 56);
+                    case ThemeNordicFrost: return Color.FromArgb(30, 56, 72);
+                    case ThemeRetroClassic: return Color.FromArgb(26, 60, 64);
+                    case ThemeEmeraldForest: return Color.FromArgb(28, 60, 47);
                     case ThemeCustom:
                         Color a = Accent;
-                        return Color.FromArgb(Math.Max(18, a.R / 3), Math.Max(18, a.G / 3), Math.Max(22, a.B / 3));
-                    default: return Color.FromArgb(32, 58, 86);
+                        return Color.FromArgb(Math.Max(20, a.R / 3), Math.Max(20, a.G / 3), Math.Max(26, a.B / 3));
+                    default: return Color.FromArgb(29, 54, 82);
                 }
             }
         }
@@ -161,16 +174,41 @@ namespace ZonderqOS.GUI
             {
                 switch (EffectiveThemeId)
                 {
-                    case ThemeZonderqLight: return Color.FromArgb(0, 82, 164);
-                    case ThemeOledMidnight: return Color.FromArgb(250, 215, 80);
-                    case ThemeCyberpunkNeon: return Color.FromArgb(255, 90, 180);
-                    case ThemeNordicFrost: return Color.FromArgb(115, 220, 255);
-                    case ThemeRetroClassic: return Color.FromArgb(60, 185, 185);
-                    case ThemeEmeraldForest: return Color.FromArgb(78, 194, 140);
+                    case ThemeZonderqLight: return Color.FromArgb(0, 92, 174);
+                    case ThemeOledMidnight: return Color.FromArgb(245, 204, 78);
+                    case ThemeCyberpunkNeon: return Color.FromArgb(232, 92, 172);
+                    case ThemeNordicFrost: return Color.FromArgb(108, 212, 245);
+                    case ThemeRetroClassic: return Color.FromArgb(46, 178, 178);
+                    case ThemeEmeraldForest: return Color.FromArgb(74, 196, 142);
                     case ThemeCustom:
                         Color a = Accent;
-                        return Color.FromArgb(Math.Min(255, a.R + 28), Math.Min(255, a.G + 28), Math.Min(255, a.B + 28));
-                    default: return Color.FromArgb(48, 138, 224);
+                        return Color.FromArgb(Math.Min(255, a.R + 24), Math.Min(255, a.G + 24), Math.Min(255, a.B + 24));
+                    default: return Color.FromArgb(66, 152, 238);
+                }
+            }
+        }
+
+        // =========================================================================
+        // 2. Window, Surface & Elevation Tokens
+        // =========================================================================
+
+        public static Color WindowBackground => Surface;
+
+        public static Color WindowBorder => Border;
+
+        public static Color WindowTitlebar
+        {
+            get
+            {
+                switch (EffectiveThemeId)
+                {
+                    case ThemeZonderqLight: return Color.FromArgb(232, 238, 246);
+                    case ThemeOledMidnight: return Color.FromArgb(10, 12, 16);
+                    case ThemeCyberpunkNeon: return Color.FromArgb(24, 18, 38);
+                    case ThemeNordicFrost: return Color.FromArgb(28, 37, 48);
+                    case ThemeRetroClassic: return Color.FromArgb(26, 40, 52);
+                    case ThemeEmeraldForest: return Color.FromArgb(21, 33, 28);
+                    default: return Color.FromArgb(26, 33, 42);
                 }
             }
         }
@@ -181,13 +219,13 @@ namespace ZonderqOS.GUI
             {
                 switch (EffectiveThemeId)
                 {
-                    case ThemeZonderqLight: return Color.FromArgb(240, 244, 248);
-                    case ThemeOledMidnight: return Color.FromArgb(6, 8, 12);
-                    case ThemeCyberpunkNeon: return Color.FromArgb(18, 14, 30);
-                    case ThemeNordicFrost: return Color.FromArgb(24, 32, 42);
+                    case ThemeZonderqLight: return Color.FromArgb(243, 246, 250);
+                    case ThemeOledMidnight: return Color.FromArgb(5, 7, 10);
+                    case ThemeCyberpunkNeon: return Color.FromArgb(18, 14, 29);
+                    case ThemeNordicFrost: return Color.FromArgb(23, 31, 41);
                     case ThemeRetroClassic: return Color.FromArgb(22, 34, 44);
-                    case ThemeEmeraldForest: return Color.FromArgb(18, 28, 24);
-                    default: return Color.FromArgb(22, 28, 36);
+                    case ThemeEmeraldForest: return Color.FromArgb(17, 27, 23);
+                    default: return Color.FromArgb(21, 27, 35);
                 }
             }
         }
@@ -198,16 +236,18 @@ namespace ZonderqOS.GUI
             {
                 switch (EffectiveThemeId)
                 {
-                    case ThemeZonderqLight: return Color.FromArgb(228, 234, 241);
-                    case ThemeOledMidnight: return Color.FromArgb(2, 4, 6);
-                    case ThemeCyberpunkNeon: return Color.FromArgb(13, 10, 24);
-                    case ThemeNordicFrost: return Color.FromArgb(20, 27, 36);
-                    case ThemeRetroClassic: return Color.FromArgb(18, 28, 38);
-                    case ThemeEmeraldForest: return Color.FromArgb(14, 23, 19);
-                    default: return Color.FromArgb(18, 23, 30);
+                    case ThemeZonderqLight: return Color.FromArgb(232, 238, 245);
+                    case ThemeOledMidnight: return Color.FromArgb(2, 3, 5);
+                    case ThemeCyberpunkNeon: return Color.FromArgb(14, 11, 24);
+                    case ThemeNordicFrost: return Color.FromArgb(19, 26, 35);
+                    case ThemeRetroClassic: return Color.FromArgb(18, 28, 37);
+                    case ThemeEmeraldForest: return Color.FromArgb(13, 22, 18);
+                    default: return Color.FromArgb(17, 22, 29);
                 }
             }
         }
+
+        public static Color SurfaceElevated => PanelSurface;
 
         public static Color PanelSurface
         {
@@ -215,16 +255,18 @@ namespace ZonderqOS.GUI
             {
                 switch (EffectiveThemeId)
                 {
-                    case ThemeZonderqLight: return Color.FromArgb(252, 253, 255);
-                    case ThemeOledMidnight: return Color.FromArgb(14, 18, 24);
-                    case ThemeCyberpunkNeon: return Color.FromArgb(28, 20, 44);
-                    case ThemeNordicFrost: return Color.FromArgb(31, 41, 53);
-                    case ThemeRetroClassic: return Color.FromArgb(30, 44, 56);
-                    case ThemeEmeraldForest: return Color.FromArgb(25, 38, 32);
-                    default: return Color.FromArgb(29, 36, 45);
+                    case ThemeZonderqLight: return Color.FromArgb(254, 255, 255);
+                    case ThemeOledMidnight: return Color.FromArgb(14, 17, 23);
+                    case ThemeCyberpunkNeon: return Color.FromArgb(27, 21, 42);
+                    case ThemeNordicFrost: return Color.FromArgb(30, 40, 52);
+                    case ThemeRetroClassic: return Color.FromArgb(29, 43, 55);
+                    case ThemeEmeraldForest: return Color.FromArgb(24, 37, 31);
+                    default: return Color.FromArgb(28, 36, 46);
                 }
             }
         }
+
+        public static Color SurfaceHover => PanelHover;
 
         public static Color PanelHover
         {
@@ -232,13 +274,92 @@ namespace ZonderqOS.GUI
             {
                 switch (EffectiveThemeId)
                 {
-                    case ThemeZonderqLight: return Color.FromArgb(225, 235, 246);
-                    case ThemeOledMidnight: return Color.FromArgb(24, 30, 38);
-                    case ThemeCyberpunkNeon: return Color.FromArgb(44, 28, 66);
-                    default: return Color.FromArgb(38, 49, 61);
+                    case ThemeZonderqLight: return Color.FromArgb(226, 236, 247);
+                    case ThemeOledMidnight: return Color.FromArgb(24, 29, 38);
+                    case ThemeCyberpunkNeon: return Color.FromArgb(40, 29, 60);
+                    case ThemeNordicFrost: return Color.FromArgb(39, 52, 67);
+                    case ThemeRetroClassic: return Color.FromArgb(37, 54, 68);
+                    case ThemeEmeraldForest: return Color.FromArgb(33, 50, 42);
+                    default: return Color.FromArgb(37, 48, 61);
                 }
             }
         }
+
+        public static Color SurfaceSelected => AccentSoft;
+
+        public static Color InputBackground
+        {
+            get
+            {
+                switch (EffectiveThemeId)
+                {
+                    case ThemeZonderqLight: return Color.FromArgb(255, 255, 255);
+                    case ThemeOledMidnight: return Color.FromArgb(8, 10, 14);
+                    case ThemeCyberpunkNeon: return Color.FromArgb(15, 11, 25);
+                    case ThemeNordicFrost: return Color.FromArgb(18, 25, 34);
+                    case ThemeEmeraldForest: return Color.FromArgb(13, 21, 18);
+                    default: return Color.FromArgb(16, 21, 28);
+                }
+            }
+        }
+
+        public static Color ButtonBackground
+        {
+            get
+            {
+                switch (EffectiveThemeId)
+                {
+                    case ThemeZonderqLight: return Color.FromArgb(245, 248, 252);
+                    case ThemeOledMidnight: return Color.FromArgb(18, 22, 29);
+                    case ThemeCyberpunkNeon: return Color.FromArgb(34, 25, 52);
+                    case ThemeNordicFrost: return Color.FromArgb(35, 47, 61);
+                    case ThemeEmeraldForest: return Color.FromArgb(29, 44, 37);
+                    default: return Color.FromArgb(34, 43, 55);
+                }
+            }
+        }
+
+        public static Color TaskbarBackground
+        {
+            get
+            {
+                switch (EffectiveThemeId)
+                {
+                    case ThemeZonderqLight: return Color.FromArgb(236, 241, 248);
+                    case ThemeOledMidnight: return Color.FromArgb(4, 5, 8);
+                    case ThemeCyberpunkNeon: return Color.FromArgb(15, 11, 26);
+                    case ThemeNordicFrost: return Color.FromArgb(19, 27, 36);
+                    case ThemeRetroClassic: return Color.FromArgb(19, 30, 40);
+                    case ThemeEmeraldForest: return Color.FromArgb(14, 23, 19);
+                    default: return Color.FromArgb(16, 21, 28);
+                }
+            }
+        }
+
+        public static Color NotificationBackground
+        {
+            get
+            {
+                switch (EffectiveThemeId)
+                {
+                    case ThemeZonderqLight: return Color.FromArgb(250, 252, 255);
+                    case ThemeOledMidnight: return Color.FromArgb(10, 13, 18);
+                    case ThemeCyberpunkNeon: return Color.FromArgb(24, 18, 38);
+                    case ThemeNordicFrost: return Color.FromArgb(26, 35, 46);
+                    case ThemeEmeraldForest: return Color.FromArgb(20, 31, 26);
+                    default: return Color.FromArgb(23, 30, 39);
+                }
+            }
+        }
+
+        /// <summary>
+        /// High-contrast plate behind PNG desktop/app icons so dark glyphs stay crisp on dark themes.
+        /// </summary>
+        public static Color IconPlate =>
+            IsLightTheme ? Color.FromArgb(232, 239, 248) : Color.FromArgb(214, 224, 236);
+
+        public static Color IconPlateBorder =>
+            IsLightTheme ? Color.FromArgb(182, 198, 216) : Color.FromArgb(118, 138, 160);
 
         public static Color Border
         {
@@ -249,48 +370,112 @@ namespace ZonderqOS.GUI
 
                 switch (EffectiveThemeId)
                 {
-                    case ThemeZonderqLight: return Color.FromArgb(186, 198, 210);
-                    case ThemeOledMidnight: return Color.FromArgb(44, 54, 66);
-                    case ThemeCyberpunkNeon: return Color.FromArgb(88, 52, 120);
-                    case ThemeEmeraldForest: return Color.FromArgb(48, 76, 62);
-                    default: return Color.FromArgb(56, 70, 84);
+                    case ThemeZonderqLight: return Color.FromArgb(198, 209, 222);
+                    case ThemeOledMidnight: return Color.FromArgb(42, 52, 64);
+                    case ThemeCyberpunkNeon: return Color.FromArgb(74, 48, 102);
+                    case ThemeNordicFrost: return Color.FromArgb(52, 68, 84);
+                    case ThemeEmeraldForest: return Color.FromArgb(45, 74, 60);
+                    default: return Color.FromArgb(50, 63, 77);
                 }
             }
         }
+
+        // =========================================================================
+        // 3. Typography & Semantic Status Tokens
+        // =========================================================================
+
+        public static Color PrimaryText => TextPrimary;
 
         public static Color TextPrimary
         {
             get
             {
                 if (IsLightTheme)
-                    return Color.FromArgb(20, 26, 34);
+                    return Color.FromArgb(18, 24, 33);
                 return EffectiveHighContrast
                     ? Color.FromArgb(255, 255, 255)
-                    : Color.FromArgb(236, 242, 248);
+                    : Color.FromArgb(238, 243, 249);
             }
         }
+
+        public static Color SecondaryText
+        {
+            get
+            {
+                if (IsLightTheme)
+                    return Color.FromArgb(58, 72, 88);
+                return EffectiveHighContrast
+                    ? Color.FromArgb(228, 236, 244)
+                    : Color.FromArgb(192, 204, 218);
+            }
+        }
+
+        public static Color MutedText => TextMuted;
 
         public static Color TextMuted
         {
             get
             {
                 if (IsLightTheme)
-                    return Color.FromArgb(88, 102, 118);
+                    return Color.FromArgb(92, 106, 122);
                 return EffectiveHighContrast
-                    ? Color.FromArgb(200, 212, 224)
-                    : Color.FromArgb(142, 158, 174);
+                    ? Color.FromArgb(196, 208, 220)
+                    : Color.FromArgb(136, 152, 170);
             }
         }
 
-        public static Color StatusGood => Color.FromArgb(68, 194, 124);
-        public static Color StatusWarning => Color.FromArgb(234, 178, 62);
-        public static Color StatusDanger => Color.FromArgb(224, 78, 86);
+        public static Color Success => StatusGood;
+        public static Color Warning => StatusWarning;
+        public static Color Error => StatusDanger;
+
+        public static Color StatusGood =>
+            IsLightTheme ? Color.FromArgb(22, 138, 76) : Color.FromArgb(72, 202, 132);
+
+        public static Color StatusWarning =>
+            IsLightTheme ? Color.FromArgb(178, 118, 12) : Color.FromArgb(236, 182, 66);
+
+        public static Color StatusDanger =>
+            IsLightTheme ? Color.FromArgb(194, 46, 56) : Color.FromArgb(232, 86, 94);
+
+        // =========================================================================
+        // 4. Chart Tokens
+        // =========================================================================
+
+        public static Color ChartBackground
+        {
+            get
+            {
+                switch (EffectiveThemeId)
+                {
+                    case ThemeZonderqLight: return Color.FromArgb(247, 250, 254);
+                    case ThemeOledMidnight: return Color.FromArgb(6, 8, 12);
+                    case ThemeCyberpunkNeon: return Color.FromArgb(14, 11, 24);
+                    case ThemeEmeraldForest: return Color.FromArgb(13, 21, 18);
+                    default: return Color.FromArgb(15, 20, 27);
+                }
+            }
+        }
+
+        public static Color ChartGrid
+        {
+            get
+            {
+                switch (EffectiveThemeId)
+                {
+                    case ThemeZonderqLight: return Color.FromArgb(218, 228, 238);
+                    case ThemeOledMidnight: return Color.FromArgb(26, 32, 40);
+                    case ThemeCyberpunkNeon: return Color.FromArgb(44, 30, 62);
+                    case ThemeEmeraldForest: return Color.FromArgb(28, 46, 38);
+                    default: return Color.FromArgb(32, 42, 54);
+                }
+            }
+        }
 
         public static Color ChartCpu => Accent;
-        public static Color ChartMemory => Color.FromArgb(116, 174, 219);
-        public static Color ChartStorage => Color.FromArgb(82, 196, 140);
-        public static Color ChartNetwork => Color.FromArgb(238, 172, 68);
-        public static Color ChartGpu => Color.FromArgb(186, 112, 236);
+        public static Color ChartMemory => IsLightTheme ? Color.FromArgb(28, 116, 186) : Color.FromArgb(108, 178, 232);
+        public static Color ChartStorage => IsLightTheme ? Color.FromArgb(24, 146, 92) : Color.FromArgb(78, 202, 142);
+        public static Color ChartNetwork => IsLightTheme ? Color.FromArgb(196, 124, 18) : Color.FromArgb(242, 176, 68);
+        public static Color ChartGpu => IsLightTheme ? Color.FromArgb(132, 64, 198) : Color.FromArgb(182, 116, 242);
 
         public static string SerializeCurrentThemeConfig()
         {

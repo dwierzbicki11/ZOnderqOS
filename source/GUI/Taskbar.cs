@@ -50,7 +50,7 @@ namespace ZonderqOS.GUI
         private const int AppButtonSize = 40;
         private const int AppButtonGap = 5;
         private const int SidePadding = 6;
-        private const int TrayWidth = 278;
+        private const int TrayWidth = 304;
         private const int CompactTrayWidth = 132;
 
         // At low resolutions the full NET/VOL tray would cover the Start
@@ -242,29 +242,35 @@ namespace ZonderqOS.GUI
 
             UpdateTrayCache();
 
-            canvas.DrawFilledRectangle(Color.FromArgb(13, 17, 22), X, Y, Width, Height);
-            canvas.DrawFilledRectangle(BackgroundColor, X, Y + 1, Width, Height - 1);
-            canvas.DrawLine(Color.FromArgb(48, 60, 72), X, Y, X + Width, Y);
+            Color barBg = SystemTheme.TaskbarBackground;
+            Color barBorder = SystemTheme.Border;
+            Color tileBg = SystemTheme.ButtonBackground;
+            Color tileHover = SystemTheme.SurfaceHover;
+            Color primaryText = SystemTheme.PrimaryText;
+            Color mutedText = SystemTheme.MutedText;
+
+            canvas.DrawFilledRectangle(barBorder, X, Y, Width, 1);
+            canvas.DrawFilledRectangle(barBg, X, Y + 1, Width, Height - 1);
 
             for (int i = 0; i < Children.Count; i++)
                 Children[i].Render(canvas);
 
-            // Modern Windows & Zorin OS Start Button styling
+            // Modern ZonderqOS Start Button styling
             UiPainter.RoundedPanel(canvas, startButton.X, startButton.Y, startButton.Width, startButton.Height,
-                UiMetrics.ButtonRadius, startButton.IsHovered ? SystemTheme.AccentSoft : Color.FromArgb(25, 32, 40),
-                startButton.IsHovered ? SystemTheme.AccentBorder : Color.FromArgb(44, 55, 66));
+                UiMetrics.ButtonRadius, startButton.IsHovered ? SystemTheme.AccentSoft : tileBg,
+                startButton.IsHovered ? SystemTheme.AccentBorder : barBorder);
 
-            // Windows & Zorin OS 4-Tile Modern Emblem
+            // Modern 4-Tile Emblem
             int startEmblemX = startButton.X + (startButton.Width - 18) / 2;
             int startEmblemY = startButton.Y + (startButton.Height - 18) / 2;
-            Color tile1 = startButton.IsHovered ? Color.White : SystemTheme.Accent;
-            Color tile2 = startButton.IsHovered ? Color.FromArgb(220, 240, 255) : SystemTheme.AccentBorder;
+            Color tile1 = startButton.IsHovered ? SystemTheme.AccentHover : SystemTheme.Accent;
+            Color tile2 = startButton.IsHovered ? SystemTheme.PrimaryText : SystemTheme.AccentBorder;
             canvas.DrawFilledRectangle(tile1, startEmblemX, startEmblemY, 8, 8);
             canvas.DrawFilledRectangle(tile2, startEmblemX + 10, startEmblemY, 8, 8);
             canvas.DrawFilledRectangle(tile2, startEmblemX, startEmblemY + 10, 8, 8);
             canvas.DrawFilledRectangle(tile1, startEmblemX + 10, startEmblemY + 10, 8, 8);
 
-            canvas.DrawLine(Color.FromArgb(48, 59, 70), StartButtonWidth + 2, Y + 8,
+            canvas.DrawLine(barBorder, StartButtonWidth + 2, Y + 8,
                 StartButtonWidth + 2, Y + Height - 8);
 
             int appX = StartButtonWidth + SidePadding + 6;
@@ -294,22 +300,23 @@ namespace ZonderqOS.GUI
                     bool hovered = shown == hoveredAppIndex;
 
                     Color bg = active
-                        ? SystemTheme.AccentSoft
-                        : hovered ? Color.FromArgb(35, 45, 55) : Color.FromArgb(25, 31, 38);
+                        ? SystemTheme.SurfaceSelected
+                        : hovered ? tileHover : tileBg;
                     Color border = active
                         ? SystemTheme.AccentBorder
-                        : hovered ? Color.FromArgb(61, 76, 90) : Color.FromArgb(38, 47, 56);
+                        : hovered ? SystemTheme.Accent : barBorder;
 
                     UiPainter.RoundedPanel(canvas, appX, Y + 3, AppButtonSize, Height - 6,
                         UiMetrics.TileRadius, bg, border);
+                    UiPainter.RoundedFill(canvas, appX + 7, Y + 7, 26, 26, 4, SystemTheme.IconPlate);
                     IconManager.DrawScaled(canvas, GetApplicationIcon(app), appX + 9, Y + 9, 22, 22);
 
                     if (active && !minimized)
                         canvas.DrawFilledRectangle(SystemTheme.Accent, appX + 10, Y + Height - 4, 20, 3);
                     else if (minimized)
-                        canvas.DrawFilledRectangle(Color.FromArgb(98, 107, 116), appX + 14, Y + Height - 4, 12, 2);
+                        canvas.DrawFilledRectangle(mutedText, appX + 14, Y + Height - 4, 12, 2);
                     else
-                        canvas.DrawFilledRectangle(Color.FromArgb(58, 67, 76), appX + 17, Y + Height - 3, 6, 1);
+                        canvas.DrawFilledRectangle(barBorder, appX + 17, Y + Height - 3, 6, 1);
 
                     appX += AppButtonSize + AppButtonGap;
                     shown++;
@@ -319,12 +326,12 @@ namespace ZonderqOS.GUI
             if (overflow)
             {
                 int arrowX = OverflowButtonX(pageSlots);
+                Color ovBg = overflowHovered ? SystemTheme.SurfaceSelected : tileBg;
                 UiPainter.RoundedPanel(canvas, arrowX, Y + 3, AppButtonSize, Height - 6,
-                    UiMetrics.TileRadius,
-                    overflowHovered ? SystemTheme.AccentSoft : Color.FromArgb(25, 31, 38),
-                    overflowHovered ? SystemTheme.AccentBorder : Color.FromArgb(38, 47, 56));
-                SmallTextRenderer.DrawCentered(canvas, ">>", arrowX, Y + 17, AppButtonSize,
-                    Color.FromArgb(232, 237, 242));
+                    UiMetrics.TileRadius, ovBg,
+                    overflowHovered ? SystemTheme.AccentBorder : barBorder);
+                ModernFontAtlas.DrawTextCentered(canvas, ">>", arrowX, Y + 14, AppButtonSize,
+                    ModernFontSize.Small, primaryText, ovBg);
             }
 
             RenderSystemTray(canvas);
@@ -419,75 +426,68 @@ namespace ZonderqOS.GUI
 
         private void RenderSystemTray(Canvas canvas)
         {
-            // At <178px even the clock would cover the window switcher.
-            // The Start button and running applications take precedence.
             if (Width < 178)
                 return;
 
+            Color barBorder = SystemTheme.Border;
             if (Width >= 240)
             {
                 int trayX = Width - GetTrayWidth();
-                canvas.DrawLine(Color.FromArgb(48, 59, 70), trayX, Y + 7, trayX, Y + Height - 7);
+                canvas.DrawLine(barBorder, trayX, Y + 7, trayX, Y + Height - 7);
                 DrawNotificationTile(canvas, trayX + 9, 34);
 
                 if (GetTrayWidth() == TrayWidth && global::ZonderqOS.SystemSettings.ShowTrayStatus)
                 {
-                    DrawTrayTile(canvas, trayX + 47, 46, IconType.Network, "NET", cachedNetworkReady);
-                    DrawTrayTile(canvas, trayX + 97, 46, IconType.FileManager, cachedVolumeLabel, cachedVolumeCount > 0);
-                    DrawBatteryTile(canvas, trayX + 147, 40);
+                    DrawTrayTile(canvas, trayX + 47, 56, IconType.Network, "NET", cachedNetworkReady);
+                    DrawTrayTile(canvas, trayX + 107, 60, IconType.FileManager, cachedVolumeLabel, cachedVolumeCount > 0);
+                    DrawBatteryTile(canvas, trayX + 171, 42);
                 }
             }
 
             int clockX = Width - 78;
+            Color clockBg = clockHovered ? SystemTheme.SurfaceHover : SystemTheme.ButtonBackground;
             if (Width >= 240)
             {
-                canvas.DrawLine(Color.FromArgb(48, 59, 70), clockX - 10, Y + 7,
+                canvas.DrawLine(barBorder, clockX - 10, Y + 7,
                     clockX - 10, Y + Height - 7);
                 UiPainter.RoundedPanel(canvas, clockX - 4, Y + 5, 68, Height - 10,
-                    UiMetrics.TileRadius,
-                    clockHovered ? Color.FromArgb(36, 47, 58) : Color.FromArgb(22, 28, 35),
-                    clockHovered ? SystemTheme.AccentBorder : Color.FromArgb(40, 50, 62));
+                    UiMetrics.TileRadius, clockBg,
+                    clockHovered ? SystemTheme.AccentBorder : barBorder);
             }
 
             bool showSeconds = global::ZonderqOS.SystemSettings.ShowClockSeconds;
-            int timeWidth = showSeconds ? 47 : 29;
-            int timeX = clockX + System.Math.Max(0, (68 - timeWidth) / 2);
-            Color timeColor = Color.FromArgb(232, 237, 242);
+            Color timeColor = SystemTheme.PrimaryText;
+            Color dateColor = SystemTheme.MutedText;
 
             if (global::ZonderqOS.SystemSettings.ShowTaskbarDate)
             {
                 if (hasValidClockTime)
-                    SmallTextRenderer.DrawTime(canvas, cachedHour, cachedMinute, cachedSecond, showSeconds, timeX, Y + 12, timeColor);
+                    ModernFontAtlas.DrawTimeCentered(canvas, cachedHour, cachedMinute, cachedSecond, showSeconds,
+                        clockX - 2, Y + 7, 64, showSeconds ? ModernFontSize.Small : ModernFontSize.Body, timeColor, clockBg);
                 else
-                    SmallTextRenderer.DrawCentered(canvas, "--:--", clockX, Y + 12, 68, timeColor);
+                    ModernFontAtlas.DrawTextCentered(canvas, "--:--", clockX - 2, Y + 7, 64, ModernFontSize.Body, timeColor, clockBg);
 
                 if (cachedDay >= 0)
-                {
-                    int dateX = clockX + (68 - 29) / 2;
-                    Color dateColor = Color.FromArgb(132, 148, 162);
-                    SmallTextRenderer.DrawUInt2(canvas, (ulong)cachedDayNum, dateX, Y + 27, dateColor);
-                    SmallTextRenderer.DrawSingleChar(canvas, '.', dateX + 12, Y + 27, dateColor);
-                    SmallTextRenderer.DrawUInt2(canvas, (ulong)cachedMonthNum, dateX + 18, Y + 27, dateColor);
-                }
+                    ModernFontAtlas.DrawDateCentered(canvas, cachedDayNum, cachedMonthNum,
+                        clockX - 2, Y + 24, 64, ModernFontSize.Small, dateColor, clockBg);
                 else
-                {
-                    SmallTextRenderer.DrawCentered(canvas, "--.--", clockX, Y + 27, 68, Color.FromArgb(132, 148, 162));
-                }
+                    ModernFontAtlas.DrawTextCentered(canvas, "--.--", clockX - 2, Y + 24, 64, ModernFontSize.Small, dateColor, clockBg);
             }
             else
             {
                 if (hasValidClockTime)
-                    SmallTextRenderer.DrawTime(canvas, cachedHour, cachedMinute, cachedSecond, showSeconds, timeX, Y + 19, timeColor);
+                    ModernFontAtlas.DrawTimeCentered(canvas, cachedHour, cachedMinute, cachedSecond, showSeconds,
+                        clockX - 2, Y + 14, 64, showSeconds ? ModernFontSize.Small : ModernFontSize.Body, timeColor, clockBg);
                 else
-                    SmallTextRenderer.DrawCentered(canvas, "--:--", clockX, Y + 19, 68, timeColor);
+                    ModernFontAtlas.DrawTextCentered(canvas, "--:--", clockX - 2, Y + 14, 64, ModernFontSize.Body, timeColor, clockBg);
             }
 
-            // Windows / Zorin OS "Show Desktop" (Aero Peek) button at the right screen edge
+            // "Show Desktop" edge strip
             int peekX = Width - 8;
             if (Width >= 240)
             {
-                canvas.DrawLine(Color.FromArgb(48, 59, 70), peekX - 1, Y + 6, peekX - 1, Y + Height - 6);
-                Color peekBg = peekHovered ? SystemTheme.AccentSoft : Color.FromArgb(16, 21, 28);
+                canvas.DrawLine(barBorder, peekX - 1, Y + 6, peekX - 1, Y + Height - 6);
+                Color peekBg = peekHovered ? SystemTheme.AccentSoft : SystemTheme.TaskbarBackground;
                 canvas.DrawFilledRectangle(peekBg, peekX, Y + 2, 8, Height - 4);
                 if (peekHovered)
                     canvas.DrawFilledRectangle(SystemTheme.Accent, peekX + 5, Y + 6, 2, Height - 12);
@@ -499,68 +499,66 @@ namespace ZonderqOS.GUI
             int unread = global::ZonderqOS.NotificationService.UnreadCount;
             bool dnd = global::ZonderqOS.NotificationService.DoNotDisturb;
             Color background = notificationHovered
-                ? Color.FromArgb(40, 53, 64)
-                : unread > 0 ? SystemTheme.AccentSoft : Color.FromArgb(30, 35, 41);
+                ? SystemTheme.SurfaceHover
+                : unread > 0 ? SystemTheme.AccentSoft : SystemTheme.ButtonBackground;
             Color border = notificationHovered || unread > 0
                 ? SystemTheme.AccentBorder
-                : Color.FromArgb(49, 58, 67);
+                : SystemTheme.Border;
 
             UiPainter.RoundedPanel(canvas, x, Y + 6, width, Height - 12,
                 UiMetrics.TileRadius, background, border);
 
+            UiPainter.RoundedFill(canvas, x + 6, Y + 11, 20, 20, 4, SystemTheme.IconPlate);
             IconManager.DrawScaled(canvas, HasPendingUpdate ? IconType.Install : IconType.About, x + 8, Y + 13, 16, 16);
 
             if (unread > 0)
             {
                 int badgeX = x + width - 12;
                 int badgeY = Y + 7;
-                canvas.DrawFilledRectangle(dnd ? Color.FromArgb(176, 132, 62) : SystemTheme.Accent,
+                canvas.DrawFilledRectangle(dnd ? SystemTheme.Warning : SystemTheme.Accent,
                     badgeX, badgeY, 11, 11);
                 if (unread < 10)
                     SmallTextRenderer.DrawUInt(canvas, (ulong)unread, badgeX + 3, badgeY + 2, Color.White);
             }
             else if (dnd)
             {
-                canvas.DrawFilledRectangle(Color.FromArgb(224, 174, 76), x + width - 7, Y + 10, 3, 3);
+                canvas.DrawFilledRectangle(SystemTheme.Warning, x + width - 7, Y + 10, 3, 3);
             }
         }
 
         private void DrawTrayTile(Canvas canvas, int x, int width, IconType icon, string label, bool ready)
         {
-            Color background = ready ? Color.FromArgb(31, 48, 60) : Color.FromArgb(30, 35, 41);
-            Color border = ready ? SystemTheme.AccentBorder : Color.FromArgb(49, 58, 67);
-            Color indicator = ready ? Color.FromArgb(72, 173, 118) : Color.FromArgb(111, 119, 127);
+            Color background = ready ? SystemTheme.SurfaceSelected : SystemTheme.ButtonBackground;
+            Color border = ready ? SystemTheme.AccentBorder : SystemTheme.Border;
+            Color indicator = ready ? SystemTheme.Success : SystemTheme.MutedText;
 
             UiPainter.RoundedPanel(canvas, x, Y + 6, width, Height - 12,
                 UiMetrics.TileRadius, background, border);
+            UiPainter.RoundedFill(canvas, x + 4, Y + 11, 18, 18, 3, SystemTheme.IconPlate);
             IconManager.DrawScaled(canvas, icon, x + 6, Y + 13, 14, 14);
-            SmallTextRenderer.DrawClipped(canvas, label, x + 25, Y + 18,
-                System.Math.Max(8, width - 32), Color.FromArgb(207, 216, 224));
-            canvas.DrawFilledRectangle(indicator, x + width - 7, Y + 10, 3, 3);
+            ModernFontAtlas.DrawTextClipped(canvas, label, x + 24, Y + 15,
+                System.Math.Max(8, width - 29), ModernFontSize.Small, SystemTheme.PrimaryText, background);
+            canvas.DrawFilledRectangle(indicator, x + width - 6, Y + 9, 3, 3);
         }
 
         private void DrawBatteryTile(Canvas canvas, int x, int width)
         {
-            Color background = Color.FromArgb(31, 48, 60);
-            Color border = SystemTheme.AccentBorder;
-            Color textCol = Color.FromArgb(207, 216, 224);
+            Color background = SystemTheme.ButtonBackground;
+            Color border = SystemTheme.Border;
+            Color textCol = SystemTheme.PrimaryText;
 
             UiPainter.RoundedPanel(canvas, x, Y + 6, width, Height - 12,
                 UiMetrics.TileRadius, background, border);
 
-            // Battery body (11x7 px)
             int bx = x + 5;
             int by = Y + 17;
-            canvas.DrawFilledRectangle(Color.FromArgb(90, 105, 120), bx, by, 11, 7);
-            canvas.DrawFilledRectangle(Color.FromArgb(20, 25, 30), bx + 1, by + 1, 9, 5);
-            // Positive terminal (1x3 px)
-            canvas.DrawFilledRectangle(Color.FromArgb(90, 105, 120), bx + 11, by + 2, 1, 3);
-            // Green charge fill (7x3 px)
-            canvas.DrawFilledRectangle(Color.FromArgb(72, 173, 118), bx + 2, by + 2, 7, 3);
+            canvas.DrawFilledRectangle(SystemTheme.MutedText, bx, by, 11, 7);
+            canvas.DrawFilledRectangle(background, bx + 1, by + 1, 9, 5);
+            canvas.DrawFilledRectangle(SystemTheme.MutedText, bx + 11, by + 2, 1, 3);
+            canvas.DrawFilledRectangle(SystemTheme.Success, bx + 2, by + 2, 7, 3);
 
-            // Text "AC"
-            SmallTextRenderer.DrawClipped(canvas, "AC", x + 19, Y + 18,
-                System.Math.Max(8, width - 20), textCol);
+            ModernFontAtlas.DrawTextClipped(canvas, "AC", x + 19, Y + 15,
+                System.Math.Max(8, width - 21), ModernFontSize.Small, textCol, background);
         }
 
         public void UpdateInteractions(int mouseX, int mouseY, bool isClicked, bool wasClicked)

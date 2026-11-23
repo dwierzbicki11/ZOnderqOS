@@ -3,12 +3,18 @@ using System;
 namespace ZonderqOS.SystemCore
 {
     /// <summary>
-    /// Immutable compile-time and boot-time identity of the executing ZonderqOS kernel.
-    /// This metadata is compiled directly into the binary assembly and cannot be falsified
-    /// by modifying files on disk such as /etc/os-release.
+    /// Single source of truth for ZonderqOS version, release channel, build number, and runtime slot.
+    /// - DisplayVersion ("v2.0.0-alfa") is the ZonderqOS Alpha release line displayed across GUI/About/Sysinfo.
+    /// - KernelVersion ("1.0.2") and KernelBuild (3120) preserve wire/manifest compatibility with existing
+    ///   OTA manifests and historical update records without overwriting history.
     /// </summary>
     public static class KernelBuildInfo
     {
+        public const string ProductName = "ZonderqOS";
+        public const string ReleaseChannel = "Alpha";
+        public const string DisplayVersion = "v2.0.0-alfa";
+        public const string DisplayTitle = "ZonderqOS v2.0.0-alfa";
+
         public const string KernelVersion = "1.0.2";
         public const int KernelBuild = 3120;
         #if ZONDERQ_ARCH_ARM64
@@ -17,8 +23,8 @@ namespace ZonderqOS.SystemCore
         public const string Architecture = "x86_64";
 #endif
         public const string CosmosVersion = "Cosmos 3.0.99 Native Core";
-        public const string GitCommit = "3f48d33e";
-        public const string CompileTimestamp = "2026-11-08 17:35:00 UTC";
+        public const string GitCommit = "3693a39a";
+        public const string CompileTimestamp = "2026-11-23 15:45:00 UTC";
         public const string KernelBinaryName = "ZonderqOS.elf";
 
         /// <summary>
@@ -38,9 +44,19 @@ namespace ZonderqOS.SystemCore
         /// </summary>
         public static bool IsHealthyAndConfirmed { get; internal set; } = false;
 
+        public static string GetBuildBadge()
+        {
+            return $"{DisplayTitle} (Build {KernelBuild})";
+        }
+
+        public static string GetKernelSubtitle()
+        {
+            return $"Kernel {KernelVersion} - {CosmosVersion} [{Architecture}]";
+        }
+
         public static string GetSummary()
         {
-            return $"ZonderqOS Gen3 {KernelVersion} (Build {KernelBuild}) [{Architecture}] - {CosmosVersion}";
+            return $"{DisplayTitle} / Kernel {KernelVersion} (Build {KernelBuild}) [{Architecture}] - {CosmosVersion}";
         }
     }
 }

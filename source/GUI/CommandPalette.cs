@@ -21,14 +21,14 @@ namespace ZonderqOS.GUI
         private const int FooterHeight = 34;
         private const int DesktopTaskbarHeight = 44;
 
-        private static readonly Color Surface = Color.FromArgb(20, 25, 31);
-        private static readonly Color Header = Color.FromArgb(27, 34, 41);
-        private static readonly Color SearchSurface = Color.FromArgb(16, 21, 26);
-        private static readonly Color Row = Color.FromArgb(27, 34, 41);
-        private static readonly Color RowSelected = Color.FromArgb(38, 57, 73);
-        private static readonly Color Border = Color.FromArgb(64, 76, 88);
-        private static readonly Color Text = Color.FromArgb(234, 239, 244);
-        private static readonly Color Muted = Color.FromArgb(134, 150, 165);
+        private static Color Surface => SystemTheme.WindowBackground;
+        private static Color Header => SystemTheme.WindowTitlebar;
+        private static Color SearchSurface => SystemTheme.InputBackground;
+        private static Color Row => SystemTheme.SurfaceElevated;
+        private static Color RowSelected => SystemTheme.SurfaceSelected;
+        private static Color Border => SystemTheme.Border;
+        private static Color Text => SystemTheme.PrimaryText;
+        private static Color Muted => SystemTheme.MutedText;
 
         private readonly AppRegistry registry;
         private readonly int[] resultIndices;
@@ -243,12 +243,13 @@ namespace ZonderqOS.GUI
                 System.Math.Max(1, (Width - 26) * (8 - openingFrames) / 8), 2);
             if (openingFrames > 0)
                 openingFrames--;
+            UiPainter.RoundedFill(canvas, X + 14, Y + 11, 30, 30, 6, SystemTheme.IconPlate);
             IconManager.DrawScaled(canvas, IconType.Search, X + 16, Y + 13, 26, 26);
-            SmallTextRenderer.Draw(canvas, "COMMAND PALETTE", X + 54, Y + 14, Text);
+            UiTypography.Subheading(canvas, "Command Palette", X + 54, Y + 8, 220, Text, Header);
             if (Width >= 500)
             {
-                SmallTextRenderer.Draw(canvas, "ALT+SPACE", X + Width - 82, Y + 14, Muted);
-                SmallTextRenderer.Draw(canvas, "LAUNCH APP BY NAME OR ID", X + 54, Y + 32, Muted);
+                ModernFontAtlas.DrawTextRight(canvas, "Alt+Space", X + Width - 16, Y + 12, 90, ModernFontSize.Small, Muted, Header);
+                ModernFontAtlas.DrawTextClipped(canvas, "Launch application by name or ID", X + 54, Y + 30, 260, ModernFontSize.Small, Muted, Header);
             }
         }
 
@@ -261,15 +262,15 @@ namespace ZonderqOS.GUI
                 UiMetrics.ButtonRadius, SearchSurface,
                 string.IsNullOrEmpty(query) ? Border : SystemTheme.AccentBorder);
 
-            string display = string.IsNullOrEmpty(query) ? "Type e.g. terminal, settings, disk..." : query;
+            string display = string.IsNullOrEmpty(query) ? "Type e.g. terminal, settings, file, theme..." : query;
             Color color = string.IsNullOrEmpty(query) ? Muted : Text;
-            SmallTextRenderer.DrawClipped(canvas, display, x + 13, y + 15,
-                System.Math.Max(40, width - 42), color);
+            ModernFontAtlas.DrawTextClipped(canvas, display, x + 13, y + 10,
+                System.Math.Max(40, width - 42), ModernFontSize.Body, color, SearchSurface);
 
             if (!string.IsNullOrEmpty(query))
             {
-                int caretX = x + 13 + System.Math.Min(SmallTextRenderer.Width(query) + 4, width - 22);
-                canvas.DrawFilledRectangle(SystemTheme.Accent, caretX, y + 10, 1, 17);
+                int caretX = x + 13 + System.Math.Min(ModernFontAtlas.MeasureWidth(query, ModernFontSize.Body) + 3, width - 22);
+                canvas.DrawFilledRectangle(SystemTheme.Accent, caretX, y + 10, 2, 16);
             }
         }
 
@@ -278,7 +279,7 @@ namespace ZonderqOS.GUI
             int listY = Y + HeaderHeight + SearchHeight + 20;
             if (resultCount == 0)
             {
-                SmallTextRenderer.Draw(canvas, "NO MATCHING APPLICATIONS", X + 20, listY + 18, Muted);
+                ModernFontAtlas.DrawText(canvas, "No matching applications", X + 20, listY + 14, ModernFontSize.Body, Muted, Surface);
                 return;
             }
 
@@ -294,31 +295,31 @@ namespace ZonderqOS.GUI
 
                 int y = listY + row * resultRowHeight;
                 bool selected = resultIndex == selectedIndex;
+                Color rbg = selected ? RowSelected : Row;
                 UiPainter.RoundedPanel(canvas, X + 14, y, Width - 28,
                     System.Math.Max(1, resultRowHeight - 4),
-                    UiMetrics.TileRadius, selected ? RowSelected : Row,
+                    UiMetrics.TileRadius, rbg,
                     selected ? SystemTheme.AccentBorder : Border);
                 if (selected)
                     canvas.DrawFilledRectangle(SystemTheme.Accent, X + 14, y + 5, 3,
                         System.Math.Max(1, resultRowHeight - 14));
 
                 int iconSize = System.Math.Min(24, System.Math.Max(1, resultRowHeight - 12));
-                IconManager.DrawScaled(canvas, app.Icon, X + 27, y + 5, iconSize, iconSize);
-                int nameY = y + (resultRowHeight >= 42 ? 10 : 7);
-                SmallTextRenderer.DrawClipped(canvas, app.Name, X + 64, nameY,
+                UiPainter.RoundedFill(canvas, X + 25, y + 4, iconSize + 4, iconSize + 4, 4, SystemTheme.IconPlate);
+                IconManager.DrawScaled(canvas, app.Icon, X + 27, y + 6, iconSize, iconSize);
+                int nameY = y + (resultRowHeight >= 42 ? 6 : 5);
+                ModernFontAtlas.DrawTextClipped(canvas, app.Name, X + 62, nameY,
                     System.Math.Max(1, Width - (Width >= 620 ? 240 : 90)),
-                    selected ? Text : Color.FromArgb(218, 225, 232));
+                    ModernFontSize.Body, selected ? Text : SystemTheme.SecondaryText, rbg);
                 if (resultRowHeight >= 42 && Width >= 540)
-                    SmallTextRenderer.DrawClipped(canvas, app.Description, X + 64, y + 27,
-                        System.Math.Max(1, Width - 110), Muted);
+                    ModernFontAtlas.DrawTextClipped(canvas, app.Description, X + 62, y + 25,
+                        System.Math.Max(1, Width - 110), ModernFontSize.Small, Muted, rbg);
 
                 if (Width >= 620)
                 {
                     string idText = app.Id ?? string.Empty;
-                    int idWidth = SmallTextRenderer.Width(idText);
-                    SmallTextRenderer.DrawClipped(canvas, idText,
-                        X + Width - 30 - System.Math.Min(150, idWidth), y + 18, 150,
-                        selected ? SystemTheme.Accent : Muted);
+                    ModernFontAtlas.DrawTextRight(canvas, idText, X + Width - 26, y + 14, 150,
+                        ModernFontSize.Small, selected ? SystemTheme.Accent : Muted, rbg);
                 }
             }
         }
@@ -327,10 +328,10 @@ namespace ZonderqOS.GUI
         {
             int y = Y + Height - FooterHeight;
             canvas.DrawLine(Border, X + 1, y, X + Width - 2, y);
-            SmallTextRenderer.Draw(canvas, Width >= 600
-                ? "UP/DOWN SELECT   ENTER LAUNCH   DELETE CLEAR   ESC CLOSE"
-                : "UP/DOWN  ENTER  ESC", X + 18, y + 13, Muted);
-            SmallTextRenderer.DrawUInt(canvas, (ulong)resultCount, X + Width - 34, y + 13, Text);
+            ModernFontAtlas.DrawText(canvas, Width >= 600
+                ? "Up/Down Select  |  Enter Launch  |  Delete Clear  |  Esc Close"
+                : "Up/Down  Enter  Esc", X + 18, y + 9, ModernFontSize.Small, Muted, Surface);
+            ModernFontAtlas.DrawUInt(canvas, (ulong)resultCount, "", X + Width - 34, y + 9, ModernFontSize.Small, Text, Surface);
         }
 
         private void MoveSelection(int delta)

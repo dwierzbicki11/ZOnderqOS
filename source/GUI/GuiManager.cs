@@ -164,9 +164,9 @@ namespace ZonderqOS.GUI
                 {
                     global::ZonderqOS.NotificationService.Post(
                         global::ZonderqOS.NotificationKind.Success,
-                        "UPDATE",
-                        "ZOnderqOS " + curVer,
-                        "System updated! Check out the new applications and release notes.");
+                        "SYSTEM",
+                        ZonderqOS.SystemCore.KernelBuildInfo.DisplayTitle,
+                        "ZonderqOS Gen3 desktop ready (Build " + ZonderqOS.SystemCore.KernelBuildInfo.KernelBuild + ").");
                 }
 
                 if (global::ZonderqOS.Disk.IsLiveSession)
@@ -310,6 +310,21 @@ namespace ZonderqOS.GUI
                         if (notificationCenter != null && notificationCenter.Visible)
                         {
                             notificationCenter.HandleKeyboard(key);
+                            continue;
+                        }
+
+                        if (key.Key == ConsoleKeyEx.LWin ||
+                            (key.Key == ConsoleKeyEx.Escape && (key.Modifiers & ConsoleModifiers.Control) != 0 && (key.Modifiers & ConsoleModifiers.Shift) == 0))
+                        {
+                            bool opening = !startMenu.Visible;
+                            startMenu.Visible = opening;
+                            if (opening)
+                            {
+                                startMenu.ResetSearch();
+                                commandPalette?.Close();
+                                notificationCenter?.Close();
+                                if (desktopContextMenu != null) desktopContextMenu.Visible = false;
+                            }
                             continue;
                         }
 
@@ -1974,17 +1989,23 @@ namespace ZonderqOS.GUI
                 canvas.DrawFilledRectangle(background, 0, 0, deskW, deskH);
             }
 
-            // Desktop Watermark & OS Build Status Badge (pre-cached to eliminate per-frame allocations)
+            // Desktop Watermark & OS Build Status Badge (single source of truth: KernelBuildInfo)
             if (cachedWatermarkBuild == null)
             {
-                string curVer = global::ZonderqOS.SystemCore.Updates.UpdateManager.CurrentVersion;
-                string curBuild = global::ZonderqOS.SystemCore.Updates.UpdateManager.CurrentBuild;
-                cachedWatermarkBuild = "ZOnderqOS v2.0.0-alfa - Build " + curBuild;
-                cachedWatermarkVersion = "Version " + curVer + " - Cosmos 3.0.99 x64 Native";
+                cachedWatermarkBuild = ZonderqOS.SystemCore.KernelBuildInfo.GetBuildBadge();
+                cachedWatermarkVersion = ZonderqOS.SystemCore.KernelBuildInfo.GetKernelSubtitle();
             }
 
-            SmallTextRenderer.Draw(canvas, cachedWatermarkBuild, deskW - 275, deskH - 34, Color.FromArgb(70, 225, 120));
-            SmallTextRenderer.Draw(canvas, cachedWatermarkVersion, deskW - 275, deskH - 18, Color.FromArgb(170, 195, 220));
+            Color wmBg = SystemTheme.Surface;
+            int wmW = 292;
+            int wmH = 42;
+            int wmX = System.Math.Max(8, deskW - wmW - 14);
+            int wmY = System.Math.Max(8, deskH - wmH - 12);
+            UiPainter.RoundedPanel(canvas, wmX, wmY, wmW, wmH, UiMetrics.TileRadius, wmBg, SystemTheme.Border);
+            ModernFontAtlas.DrawTextClipped(canvas, cachedWatermarkBuild, wmX + 10, wmY + 6, wmW - 20,
+                ModernFontSize.Small, SystemTheme.Accent, wmBg);
+            ModernFontAtlas.DrawTextClipped(canvas, cachedWatermarkVersion, wmX + 10, wmY + 22, wmW - 20,
+                ModernFontSize.Small, SystemTheme.MutedText, wmBg);
         }
 
         private void RenderShutdownScreen()

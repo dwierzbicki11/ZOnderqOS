@@ -33,17 +33,17 @@ namespace ZonderqOS.GUI
         }
 
         private static readonly string[] FilterLabels = { "ALL", "UNREAD", "IMPORTANT" };
-        private static readonly Color Background = Color.FromArgb(20, 25, 31);
-        private static readonly Color Header = Color.FromArgb(27, 34, 42);
-        private static readonly Color Panel = Color.FromArgb(30, 37, 45);
-        private static readonly Color PanelHover = Color.FromArgb(39, 50, 61);
-        private static readonly Color PanelUnread = Color.FromArgb(33, 47, 59);
-        private static readonly Color Border = Color.FromArgb(58, 70, 82);
-        private static readonly Color Text = Color.FromArgb(233, 238, 243);
-        private static readonly Color Muted = Color.FromArgb(133, 149, 163);
-        private static readonly Color Good = Color.FromArgb(78, 185, 126);
-        private static readonly Color Warning = Color.FromArgb(224, 174, 76);
-        private static readonly Color Danger = Color.FromArgb(215, 86, 91);
+        private static Color Background => SystemTheme.NotificationBackground;
+        private static Color Header => SystemTheme.WindowTitlebar;
+        private static Color Panel => SystemTheme.SurfaceElevated;
+        private static Color PanelHover => SystemTheme.SurfaceHover;
+        private static Color PanelUnread => SystemTheme.SurfaceSelected;
+        private static Color Border => SystemTheme.Border;
+        private static Color Text => SystemTheme.PrimaryText;
+        private static Color Muted => SystemTheme.MutedText;
+        private static Color Good => SystemTheme.Success;
+        private static Color Warning => SystemTheme.Warning;
+        private static Color Danger => SystemTheme.Error;
 
         private readonly int[] visibleOffsets = new int[NotificationService.Capacity];
         private readonly int screenWidth;
@@ -54,8 +54,6 @@ namespace ZonderqOS.GUI
         private int filter;
         private int visibleCount;
         private int selectedIndex;
-        // Keep the selected notification stable when a new toast arrives.
-        // A cached newest-offset is not a stable identity: new posts shift it.
         private ulong selectedNotificationId;
         private int offset;
         private int hoveredFilter = -1;
@@ -63,36 +61,39 @@ namespace ZonderqOS.GUI
         private int hoveredDismissRow = -1;
         private int hoveredAction = -1;
         private bool toastHovered;
+        private bool toastCloseHovered;
+        private ulong lastToastId;
+        private int toastSlideFrames;
         private int openingFrames;
 
-        // Preserve the 462px layout at normal resolutions, but keep the panel
-        // entirely inside smaller framebuffers instead of using a negative X.
+        // Compact non-intrusive Notification Center and Toast geometry (Stage 6)
         private static int PanelWidth(int screenWidth)
         {
-            return System.Math.Min(462, System.Math.Max(1, screenWidth - 20));
+            return System.Math.Min(396, System.Math.Max(1, screenWidth - 20));
         }
 
         private int ToastWidth
         {
-            get { return System.Math.Min(414, System.Math.Max(1, screenWidth - 24)); }
+            get
+            {
+                int cap = screenWidth < 960 ? 268 : 312;
+                return System.Math.Min(cap, System.Math.Max(1, screenWidth - 24));
+            }
         }
 
         private int ToastX
         {
-            get { return System.Math.Max(0, screenWidth - ToastWidth - 18); }
+            get { return System.Math.Max(0, screenWidth - ToastWidth - 14); }
         }
 
-        // A 98px toast fits a normal desktop, but not a 120px firmware mode.
-        // Reserve the taskbar even when the entire usable desktop is shorter
-        // than the notification. Hit-testing must use the painted height.
         private int ToastHeight
         {
-            get { return System.Math.Min(98, System.Math.Max(0, screenHeight - taskbarHeight)); }
+            get { return System.Math.Min(68, System.Math.Max(0, screenHeight - taskbarHeight)); }
         }
 
         private int ToastY
         {
-            get { return System.Math.Max(0, screenHeight - taskbarHeight - ToastHeight - 18); }
+            get { return System.Math.Max(0, screenHeight - taskbarHeight - ToastHeight - 12); }
         }
 
         public NotificationCenter(int screenWidth, int screenHeight, int taskbarHeight)
@@ -276,6 +277,7 @@ namespace ZonderqOS.GUI
         public bool UpdateInteractions(int mouseX, int mouseY, bool isClicked, bool wasClicked)
         {
             toastHovered = false;
+            toastCloseHovered = false;
 
             if (!Visible)
             {
@@ -286,11 +288,18 @@ namespace ZonderqOS.GUI
                 if (!NotificationService.TryGetActiveToast(out toast))
                     return false;
 
+                int closeX = ToastX + ToastWidth - 26;
+                int closeY = ToastY + 6;
+                toastCloseHovered = ToastWidth >= 120 && ToastHeight >= 36 &&
+                    Hit(mouseX, mouseY, closeX, closeY, 20, 20);
                 toastHovered = Hit(mouseX, mouseY, ToastX, ToastY, ToastWidth, ToastHeight);
+                if (toastCloseHovered && isClicked && !wasClicked)
+                {
+                    NotificationService.Dismiss(toast.Id);
+                    return true;
+                }
                 if (toastHovered && isClicked && !wasClicked)
                 {
-                    // Open through the same path as the keyboard/taskbar so
-                    // selection, animation and cached notifications stay in sync.
                     NotificationService.MarkRead(toast.Id);
                     Toggle();
                     return true;
@@ -550,47 +559,46 @@ namespace ZonderqOS.GUI
                 bool unread = !entry.IsRead;
                 Color background = unread ? PanelUnread : hovered ? PanelHover : Panel;
                 if (selected)
-                    background = Color.FromArgb(38, 54, 66);
+                    background = SystemTheme.SurfaceSelected;
 
                 UiPainter.RoundedPanel(canvas, cardX, cy, cardWidth, CardHeight,
                     UiMetrics.TileRadius, background,
                     selected || hovered ? SystemTheme.AccentBorder : Border);
                 Color kindColor = KindColor(entry.Kind);
-                canvas.DrawFilledRectangle(kindColor, cardX, cy + 6, 3, CardHeight - 12);
+                canvas.DrawFilledRectangle(kindColor, cardX + 1, cy + 6, 3, CardHeight - 12);
                 if (cardWidth >= 94)
+                {
+                    UiPainter.RoundedFill(canvas, cardX + 12, cy + 13, 28, 28, 5, SystemTheme.IconPlate);
                     IconManager.DrawScaled(canvas, KindIcon(entry.Kind), cardX + 14, cy + 15, 24, 24);
+                }
 
-                // Narrow cards cannot fit the standard title/source columns.
-                // Guard text clips before calling the Cosmos font renderer.
-                Color titleColor = unread ? Text : Color.FromArgb(194, 204, 213);
+                Color titleColor = unread ? Text : SystemTheme.SecondaryText;
                 if (cardWidth > 118)
-                    SmallTextRenderer.DrawClipped(canvas, entry.Title, cardX + 50, cy + 13,
-                        cardWidth - 118, titleColor);
+                    ModernFontAtlas.DrawTextClipped(canvas, entry.Title, cardX + 50, cy + 10,
+                        cardWidth - 118, ModernFontSize.Body, titleColor, background);
                 else if (cardWidth > 20)
-                    SmallTextRenderer.DrawClipped(canvas, entry.Title, cardX + 8, cy + 45,
-                        cardWidth - 16, titleColor);
+                    ModernFontAtlas.DrawTextClipped(canvas, entry.Title, cardX + 8, cy + 44,
+                        cardWidth - 16, ModernFontSize.Small, titleColor, background);
                 if (cardWidth > 118)
-                    SmallTextRenderer.DrawClipped(canvas, entry.Message, cardX + 50, cy + 34,
-                        cardWidth - 68, Muted);
+                    ModernFontAtlas.DrawTextClipped(canvas, entry.Message, cardX + 50, cy + 32,
+                        cardWidth - 68, ModernFontSize.Small, Muted, background);
                 if (cardWidth > 155)
-                    SmallTextRenderer.DrawClipped(canvas, entry.Source, cardX + 50, cy + 56,
-                        cardWidth - 155, kindColor);
+                    ModernFontAtlas.DrawTextClipped(canvas, entry.Source, cardX + 50, cy + 54,
+                        cardWidth - 155, ModernFontSize.Small, kindColor, background);
                 if (cardWidth >= 110)
-                    SmallTextRenderer.Draw(canvas, entry.TimeText, cardX + cardWidth - 86, cy + 56, Muted);
+                    ModernFontAtlas.DrawTextRight(canvas, entry.TimeText, cardX + cardWidth - 12, cy + 54, 72, ModernFontSize.Small, Muted, background);
 
-                // A 24px dismiss button needs 11px of right inset and
-                // enough left inset to stay inside the card. Compact cards
-                // remain readable/selectable without an off-card delete hitbox.
                 if (cardWidth >= 46)
                 {
                     int dismissX = cardX + cardWidth - 35;
                     int dismissY = cy + 9;
                     bool dismissHover = hoveredDismissRow == row;
+                    Color dismissBg = dismissHover ? Danger : SystemTheme.ButtonBackground;
                     UiPainter.RoundedPanel(canvas, dismissX, dismissY, 24, 24,
-                        UiMetrics.TileRadius,
-                        dismissHover ? Color.FromArgb(68, 43, 48) : Color.FromArgb(34, 40, 47),
-                        dismissHover ? Danger : Border);
-                    IconManager.DrawScaled(canvas, IconType.Close, dismissX + 5, dismissY + 5, 14, 14);
+                        UiMetrics.TileRadius, dismissBg, dismissHover ? Danger : Border);
+                    Color xFg = dismissHover ? Color.White : Muted;
+                    canvas.DrawLine(xFg, dismissX + 7, dismissY + 7, dismissX + 17, dismissY + 17);
+                    canvas.DrawLine(xFg, dismissX + 17, dismissY + 7, dismissX + 7, dismissY + 17);
                 }
 
                 if (unread)
@@ -659,42 +667,79 @@ namespace ZonderqOS.GUI
         {
             NotificationEntry entry;
             if (!NotificationService.TryGetActiveToast(out entry))
+            {
+                lastToastId = 0;
+                toastSlideFrames = 0;
                 return;
+            }
 
-            int x = ToastX;
-            int y = ToastY;
+            if (entry.Id != lastToastId)
+            {
+                lastToastId = entry.Id;
+                toastSlideFrames = 6;
+                UiAnimator.RequestFrames(6);
+            }
+
             int width = ToastWidth;
             int height = ToastHeight;
             if (width < 8 || height < 8)
                 return;
-            Color kindColor = KindColor(entry.Kind);
 
-            // Avoid shadows spilling into the taskbar or off a tiny screen.
+            int slidePx = toastSlideFrames > 0 ? toastSlideFrames * 8 : 0;
+            if (toastSlideFrames > 0)
+                toastSlideFrames--;
+
+            int maxSlide = System.Math.Max(0, screenWidth - ToastX - width);
+            if (slidePx > maxSlide)
+                slidePx = maxSlide;
+
+            int x = ToastX + slidePx;
+            int y = ToastY;
+            Color kindColor = KindColor(entry.Kind);
+            Color toastBg = toastHovered ? PanelHover : Background;
+
             if (x >= UiMetrics.MenuRadius && y >= UiMetrics.MenuRadius &&
                 (long)x + width + UiMetrics.MenuRadius <= screenWidth &&
                 (long)y + height + UiMetrics.MenuRadius <= screenHeight - taskbarHeight)
-                UiPainter.Shadow(canvas, x, y, width, height, UiMetrics.MenuRadius);
-            UiPainter.RoundedPanel(canvas, x, y, width, height, UiMetrics.MenuRadius,
-                toastHovered ? PanelHover : Header,
-                toastHovered ? SystemTheme.AccentBorder : Border);
+                UiPainter.Shadow(canvas, x, y, width, height, UiMetrics.TileRadius);
+            UiPainter.RoundedPanel(canvas, x, y, width, height, UiMetrics.TileRadius,
+                toastBg, toastHovered ? SystemTheme.AccentBorder : Border);
             if (height > 14)
-                canvas.DrawFilledRectangle(kindColor, x, y + 7, 4, height - 14);
-            // Compact toasts omit metadata rather than passing a negative
-            // clip width into the Cosmos text renderer.
-            bool showIcon = width >= 108 && height >= 48;
+                canvas.DrawFilledRectangle(kindColor, x + 1, y + 8, 3, height - 16);
+
+            bool showIcon = width >= 120 && height >= 42;
             if (showIcon)
-                IconManager.DrawScaled(canvas, KindIcon(entry.Kind), x + 16, y + 17, 28, 28);
-            int textX = showIcon ? x + 57 : x + 10;
-            int titleWidth = showIcon ? width - 92 : width - 20;
-            int messageWidth = showIcon ? width - 75 : width - 20;
-            if (titleWidth > 0 && height >= 28)
-                SmallTextRenderer.DrawClipped(canvas, entry.Title, textX, y + 17, titleWidth, Text);
-            if (messageWidth > 0 && height >= 52)
-                SmallTextRenderer.DrawClipped(canvas, entry.Message, textX, y + 40, messageWidth, Muted);
-            if (width > 150 && height >= 76)
-                SmallTextRenderer.DrawClipped(canvas, entry.Source, x + 57, y + 66, width - 150, kindColor);
-            if (width >= 110 && height >= 76)
-                SmallTextRenderer.Draw(canvas, entry.TimeText, x + width - 71, y + 66, Muted);
+            {
+                UiPainter.RoundedFill(canvas, x + 10, y + 12, 24, 24, 4, SystemTheme.IconPlate);
+                IconManager.DrawScaled(canvas, KindIcon(entry.Kind), x + 12, y + 14, 20, 20);
+            }
+
+            int textX = showIcon ? x + 42 : x + 10;
+            int titleWidth = showIcon ? width - 74 : width - 20;
+            int messageWidth = showIcon ? width - 54 : width - 20;
+            if (titleWidth > 0 && height >= 24)
+                ModernFontAtlas.DrawTextClipped(canvas, entry.Title, textX, y + 9, titleWidth, ModernFontSize.Body, Text, toastBg);
+            if (messageWidth > 0 && height >= 44)
+                ModernFontAtlas.DrawTextClipped(canvas, entry.Message, textX, y + 29, messageWidth, ModernFontSize.Small, Muted, toastBg);
+            if (width >= 140 && height >= 60)
+            {
+                ModernFontAtlas.DrawTextClipped(canvas, entry.Source, textX, y + 48, Math.Max(20, width - 118), ModernFontSize.Small, kindColor, toastBg);
+                int unread = NotificationService.UnreadCount;
+                string rightMeta = unread > 1 ? ("+" + (unread - 1) + "  " + entry.TimeText) : entry.TimeText;
+                ModernFontAtlas.DrawTextRight(canvas, rightMeta, x + width - 10, y + 48, 76, ModernFontSize.Small, Muted, toastBg);
+            }
+
+            // Dedicated manual dismiss button on toast
+            if (width >= 120 && height >= 36)
+            {
+                int cx = x + width - 26;
+                int cy = y + 6;
+                Color closeBg = toastCloseHovered ? Danger : SystemTheme.ButtonBackground;
+                UiPainter.RoundedPanel(canvas, cx, cy, 20, 20, 4, closeBg, toastCloseHovered ? Danger : Border);
+                Color xFg = toastCloseHovered ? Color.White : Muted;
+                canvas.DrawLine(xFg, cx + 6, cy + 6, cx + 14, cy + 14);
+                canvas.DrawLine(xFg, cx + 14, cy + 6, cx + 6, cy + 14);
+            }
         }
 
         private void UpdateHover(int mouseX, int mouseY)
