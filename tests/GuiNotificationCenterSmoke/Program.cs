@@ -69,8 +69,42 @@ namespace ZonderqOS.GUI
     internal static class SystemTheme
     {
         public static readonly Color Accent = Color.Blue;
+        public static readonly Color AccentHover = Color.CornflowerBlue;
         public static readonly Color AccentSoft = Color.DarkBlue;
         public static readonly Color AccentBorder = Color.Blue;
+        public static readonly Color NotificationBackground = Color.FromArgb(18, 24, 34);
+        public static readonly Color WindowTitlebar = Color.FromArgb(24, 32, 44);
+        public static readonly Color WindowBorder = Color.FromArgb(50, 62, 80);
+        public static readonly Color Border = Color.FromArgb(50, 62, 80);
+        public static readonly Color SurfaceElevated = Color.FromArgb(28, 36, 48);
+        public static readonly Color SurfaceHover = Color.FromArgb(36, 46, 62);
+        public static readonly Color SurfaceSelected = Color.FromArgb(32, 54, 88);
+        public static readonly Color ButtonBackground = Color.FromArgb(36, 46, 62);
+        public static readonly Color IconPlate = Color.FromArgb(24, 32, 44);
+        public static readonly Color IconPlateBorder = Color.FromArgb(64, 78, 98);
+        public static readonly Color PrimaryText = Color.White;
+        public static readonly Color SecondaryText = Color.LightGray;
+        public static readonly Color MutedText = Color.Gray;
+        public static readonly Color Success = Color.Green;
+        public static readonly Color Warning = Color.Orange;
+        public static readonly Color Error = Color.Red;
+    }
+
+    internal enum ModernFontSize { Small = 0, Body = 1, Heading = 2, Display = 3 }
+
+    internal static class ModernFontAtlas
+    {
+        public static int MeasureWidth(string text, ModernFontSize size = ModernFontSize.Body) => (text ?? "").Length * 7;
+        public static void DrawText(Cosmos.Kernel.System.Graphics.Canvas canvas, string text, int x, int y, ModernFontSize size, Color fg, Color bg) { }
+        public static void DrawTextClipped(Cosmos.Kernel.System.Graphics.Canvas canvas, string text, int x, int y, int width, ModernFontSize size, Color fg, Color bg)
+        {
+            if (width <= 0 || x < 0 || (long)x + width > canvas.ScreenWidth)
+                throw new InvalidOperationException("Notification text clip outside screen: x=" + x + " width=" + width + " screen=" + canvas.ScreenWidth);
+            SmallTextRenderer.Clips.Add((text, x, y, width));
+        }
+        public static void DrawTextCentered(Cosmos.Kernel.System.Graphics.Canvas canvas, string text, int x, int y, int width, ModernFontSize size, Color fg, Color bg) { }
+        public static void DrawTextRight(Cosmos.Kernel.System.Graphics.Canvas canvas, string text, int x, int y, int width, ModernFontSize size, Color fg, Color bg) { }
+        public static void DrawUInt(Cosmos.Kernel.System.Graphics.Canvas canvas, ulong value, string suffix, int x, int y, ModernFontSize size, Color fg, Color bg) { }
     }
 
     internal static class UiMetrics
@@ -520,7 +554,8 @@ internal static class Program
             "taskbar close clears destructive footer hover");
 
         // An active toast may have been hovered while the panel was closed.
-        center.UpdateInteractions(380, 450, false, false);
+        // Stage 6 compact toast at 800x600 occupies X=518..786, Y=476..544.
+        center.UpdateInteractions(620, 500, false, false);
         Check((bool)toast.GetValue(center), "toast hover is tracked while closed");
         center.Toggle();
         Check(!(bool)toast.GetValue(center), "opening panel clears toast hover");

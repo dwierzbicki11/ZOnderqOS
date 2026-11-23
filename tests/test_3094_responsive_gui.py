@@ -645,7 +645,7 @@ class ResponsiveGui3094(unittest.TestCase):
         self.assertIn("if (width < 40)", source)
         self.assertIn("x + (width - 16) / 2", source)
         self.assertLess(source.index("if (width < 40)"),
-                        source.index("width - 34"))
+                        source.index("width - 32"))
         self.assertEqual((32 - 16) // 2, 8)
 
     def test_task_manager_short_window_nav_and_compact_process_list(self):
@@ -654,7 +654,7 @@ class ResponsiveGui3094(unittest.TestCase):
         self.assertIn("int listTop = ListTopForView;", manager)
         self.assertIn("int listY = Y + ListTopForView;", manager)
         self.assertIn("scrollBar.Y = Y + ListTopForView + 2;", manager)
-        self.assertIn("if (CompactProcessLayout)\n            {\n                // Summary cards", manager)
+        self.assertIn("if (CompactProcessLayout)\n            {\n                RenderTable(canvas, x, width);", manager)
         self.assertIn("if (Height < 300)", manager)
         self.assertIn("int compactX = X + 6 + (page % 2) * 80;", manager)
         self.assertIn("int compactY = Y + NavTop + (page / 2) * 36;", manager)
@@ -802,7 +802,7 @@ class ResponsiveGui3094(unittest.TestCase):
             "button.Height = ToolsCardsHeight;",
             "Y + PinnedLabelY", "Y + ToolsLabelY",
             "button.Y + (CompactLayout ? 33 : 56)",
-            "button.Y + (CompactLayout ? 10 : 17)",
+            "button.Y + (CompactLayout ? 9 : 14)",
             "int toolWidth = Math.Max(60,",
             "int powerGap = Width < 480 ? 6 : 8;",
             "if (button.Width < 72)",
@@ -1649,7 +1649,7 @@ class ResponsiveGui3094(unittest.TestCase):
         self.assertIn("SmallTextRenderer.DrawClipped(", TYPOGRAPHY)
         self.assertNotIn("Substring(", TYPOGRAPHY)
         self.assertIn("UiTypography.Heading(", WINDOW)
-        self.assertIn("UiTypography.Heading(", SETTINGS)
+        self.assertIn("UiTypography.DisplayHeading(", SETTINGS)
         self.assertIn("UiPainter.RoundedPanel(", ABOUT)
         self.assertIn("UiPainter.RoundedPanel(", FILE_MANAGER)
         self.assertIn("UiPainter.RoundedPanel(", NOTEPAD)
@@ -1805,15 +1805,15 @@ class ResponsiveGui3094(unittest.TestCase):
         self.assertIn("if (width < 520)", table)
         self.assertIn("if (width < 520)", row)
         self.assertIn('app.ActivePage == 2 ? "PID / NAME" : "NAME"', table)
-        self.assertIn("int textWidth = Math.Max(1, width - nameOffset - 4);", row)
-        self.assertIn("SmallTextRenderer.DrawClipped(canvas, row.Name,", row)
-        self.assertIn("SmallTextRenderer.DrawClipped(canvas, row.State,", row)
+        self.assertIn("int textWidth = Math.Max(1, width - nameOffset - 6);", row)
+        self.assertIn("ModernFontAtlas.DrawTextClipped(canvas, row.Name,", row)
+        self.assertIn("ModernFontAtlas.DrawTextClipped(canvas, row.State,", row)
         self.assertLess(row.index("if (width < 520)"), row.index("int statusX = x + Math.Max(370, width - 240);"))
         footer = TASK_MANAGER.split("private void RenderFooter(Canvas canvas)", 1)[1]
         self.assertIn("if (width < 520)", footer)
-        self.assertIn("Math.Max(1, width - 16), Text);", footer)
+        self.assertIn("Math.Max(1, width - 16), ModernFontSize.Small, Text, PanelAlt);", footer)
         self.assertLess(footer.index("if (width < 520)"),
-                        footer.index('"F5 REFRESH   DEL END TASK"'))
+                        footer.index('"F5 Refresh  |  Del End Task"'))
 
         for window_width in (320, 400, 480, 640, 800, 1040):
             view_width = max(1, window_width - 20)
@@ -2418,7 +2418,7 @@ class CommandPaletteResponsiveTests(unittest.TestCase):
     def test_palette_compacts_details_in_narrow_mode(self):
         self.assertIn("if (resultRowHeight >= 42 && Width >= 540)", COMMAND_PALETTE)
         self.assertIn("if (Width >= 620)", COMMAND_PALETTE)
-        self.assertIn('"UP/DOWN  ENTER  ESC"', COMMAND_PALETTE)
+        self.assertIn('"Up/Down  Enter  Esc"', COMMAND_PALETTE)
         self.assertIn("System.Math.Max(1, resultRowHeight - 14)", COMMAND_PALETTE)
 
 
@@ -2701,7 +2701,7 @@ class CommandPaletteResponsiveTests(unittest.TestCase):
         self.assertIn("RebuildVisibleRows(null, -1, false);", TASK_MANAGER)
         self.assertIn("app.CanEndSelectedTask &&", toolbar)
         self.assertIn("!TaskManagerSelectionPolicy.IsVisible(", termination)
-        self.assertIn('"END TASK", IconType.Close, true, app.CanEndSelectedTask', TASK_MANAGER)
+        self.assertIn('"End Task", IconType.Close, true, app.CanEndSelectedTask', TASK_MANAGER)
 
         for count in (0, 1, 4, 20, 100):
             for visible in (0, 1, 4, 10):

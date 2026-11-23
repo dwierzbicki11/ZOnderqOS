@@ -166,11 +166,11 @@ class TinyTaskManagerViewTests(unittest.TestCase):
         self.assertIn("NavTop + row * 36 + 32 > Height", hit)
         self.assertIn("NavTop + (page / 2) * 36 + 32 > Height", draw)
         # Short labels must fit the same 76px compact navigation hitbox.
-        self.assertIn('page == 0 ? "PROC" : page == 1 ? "CPU"', draw)
-        self.assertIn('page == 2 ? "DET" : "SVC"', draw)
-        self.assertIn("compactX + 29, compactY + 12, 42", draw)
-        self.assertIn("SmallTextRenderer.DrawClipped(canvas, compactLabel", draw)
-        self.assertLessEqual(29 + 42, 76)
+        self.assertIn('page == 0 ? "Proc" : page == 1 ? "Perf"', draw)
+        self.assertIn('page == 2 ? "Det" : "Svc"', draw)
+        self.assertIn("compactX + 30, compactY + 9, 42", draw)
+        self.assertIn("ModernFontAtlas.DrawTextClipped(canvas, compactLabel", draw)
+        self.assertLessEqual(30 + 42, 76)
         self.assertIn("int paintedWidth = Math.Min(SidebarWidth, Width - 1);", sidebar)
         self.assertIn("if (Width < SidebarWidth || Height < 36)", sidebar)
         for height in range(1, 300):
@@ -282,11 +282,9 @@ class TinyTaskManagerViewTests(unittest.TestCase):
 
     def test_narrow_full_header_hides_overlapping_clock(self):
         header = section("private void RenderHeader(Canvas canvas)", "private void DrawButton(")
-        self.assertIn("if (refresh - clock >= 72)", header)
-        clock_draw_idx = (header.index("SmallTextRenderer.DrawTime(canvas, app.ClockHour")
-                          if "SmallTextRenderer.DrawTime(canvas, app.ClockHour" in header
-                          else header.index("SmallTextRenderer.Draw(canvas, app.ClockText"))
-        self.assertLess(header.index("if (refresh - clock >= 72)"), clock_draw_idx)
+        self.assertIn("if (refresh - clock >= 72", header)
+        clock_draw_idx = header.index("ModernFontAtlas.DrawTimeCentered(canvas, app.ClockHour")
+        self.assertLess(header.index("if (refresh - clock >= 72"), clock_draw_idx)
         for width in range(550, 1201):
             content_x = 170 + 8
             refresh = width - 210
@@ -338,7 +336,7 @@ class TinyTaskManagerViewTests(unittest.TestCase):
         self.assertIn("activePage != PagePerformance &&", manager)
         self.assertIn("TaskManagerSelectionPolicy.IsVisible(", manager)
         self.assertIn("visibleRows[selectedIndex].CanEnd", manager)
-        self.assertIn('"END TASK", IconType.Close, true, app.CanEndSelectedTask', manager)
+        self.assertIn('"End Task", IconType.Close, true, app.CanEndSelectedTask', manager)
 
 
     def test_process_hitbox_excludes_unpainted_scrollbar_gap(self):

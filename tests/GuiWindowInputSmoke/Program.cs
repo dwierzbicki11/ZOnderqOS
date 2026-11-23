@@ -48,6 +48,9 @@ namespace ZonderqOS.GUI
     internal static class UiPalette
     {
         public static readonly Color Border = Color.Gray;
+        public static readonly Color WindowBorder = Color.Gray;
+        public static readonly Color WindowTitlebar = Color.DarkGray;
+        public static readonly Color WindowBackground = Color.Black;
         public static readonly Color AccentBorder = Color.Blue;
         public static readonly Color SurfaceRaised = Color.DarkGray;
         public static readonly Color AccentSoft = Color.LightBlue;
@@ -62,6 +65,15 @@ namespace ZonderqOS.GUI
         public static readonly Color Accent = Color.Blue;
         public static readonly Color AccentSoft = Color.LightBlue;
         public static readonly Color AccentBorder = Color.Blue;
+        public static readonly Color WindowBackground = Color.Black;
+        public static readonly Color WindowTitlebar = Color.DarkGray;
+        public static readonly Color WindowBorder = Color.Gray;
+        public static readonly Color SurfaceElevated = Color.DarkGray;
+        public static readonly Color SurfaceHover = Color.Gray;
+        public static readonly Color PrimaryText = Color.White;
+        public static readonly Color SecondaryText = Color.LightGray;
+        public static readonly Color MutedText = Color.Gray;
+        public static readonly Color Error = Color.Red;
     }
 
     internal static class UiMetrics
@@ -84,6 +96,8 @@ namespace ZonderqOS.GUI
     {
         public static void Heading(Cosmos.Kernel.System.Graphics.Canvas canvas,
             string title, int x, int y, int width, Color color) { }
+        public static void Heading(Cosmos.Kernel.System.Graphics.Canvas canvas,
+            string title, int x, int y, int width, Color color, Color bg) { }
     }
 }
 

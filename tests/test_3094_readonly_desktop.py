@@ -32,9 +32,10 @@ class Gen3UsbDesktop(unittest.TestCase):
             self.assertIn(feature, DESKTOP)
 
     def test_icon_cache_not_called_in_probe_caption(self):
-        self.assertIn("#if ZONDERQ_READONLY_HARDWARE_PROBE", WINDOW)
-        self.assertIn("canvas.DrawRectangle(Color.White, maximizeX", WINDOW)
-        self.assertIn("canvas.DrawLine(Color.White, closeX", WINDOW)
+        # Window caption buttons now use pure vector primitives (zero IconManager disk cache calls).
+        self.assertNotIn("IconManager.DrawScaled", WINDOW)
+        self.assertIn("canvas.DrawRectangle(titleText, maximizeX", WINDOW)
+        self.assertIn("canvas.DrawLine(closeFg, closeX", WINDOW)
 
     def test_console_route_only(self):
         self.assertIn('command == "desktop" || command == "gui"', KERNEL)

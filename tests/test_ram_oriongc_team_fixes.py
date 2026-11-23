@@ -41,10 +41,11 @@ class IntegratedRamOptimizationContracts(unittest.TestCase):
     def test_about_startmenu_filemanager_settings_kerneladvanced_avoid_frame_allocations(self):
         about = read("source/GUI/Application/AboutApp.cs")
         about_render = about.split("public override void Render(", 1)[1]
-        self.assertIn("if (!string.Equals(cachedVersionValue, curVer", about_render)
-        self.assertIn("UiTypography.Caption(canvas, cachedVersionCaption", about_render)
-        self.assertIn("if (!string.Equals(cachedBuildValue, curBuild", about_render)
-        self.assertIn("UiTypography.Caption(canvas, cachedBuildCaption", about_render)
+        # AboutApp pre-computes immutable KernelBuildInfo strings in constructor (zero per-frame allocs)
+        self.assertIn("cachedTitleLine", about_render)
+        self.assertIn("cachedKernelLine", about_render)
+        self.assertIn("cachedBuildLine", about_render)
+        self.assertNotIn("KernelBuildInfo.GetKernelSubtitle()", about_render)
 
         start = read("source/GUI/StartMenu.cs")
         render_tools = start.split("private void RenderTools(", 1)[1].split(

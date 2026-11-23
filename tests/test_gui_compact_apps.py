@@ -118,21 +118,24 @@ class CompactNotepadTests(unittest.TestCase):
 
 class CompactAboutTests(unittest.TestCase):
     def test_about_panel_rows_do_not_exceed_client_height(self):
-        self.assertIn("COSMOS SDK 3.0.95 X64", ABOUT)
+        # AboutApp uses central KernelBuildInfo single source of truth (no stale 3.0.94/3.0.95 literals).
+        self.assertIn("KernelBuildInfo.DisplayTitle", ABOUT)
+        self.assertIn("KernelBuildInfo.GetKernelSubtitle()", ABOUT)
         self.assertNotIn("SDK 3.0.94", ABOUT)
-        for threshold in (64, 80, 110, 140, 168):
+        self.assertNotIn("SDK 3.0.95", ABOUT)
+        for threshold in (64, 80, 115, 148, 180):
             self.assertIn(f"height >= {threshold}", ABOUT)
         for screen_width, screen_height in (
             (320, 240), (640, 480), (800, 600),
             (1366, 768), (1920, 1080),
         ):
-            _, window_height = fit_window(560, 300, screen_width, screen_height)
+            _, window_height = fit_window(560, 310, screen_width, screen_height)
             panel_height = max(1, window_height - 72)
             visible_lines = [offset for threshold, offset in
-                             ((110, 96), (140, 124), (168, 152))
+                             ((115, 94), (148, 124), (180, 156))
                              if panel_height >= threshold]
             for offset in visible_lines:
-                self.assertLess(offset + 14, panel_height + 1)
+                self.assertLess(offset + 18, panel_height + 1)
 
 
 if __name__ == "__main__":

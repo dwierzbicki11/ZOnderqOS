@@ -50,6 +50,19 @@ namespace ZonderqOS
     }
 }
 
+namespace ZonderqOS.SystemCore
+{
+    public static class KernelBuildInfo
+    {
+        public static string ProductName => "ZonderqOS";
+        public static string GetBuildBadge() => "v2.0.0-alfa (Build 3120)";
+    }
+}
+
+namespace ZonderqOS
+{
+}
+
 namespace ZonderqOS.GUI.Icons
 {
     public enum IconType { File, Start, Settings, Close, Reboot, Shutdown, Search, Terminal, Folder, Refresh }
@@ -87,6 +100,45 @@ namespace ZonderqOS.GUI
         public static readonly Color Accent = Color.Blue;
         public static readonly Color AccentBorder = Color.Blue;
         public static readonly Color AccentSoft = Color.DarkBlue;
+        public static readonly Color WindowBackground = Color.FromArgb(18, 24, 34);
+        public static readonly Color WindowTitlebar = Color.FromArgb(24, 32, 44);
+        public static readonly Color WindowBorder = Color.FromArgb(50, 62, 80);
+        public static readonly Color Surface = Color.FromArgb(22, 28, 38);
+        public static readonly Color SurfaceElevated = Color.FromArgb(28, 36, 48);
+        public static readonly Color SurfaceHover = Color.FromArgb(36, 46, 62);
+        public static readonly Color SurfaceSelected = Color.FromArgb(32, 54, 88);
+        public static readonly Color InputBackground = Color.FromArgb(16, 22, 30);
+        public static readonly Color ButtonBackground = Color.FromArgb(36, 46, 62);
+        public static readonly Color IconPlate = Color.FromArgb(24, 32, 44);
+        public static readonly Color IconPlateBorder = Color.FromArgb(64, 78, 98);
+        public static readonly Color PrimaryText = Color.White;
+        public static readonly Color SecondaryText = Color.LightGray;
+        public static readonly Color MutedText = Color.Gray;
+        public static readonly Color Border = Color.Gray;
+        public static readonly Color Error = Color.Red;
+        public static bool IsLightTheme => false;
+    }
+
+    internal static class UiTypography
+    {
+        public static void Title(Cosmos.Kernel.System.Graphics.Canvas canvas, string text, int x, int y, int width, Color fg, Color bg = default) { }
+        public static void Display(Cosmos.Kernel.System.Graphics.Canvas canvas, string text, int x, int y, int width, Color fg, Color bg = default) { }
+        public static void DisplayHeading(Cosmos.Kernel.System.Graphics.Canvas canvas, string text, int x, int y, int width, Color fg, Color bg = default) { }
+        public static void Heading(Cosmos.Kernel.System.Graphics.Canvas canvas, string text, int x, int y, int width, Color fg, Color bg = default) { }
+        public static void Section(Cosmos.Kernel.System.Graphics.Canvas canvas, string text, int x, int y, int width, Color fg, Color bg = default) { }
+        public static void Body(Cosmos.Kernel.System.Graphics.Canvas canvas, string text, int x, int y, int width, Color fg, Color bg = default) { }
+        public static void Caption(Cosmos.Kernel.System.Graphics.Canvas canvas, string text, int x, int y, int width, Color fg, Color bg = default) { }
+    }
+
+    internal enum ModernFontSize { Small = 0, Body = 1, Heading = 2, Display = 3 }
+
+    internal static class ModernFontAtlas
+    {
+        public static int MeasureWidth(string text, ModernFontSize size = ModernFontSize.Body) => (text ?? "").Length * 7;
+        public static void DrawText(Cosmos.Kernel.System.Graphics.Canvas canvas, string text, int x, int y, ModernFontSize size, Color fg, Color bg) { }
+        public static void DrawTextClipped(Cosmos.Kernel.System.Graphics.Canvas canvas, string text, int x, int y, int width, ModernFontSize size, Color fg, Color bg) { }
+        public static void DrawTextCentered(Cosmos.Kernel.System.Graphics.Canvas canvas, string text, int x, int y, int width, ModernFontSize size, Color fg, Color bg) { }
+        public static void DrawUInt(Cosmos.Kernel.System.Graphics.Canvas canvas, ulong value, string suffix, int x, int y, ModernFontSize size, Color fg, Color bg) { }
     }
 
     internal static class UiMetrics
