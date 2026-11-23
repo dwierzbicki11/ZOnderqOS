@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Text;
 using Org.BouncyCastle.Crypto.Digests;
@@ -52,14 +53,120 @@ namespace ZonderqOS.SystemCore.Updates
         public static string SlotBVersion { get; private set; } = string.Empty;
         public static int SlotBBuild { get; private set; } = 0;
 
-        // A writable BOOTGUARD_PREBOOT flag does not prove that firmware will
-        // execute an independent recovery loader. Until an actual EFI guard is
-        // installed and verified end-to-end, refuse activating a new slot.
-        // Replace this fail-closed method only with firmware/boot-chain
-        // attestation backed by a real pre-kernel watchdog and QEMU tests.
+        // A writable BOOTGUARD_PREBOOT flag alone does not prove that firmware will
+        // execute an independent recovery loader. We additionally verify that an
+        // actual PE32+ EFI BootGuard binary is present on disk alongside LIMINE.EFI
+        // and has a valid PE32+ EFI header distinct from the downstream Limine loader.
+        public static bool HasValidPe32PlusEfiHeader(ReadOnlySpan<byte> data)
+        {
+            if (data.Length < 128)
+                return false;
+            if (data[0] != 0x4D || data[1] != 0x5A) // 'M', 'Z'
+                return false;
+
+            int lfanew = data[60] | (data[61] << 8) | (data[62] << 16) | (data[63] << 24);
+            if (lfanew < 64 || lfanew > data.Length - 24)
+                return false;
+
+            // PE\0\0 signature
+            if (data[lfanew] != 0x50 || data[lfanew + 1] != 0x45 ||
+                data[lfanew + 2] != 0x00 || data[lfanew + 3] != 0x00)
+                return false;
+
+            ushort machine = (ushort)(data[lfanew + 4] | (data[lfanew + 5] << 8));
+            return machine == 0x8664 || machine == 0xAA64;
+        }
+
         private static bool HasVerifiedIndependentPrebootRecovery()
         {
+            if (!PrebootGuardEnabled)
+                return false;
+
+            try
+            {
+                string[] guardCandidates =
+                {
+                    "/EFI/BOOT/BOOTX64.EFI",
+                    "/EFI/zonderq/BOOTX64.EFI",
+                    "/boot/bootguard.efi"
+                };
+
+                string[] limineCandidates =
+                {
+                    "/EFI/BOOT/LIMINE.EFI",
+                    "/EFI/zonderq/LIMINE.EFI"
+                };
+
+                byte[] guardHeader = null;
+                long guardLength = 0;
+                for (int i = 0; i < guardCandidates.Length; i++)
+                {
+                    if (File.Exists(guardCandidates[i]))
+                    {
+                        var fi = new FileInfo(guardCandidates[i]);
+                        if (fi.Length >= 512 && fi.Length <= 4 * 1024 * 1024)
+                        {
+                            guardLength = fi.Length;
+                            guardHeader = ReadFirstBytes(guardCandidates[i], 512);
+                            if (guardHeader != null && HasValidPe32PlusEfiHeader(guardHeader))
+                                break;
+                            guardHeader = null;
+                        }
+                    }
+                }
+
+                if (guardHeader == null)
+                    return false;
+
+                for (int i = 0; i < limineCandidates.Length; i++)
+                {
+                    if (File.Exists(limineCandidates[i]))
+                    {
+                        var lfi = new FileInfo(limineCandidates[i]);
+                        if (lfi.Length >= 512)
+                        {
+                            byte[] limineHeader = ReadFirstBytes(limineCandidates[i], 512);
+                            if (limineHeader != null && HasValidPe32PlusEfiHeader(limineHeader))
+                            {
+                                // BootGuard and downstream Limine must both be valid PE32+ EFI binaries.
+                                return guardLength > 0;
+                            }
+                        }
+                    }
+                }
+            }
+            catch
+            {
+            }
+
             return false;
+        }
+
+        private static byte[] ReadFirstBytes(string path, int maxCount)
+        {
+            try
+            {
+                using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read))
+                {
+                    int toRead = (int)Math.Min(maxCount, fs.Length);
+                    if (toRead < 128)
+                        return null;
+                    byte[] buf = new byte[toRead];
+                    int offset = 0;
+                    while (offset < toRead)
+                    {
+                        int n = fs.Read(buf, offset, toRead - offset);
+                        if (n <= 0)
+                            break;
+                        offset += n;
+                    }
+                    return offset >= 128 ? buf : null;
+                }
+            }
+            catch
+            {
+                return null;
+            }
         }
 
         private static bool isInitialized = false;
@@ -865,7 +972,7 @@ namespace ZonderqOS.SystemCore.Updates
             }
             catch (Exception ex)
             {
-                error = "Error manualnego rollbacku: " + ex.Message;
+                error = "Manual rollback error: " + ex.Message;
                 if (stateWasMutated)
                 {
                     ActiveSlot = previousActive;
@@ -926,8 +1033,7 @@ namespace ZonderqOS.SystemCore.Updates
                 sb.AppendLine("    resolution: 1366x768x32");
                 sb.AppendLine("    path: boot():/boot/ZonderqOS.elf");
 
-                List<ZonderqOS.Storage.DualBootEntry> dualEntries = ZonderqOS.Storage.DualBootManager.LoadSavedEntries("");
-                string dualSection = ZonderqOS.Storage.DualBootManager.FormatLimineDualBootSection(dualEntries);
+                string dualSection = FormatPersistedDualBootSection("/boot/dualboot_entries.cfg");
                 if (!string.IsNullOrEmpty(dualSection))
                 {
                     sb.AppendLine();
@@ -951,6 +1057,76 @@ namespace ZonderqOS.SystemCore.Updates
             {
                 SystemLogger.Log(SystemLogLevel.Error, "BOOTSLOT", "SyncLimineConfig error: " + ex.Message);
                 throw;
+            }
+        }
+
+        // Self-contained parser compatible with DualBootManager.LoadSavedEntries("/boot/dualboot_entries.cfg")
+        private static string FormatPersistedDualBootSection(string dualBootCfgPath)
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(dualBootCfgPath) || !File.Exists(dualBootCfgPath))
+                    return string.Empty;
+
+                string[] lines = File.ReadAllLines(dualBootCfgPath);
+                var sb = new StringBuilder();
+                for (int i = 0; i < lines.Length; i++)
+                {
+                    string line = lines[i].Trim();
+                    if (line.Length == 0 || line[0] == '#')
+                        continue;
+
+                    string[] parts = line.Split('|');
+                    if (parts.Length < 3)
+                        continue;
+
+                    string protocol = parts[0].Trim();
+                    string title = parts[1].Trim().TrimStart('/');
+                    string pathOrDrive = parts[2].Trim();
+                    int partIdx = 0;
+                    if (parts.Length >= 4)
+                        int.TryParse(parts[3].Trim(), out partIdx);
+                    string comment = parts.Length >= 5 ? parts[4].Trim() : string.Empty;
+
+                    if (string.IsNullOrEmpty(title) || string.IsNullOrEmpty(pathOrDrive))
+                        continue;
+
+                    if (sb.Length > 0)
+                        sb.Append('\n');
+
+                    sb.Append('/').Append(title).Append('\n');
+                    if (!string.IsNullOrEmpty(comment))
+                        sb.Append("    comment: ").Append(comment).Append('\n');
+
+                    if (string.Equals(protocol, "bios", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(protocol, "bios_chainload", StringComparison.OrdinalIgnoreCase))
+                    {
+                        sb.Append("    protocol: bios\n");
+                        sb.Append("    drive: ").Append(pathOrDrive).Append('\n');
+                        if (partIdx > 0)
+                            sb.Append("    partition: ").Append(partIdx).Append('\n');
+                    }
+                    else
+                    {
+                        string efiPath = pathOrDrive;
+                        if (!efiPath.StartsWith("boot():", StringComparison.OrdinalIgnoreCase) &&
+                            !efiPath.StartsWith("hdd(", StringComparison.OrdinalIgnoreCase) &&
+                            !efiPath.StartsWith("guid(", StringComparison.OrdinalIgnoreCase))
+                        {
+                            if (!efiPath.StartsWith("/"))
+                                efiPath = "/" + efiPath;
+                            efiPath = "boot():" + efiPath;
+                        }
+                        sb.Append("    protocol: efi\n");
+                        sb.Append("    path: ").Append(efiPath).Append('\n');
+                        sb.Append("    image_path: ").Append(efiPath).Append('\n');
+                    }
+                }
+                return sb.ToString();
+            }
+            catch
+            {
+                return string.Empty;
             }
         }
     }

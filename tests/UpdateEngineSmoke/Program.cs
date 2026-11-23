@@ -271,6 +271,20 @@ namespace UpdateEngineSmoke
             Assert(!BootSlotManager.HasValidX64ElfHeader(altered), "out of range program table rejected");
             Assert(!BootSlotManager.HasValidX64ElfHeader(new byte[] { 0x7f, 69, 76, 70 }),
                 "truncated ELF header rejected");
+
+            // Also verify PE32+ EFI BootGuard header validation and history formatter
+            byte[] peEfi = new byte[256];
+            peEfi[0] = 0x4D; peEfi[1] = 0x5A; // MZ
+            peEfi[60] = 0x80;                 // e_lfanew = 128
+            peEfi[128] = 0x50; peEfi[129] = 0x45; peEfi[130] = 0; peEfi[131] = 0; // PE\0\0
+            peEfi[132] = 0x64; peEfi[133] = 0x86; // 0x8664 (x86_64)
+            Assert(BootSlotManager.HasValidPe32PlusEfiHeader(peEfi), "Valid PE32+ x64 EFI header should be accepted");
+            peEfi[132] = 0x64; peEfi[133] = 0xAA; // 0xAA64 (ARM64)
+            Assert(BootSlotManager.HasValidPe32PlusEfiHeader(peEfi), "Valid PE32+ ARM64 EFI header should be accepted");
+            peEfi[128] = 0x00;
+            Assert(!BootSlotManager.HasValidPe32PlusEfiHeader(peEfi), "Corrupted PE signature must be rejected");
+            Assert(UpdateManager.FormatUpdateHistoryLine("2026-11-23", "B", "2.0.0-alfa", 3200, "INSTALLED") ==
+                   "2026-11-23|B|2.0.0-alfa|3200|INSTALLED", "Update history line formatter mismatch");
         }
 
         private static void TestBootSlotManagerLifecycleAndFailover()

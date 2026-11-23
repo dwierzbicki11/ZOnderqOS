@@ -1992,6 +1992,11 @@ namespace ZonderqOS.SystemCore.Updates
             }
         }
 
+        public static string FormatUpdateHistoryLine(string timestamp, string slot, string version, int build, string action)
+        {
+            return $"{timestamp}|{slot}|{version}|{build}|{action}";
+        }
+
         public static List<string> GetHistory()
         {
             lock (_lock)
