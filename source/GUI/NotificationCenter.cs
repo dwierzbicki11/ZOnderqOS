@@ -65,6 +65,9 @@ namespace ZonderqOS.GUI
         private ulong lastToastId;
         private int toastSlideFrames;
         private int openingFrames;
+        private int lastToastUnreadCount = -1;
+        private string lastToastTimeText = string.Empty;
+        private string cachedToastRightMeta = string.Empty;
 
         // Compact non-intrusive Notification Center and Toast geometry (Stage 6)
         private static int PanelWidth(int screenWidth)
@@ -725,8 +728,14 @@ namespace ZonderqOS.GUI
             {
                 ModernFontAtlas.DrawTextClipped(canvas, entry.Source, textX, y + 48, Math.Max(20, width - 118), ModernFontSize.Small, kindColor, toastBg);
                 int unread = NotificationService.UnreadCount;
-                string rightMeta = unread > 1 ? ("+" + (unread - 1) + "  " + entry.TimeText) : entry.TimeText;
-                ModernFontAtlas.DrawTextRight(canvas, rightMeta, x + width - 10, y + 48, 76, ModernFontSize.Small, Muted, toastBg);
+                string timeText = entry.TimeText ?? string.Empty;
+                if (unread != lastToastUnreadCount || !string.Equals(timeText, lastToastTimeText, StringComparison.Ordinal))
+                {
+                    lastToastUnreadCount = unread;
+                    lastToastTimeText = timeText;
+                    cachedToastRightMeta = unread > 1 ? ("+" + (unread - 1) + "  " + timeText) : timeText;
+                }
+                ModernFontAtlas.DrawTextRight(canvas, cachedToastRightMeta, x + width - 10, y + 48, 76, ModernFontSize.Small, Muted, toastBg);
             }
 
             // Dedicated manual dismiss button on toast

@@ -95,13 +95,30 @@ namespace ZonderqOS.GUI.Graphics3D
         public string ActiveBackendName { get; private set; } = "CPU Software Rasterizer (Scanline Z-Buffer)";
         public string Hardware3DProbeStatus { get; private set; } = "No 3D GPU Driver Bound (Framebuffer Only)";
 
+        private static float[] sharedZBuffer;
+        private static int[] sharedColorBuffer;
+        private static int sharedPixelCapacity;
+
         public SoftwareRenderer3D(int viewportWidth, int viewportHeight)
         {
             width = Math.Max(16, Math.Min(1920, viewportWidth));
             height = Math.Max(16, Math.Min(1080, viewportHeight));
             int pixels = width * height;
-            zBuffer = new float[pixels];
-            colorBuffer = new int[pixels];
+            if (sharedZBuffer != null && sharedColorBuffer != null && sharedPixelCapacity >= pixels)
+            {
+                zBuffer = sharedZBuffer;
+                colorBuffer = sharedColorBuffer;
+                Array.Clear(zBuffer, 0, pixels);
+                Array.Clear(colorBuffer, 0, pixels);
+            }
+            else
+            {
+                zBuffer = new float[pixels];
+                colorBuffer = new int[pixels];
+                sharedZBuffer = zBuffer;
+                sharedColorBuffer = colorBuffer;
+                sharedPixelCapacity = pixels;
+            }
             ProbeGraphicsHardwareCapabilities();
         }
 

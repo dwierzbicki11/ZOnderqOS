@@ -87,12 +87,14 @@ namespace ZonderqOS.GUI.Apps
         public string NetTrafficText { get; private set; } = "RX: 0 pkts (0 B, 0 err) | TX: 0 pkts (0 B, 0 err)";
         public string NetUsbTetherText { get; private set; } = "Not connected";
         public string NetWifiText { get; private set; } = "N/A (No Wi-Fi driver bound)";
+        public string NetOverviewText { get; private set; } = "OFFLINE (0.0.0.0)";
 
         // GPU Summary
         public string GpuControllerText { get; private set; } = "VGA / GOP Display Controller";
         public string GpuDriverText { get; private set; } = "Limine / UEFI GOP Framebuffer";
         public string GpuRenderModeText { get; private set; } = "CPU Software Rendering";
         public string GpuResolutionText { get; private set; } = "1366 x 768 x 32-bit";
+        public string GpuOverviewText { get; private set; } = "1366 x 768 x 32-bit | CPU Software Rendering";
         public string GpuFramebufferBytesText { get; private set; } = "4.00 MB";
         public int GpuFps { get; private set; }
         public string GpuFrameTimeText { get; private set; } = "16.6 ms";
@@ -116,6 +118,29 @@ namespace ZonderqOS.GUI.Apps
 
         private long lastFrameTimestamp;
         private int renderedFramesSinceSample;
+
+        // Change-detection caches to guarantee zero heap allocations when telemetry is unchanged
+        public bool HasHardwareSnapshot { get; private set; }
+        private long lastFrameTimeTenths = -1;
+        private int lastFbWidth = -1;
+        private int lastFbHeight = -1;
+        private ulong lastGfxBufferBytes = ulong.MaxValue;
+        private bool netCacheInitialized;
+        private bool lastNetHasDevice;
+        private bool lastNetReady;
+        private bool lastNetLinkUp;
+        private bool lastNetUseDhcp;
+        private string lastNetDevName;
+        private string lastNetMac;
+        private string lastNetIp;
+        private uint lastNetDhcpRem = uint.MaxValue;
+        private uint lastNetDhcpLease = uint.MaxValue;
+        private long lastNetRxPkts = long.MinValue;
+        private long lastNetTxPkts = long.MinValue;
+        private long lastNetRxBytes = long.MinValue;
+        private long lastNetTxBytes = long.MinValue;
+        private long lastNetRxErr = long.MinValue;
+        private long lastNetTxErr = long.MinValue;
 
         public static string ClassifyMemoryPressure(ulong usedPages, ulong totalPages)
         {
@@ -144,12 +169,13 @@ namespace ZonderqOS.GUI.Apps
             ulong gfxBufferBytes,
             int fbWidth,
             int fbHeight,
-            bool refreshDevicesAndStorage)
+            bool refreshDevicesAndStorage,
+            bool refreshServices = false)
         {
             MemoryPressureText = ClassifyMemoryPressure(usedPages, totalPages);
             PowerProfileText = global::ZonderqOS.SystemSettings.PerformanceProfileName;
 
-            // Update FPS & Frame Time from monotonic clock
+            // Update FPS & Frame Time from monotonic clock (zero string alloc if unchanged)
             long now = Stopwatch.GetTimestamp();
             long freq = Stopwatch.Frequency > 0 ? Stopwatch.Frequency : 1000000;
             if (lastFrameTimestamp > 0 && now > lastFrameTimestamp)
@@ -161,37 +187,54 @@ namespace ZonderqOS.GUI.Apps
                     int frames = Math.Max(1, renderedFramesSinceSample);
                     GpuFps = (int)Math.Min(240L, (frames * 1000L) / elapsedMs);
                     long frameTimeTenths = (elapsedMs * 10L) / frames;
-                    GpuFrameTimeText = (frameTimeTenths / 10L) + "." + (frameTimeTenths % 10L) + " ms";
+                    if (frameTimeTenths != lastFrameTimeTenths)
+                    {
+                        lastFrameTimeTenths = frameTimeTenths;
+                        GpuFrameTimeText = (frameTimeTenths / 10L) + "." + (frameTimeTenths % 10L) + " ms";
+                    }
                 }
             }
             lastFrameTimestamp = now;
             renderedFramesSinceSample = 0;
 
-            // GPU summary
-            if (fbWidth > 0 && fbHeight > 0)
+            // GPU summary (only format when resolution or buffer size actually changes)
+            if (fbWidth > 0 && fbHeight > 0 && (fbWidth != lastFbWidth || fbHeight != lastFbHeight))
+            {
+                lastFbWidth = fbWidth;
+                lastFbHeight = fbHeight;
                 GpuResolutionText = fbWidth + " x " + fbHeight + " x 32-bit";
-            ulong fbMiB = gfxBufferBytes / (1024UL * 1024UL);
-            ulong fbHundredths = (gfxBufferBytes % (1024UL * 1024UL)) * 100UL / (1024UL * 1024UL);
-            GpuFramebufferBytesText = fbMiB + "." + (fbHundredths < 10 ? "0" + fbHundredths : fbHundredths.ToString()) + " MB";
+                GpuOverviewText = GpuResolutionText + " | " + GpuRenderModeText;
+            }
+            if (gfxBufferBytes != lastGfxBufferBytes)
+            {
+                lastGfxBufferBytes = gfxBufferBytes;
+                ulong fbMiB = gfxBufferBytes / (1024UL * 1024UL);
+                ulong fbHundredths = (gfxBufferBytes % (1024UL * 1024UL)) * 100UL / (1024UL * 1024UL);
+                GpuFramebufferBytesText = fbMiB + "." + (fbHundredths < 10 ? "0" + fbHundredths : fbHundredths.ToString()) + " MB";
+            }
 
-            // Network summary
+            // Network summary (change-detected, zero alloc when idle)
             RefreshNetworkSummary();
 
-            // Services summary
-            try
+            // Services summary (only when viewing Services tab or explicit refresh)
+            if (refreshServices)
             {
-                ServiceManager.FillStatus(Services);
-            }
-            catch
-            {
-                Services.Clear();
+                try
+                {
+                    ServiceManager.FillStatus(Services);
+                }
+                catch
+                {
+                    Services.Clear();
+                }
             }
 
-            // Storage, Devices & Drivers (updated on tab selection or explicit refresh, never every frame)
+            // Storage, Devices & Drivers (expensive PCI + disk MBR/GPT probe: ONLY on first open or explicit F5)
             if (refreshDevicesAndStorage)
             {
                 RefreshStorageSummary();
                 RefreshDevicesAndDrivers(cpuInfo);
+                HasHardwareSnapshot = true;
             }
         }
 
@@ -201,11 +244,32 @@ namespace ZonderqOS.GUI.Apps
             {
                 NetworkDeviceInfo dev = global::ZonderqOS.Network.ActiveDevice;
                 bool ready = global::ZonderqOS.Network.IsReady;
-                string usbDiag = UsbTetheringDriver.GetDiagnosticsSummary();
-                NetUsbTetherText = string.IsNullOrEmpty(usbDiag) ? "No USB Tethering device bound" : usbDiag;
+                bool useDhcp = global::ZonderqOS.SystemSettings.NetworkUseDhcp;
 
                 if (dev == null)
                 {
+                    long rxP = global::ZonderqOS.Network.TotalRxPackets;
+                    long rxB = global::ZonderqOS.Network.TotalRxBytes;
+                    long rxE = global::ZonderqOS.Network.TotalRxErrors;
+                    long txP = global::ZonderqOS.Network.TotalTxPackets;
+                    long txB = global::ZonderqOS.Network.TotalTxBytes;
+                    long txE = global::ZonderqOS.Network.TotalTxErrors;
+
+                    if (netCacheInitialized && !lastNetHasDevice && lastNetReady == ready &&
+                        lastNetUseDhcp == useDhcp &&
+                        lastNetRxPkts == rxP && lastNetRxBytes == rxB && lastNetRxErr == rxE &&
+                        lastNetTxPkts == txP && lastNetTxBytes == txB && lastNetTxErr == txE)
+                        return;
+
+                    netCacheInitialized = true;
+                    lastNetHasDevice = false;
+                    lastNetReady = ready;
+                    lastNetUseDhcp = useDhcp;
+                    lastNetRxPkts = rxP; lastNetRxBytes = rxB; lastNetRxErr = rxE;
+                    lastNetTxPkts = txP; lastNetTxBytes = txB; lastNetTxErr = txE;
+
+                    string usbDiag = UsbTetheringDriver.GetDiagnosticsSummary();
+                    NetUsbTetherText = string.IsNullOrEmpty(usbDiag) ? "No USB Tethering device bound" : usbDiag;
                     NetAdapterText = "NONE (No supported link active)";
                     NetKindText = "N/A";
                     NetStateText = "OFFLINE";
@@ -213,33 +277,80 @@ namespace ZonderqOS.GUI.Apps
                     NetMaskText = "0.0.0.0";
                     NetGatewayText = "0.0.0.0";
                     NetDnsText = "0.0.0.0";
-                    NetDhcpText = global::ZonderqOS.SystemSettings.NetworkUseDhcp ? "DHCP (No adapter)" : "STATIC IPv4";
-                    NetTrafficText = global::ZonderqOS.Network.FormatTrafficCounters(
-                        global::ZonderqOS.Network.TotalRxPackets,
-                        global::ZonderqOS.Network.TotalRxBytes,
-                        global::ZonderqOS.Network.TotalRxErrors,
-                        global::ZonderqOS.Network.TotalTxPackets,
-                        global::ZonderqOS.Network.TotalTxBytes,
-                        global::ZonderqOS.Network.TotalTxErrors);
+                    NetOverviewText = "OFFLINE (0.0.0.0)";
+                    NetDhcpText = useDhcp ? "DHCP (No adapter)" : "STATIC IPv4";
+                    NetTrafficText = global::ZonderqOS.Network.FormatTrafficCounters(rxP, rxB, rxE, txP, txB, txE);
                     return;
                 }
 
-                NetAdapterText = dev.Name + " (" + dev.MacAddress + ")";
-                NetKindText = dev.InterfaceKind ?? "Ethernet";
-                // Never report device detection alone as an active connection
-                NetStateText = ready ? "CONNECTED (ONLINE)" : (dev.LinkUp ? "LINK UP (NO IPv4 LEASE)" : "LINK DOWN");
-                NetIpv4Text = dev.IpAddress ?? "0.0.0.0";
-                NetMaskText = dev.SubnetMask ?? "0.0.0.0";
-                NetGatewayText = dev.DefaultGateway ?? "0.0.0.0";
-                NetDnsText = dev.DnsServer ?? "0.0.0.0";
-                NetDhcpText = dev.DhcpEnabled
-                    ? (dev.DhcpLeaseSeconds > 0
-                        ? ("ACTIVE (" + dev.DhcpRemainingSeconds + "s / " + dev.DhcpLeaseSeconds + "s, srv " + dev.DhcpServer + ")")
-                        : "DHCP (Unconfigured)")
-                    : "STATIC IPv4";
-                NetTrafficText = global::ZonderqOS.Network.FormatTrafficCounters(
-                    dev.RxPackets, dev.RxBytes, dev.RxErrors,
-                    dev.TxPackets, dev.TxBytes, dev.TxErrors);
+                string ip = dev.IpAddress ?? "0.0.0.0";
+                if (netCacheInitialized && lastNetHasDevice &&
+                    lastNetReady == ready && lastNetLinkUp == dev.LinkUp && lastNetUseDhcp == dev.DhcpEnabled &&
+                    lastNetDhcpRem == dev.DhcpRemainingSeconds && lastNetDhcpLease == dev.DhcpLeaseSeconds &&
+                    lastNetRxPkts == dev.RxPackets && lastNetRxBytes == dev.RxBytes && lastNetRxErr == dev.RxErrors &&
+                    lastNetTxPkts == dev.TxPackets && lastNetTxBytes == dev.TxBytes && lastNetTxErr == dev.TxErrors &&
+                    string.Equals(lastNetDevName, dev.Name, StringComparison.Ordinal) &&
+                    string.Equals(lastNetMac, dev.MacAddress, StringComparison.Ordinal) &&
+                    string.Equals(lastNetIp, ip, StringComparison.Ordinal))
+                    return;
+
+                bool adapterChanged = !netCacheInitialized || !lastNetHasDevice ||
+                    !string.Equals(lastNetDevName, dev.Name, StringComparison.Ordinal) ||
+                    !string.Equals(lastNetMac, dev.MacAddress, StringComparison.Ordinal);
+                bool stateOrIpChanged = !netCacheInitialized || !lastNetHasDevice ||
+                    lastNetReady != ready || lastNetLinkUp != dev.LinkUp ||
+                    !string.Equals(lastNetIp, ip, StringComparison.Ordinal);
+                bool dhcpChanged = !netCacheInitialized || !lastNetHasDevice ||
+                    lastNetUseDhcp != dev.DhcpEnabled ||
+                    lastNetDhcpRem != dev.DhcpRemainingSeconds || lastNetDhcpLease != dev.DhcpLeaseSeconds;
+                bool trafficChanged = !netCacheInitialized || !lastNetHasDevice ||
+                    lastNetRxPkts != dev.RxPackets || lastNetRxBytes != dev.RxBytes || lastNetRxErr != dev.RxErrors ||
+                    lastNetTxPkts != dev.TxPackets || lastNetTxBytes != dev.TxBytes || lastNetTxErr != dev.TxErrors;
+
+                netCacheInitialized = true;
+                lastNetHasDevice = true;
+                lastNetReady = ready;
+                lastNetLinkUp = dev.LinkUp;
+                lastNetUseDhcp = dev.DhcpEnabled;
+                lastNetDevName = dev.Name;
+                lastNetMac = dev.MacAddress;
+                lastNetIp = ip;
+                lastNetDhcpRem = dev.DhcpRemainingSeconds;
+                lastNetDhcpLease = dev.DhcpLeaseSeconds;
+                lastNetRxPkts = dev.RxPackets; lastNetRxBytes = dev.RxBytes; lastNetRxErr = dev.RxErrors;
+                lastNetTxPkts = dev.TxPackets; lastNetTxBytes = dev.TxBytes; lastNetTxErr = dev.TxErrors;
+
+                if (adapterChanged)
+                {
+                    string usbDiag = UsbTetheringDriver.GetDiagnosticsSummary();
+                    NetUsbTetherText = string.IsNullOrEmpty(usbDiag) ? "No USB Tethering device bound" : usbDiag;
+                    NetAdapterText = dev.Name + " (" + dev.MacAddress + ")";
+                    NetKindText = dev.InterfaceKind ?? "Ethernet";
+                }
+                if (stateOrIpChanged)
+                {
+                    // Never report device detection alone as an active connection
+                    NetStateText = ready ? "CONNECTED (ONLINE)" : (dev.LinkUp ? "LINK UP (NO IPv4 LEASE)" : "LINK DOWN");
+                    NetIpv4Text = ip;
+                    NetMaskText = dev.SubnetMask ?? "0.0.0.0";
+                    NetGatewayText = dev.DefaultGateway ?? "0.0.0.0";
+                    NetDnsText = dev.DnsServer ?? "0.0.0.0";
+                    NetOverviewText = NetStateText + " (" + NetIpv4Text + ")";
+                }
+                if (dhcpChanged)
+                {
+                    NetDhcpText = dev.DhcpEnabled
+                        ? (dev.DhcpLeaseSeconds > 0
+                            ? ("ACTIVE (" + dev.DhcpRemainingSeconds + "s / " + dev.DhcpLeaseSeconds + "s, srv " + dev.DhcpServer + ")")
+                            : "DHCP (Unconfigured)")
+                        : "STATIC IPv4";
+                }
+                if (trafficChanged)
+                {
+                    NetTrafficText = global::ZonderqOS.Network.FormatTrafficCounters(
+                        dev.RxPackets, dev.RxBytes, dev.RxErrors,
+                        dev.TxPackets, dev.TxBytes, dev.TxErrors);
+                }
             }
             catch
             {

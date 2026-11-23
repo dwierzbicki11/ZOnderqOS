@@ -734,7 +734,8 @@ namespace ZonderqOS.GUI.Apps
                 int fbH = GuiManager.Instance != null && GuiManager.Instance.FramebufferHeight > 0 ? GuiManager.Instance.FramebufferHeight : (Window != null ? Window.Height : 690);
                 telemetry.Refresh(cpuInfo, UsedPages, totalPages, rawGfxBufferBytes,
                     fbW, fbH,
-                    refreshDevicesAndStorage: performanceResource == PerfStorage || performanceResource == PerfGpu);
+                    refreshDevicesAndStorage: !telemetry.HasHardwareSnapshot,
+                    refreshServices: false);
             }
         }
 
@@ -841,14 +842,14 @@ namespace ZonderqOS.GUI.Apps
                 UpdateSystemSnapshot();
             if (forceFullMemory || (activePage == PagePerformance && performanceResource == PerfMemory))
                 optimizerSnapshot = MemoryOptimizer.GetSnapshot();
-            bool needStorageOrDev = forceFullMemory || activePage == PageOverview || activePage == PageDevices ||
-                                    activePage == PageDrivers || activePage == PageDiagnostics ||
-                                    (activePage == PagePerformance && (performanceResource == PerfStorage || performanceResource == PerfGpu));
+            bool needStorageOrDev = forceFullMemory || !telemetry.HasHardwareSnapshot;
+            bool needServices = forceFullMemory || activePage == PageServices;
             int screenFbW = GuiManager.Instance != null && GuiManager.Instance.FramebufferWidth > 0 ? GuiManager.Instance.FramebufferWidth : (Window != null ? Window.Width : 1040);
             int screenFbH = GuiManager.Instance != null && GuiManager.Instance.FramebufferHeight > 0 ? GuiManager.Instance.FramebufferHeight : (Window != null ? Window.Height : 690);
             telemetry.Refresh(cpuInfo, UsedPages, totalPages, rawGfxBufferBytes,
                 screenFbW, screenFbH,
-                refreshDevicesAndStorage: needStorageOrDev);
+                refreshDevicesAndStorage: needStorageOrDev,
+                refreshServices: needServices);
             // Start the interval after expensive sampling completes, including
             // F5 and toolbar refreshes, rather than immediately sampling again.
             lastRefreshTicks = Stopwatch.GetTimestamp();
@@ -2044,7 +2045,7 @@ namespace ZonderqOS.GUI.Apps
                     int graphH = Math.Min(130, Math.Max(84, bodyH - 110));
                     if (app.PerformanceResource == 0)
                     {
-                        ModernFontAtlas.DrawTextClipped(canvas, "CPU Utilization - " + app.CpuInfo.Brand, left, bodyY, available, ModernFontSize.Body, Text, Chrome);
+                        ModernFontAtlas.DrawTextClipped(canvas, app.CpuInfo.Brand, left, bodyY, available, ModernFontSize.Body, Text, Chrome);
                         DrawGraph(canvas, left, bodyY + 20, available, graphH, app.CpuHistoryCount, GraphCpu, SystemTheme.ChartCpu, true);
                         int sy = bodyY + 28 + graphH;
                         DrawKey(canvas, left, sy, available / 2, "CORES / LOGICAL", (ulong)Math.Max(1, app.CpuInfo.LogicalProcessors), null);
@@ -2068,8 +2069,8 @@ namespace ZonderqOS.GUI.Apps
                         ModernFontAtlas.DrawTextClipped(canvas, "System, Storage, Network & GPU", left, bodyY, available, ModernFontSize.Body, Text, Chrome);
                         DrawKeyText(canvas, left, bodyY + 24, available, "OS BUILD", KernelBuildInfo.GetBuildBadge());
                         DrawKeyText(canvas, left, bodyY + 46, available, "BOOT SLOT", app.Telemetry.ActiveSlotText);
-                        DrawKeyText(canvas, left, bodyY + 68, available, "NETWORK", app.Telemetry.NetStateText + " (" + app.Telemetry.NetIpv4Text + ")");
-                        DrawKeyText(canvas, left, bodyY + 90, available, "DISPLAY / GPU", app.Telemetry.GpuResolutionText + " | " + app.Telemetry.GpuRenderModeText);
+                        DrawKeyText(canvas, left, bodyY + 68, available, "NETWORK", app.Telemetry.NetOverviewText);
+                        DrawKeyText(canvas, left, bodyY + 90, available, "DISPLAY / GPU", app.Telemetry.GpuOverviewText);
                         DrawKey(canvas, left, bodyY + 112, available, "THREADS", (ulong)Math.Max(0, app.SchedulerThreadCount), null);
                     }
                 }
@@ -2078,7 +2079,10 @@ namespace ZonderqOS.GUI.Apps
                     if (app.PerformanceResource == 0)
                         ModernFontAtlas.DrawUInt(canvas, (ulong)app.CpuUsagePercent, "% CPU", left, Y + 118, ModernFontSize.Body, Text, Chrome);
                     else if (app.PerformanceResource == 1)
-                        ModernFontAtlas.DrawTextClipped(canvas, "RAM " + app.MemoryUsageText, left, Y + 118, available, ModernFontSize.Body, Text, Chrome);
+                    {
+                        ModernFontAtlas.DrawText(canvas, "RAM", left, Y + 118, ModernFontSize.Body, Muted, Chrome);
+                        ModernFontAtlas.DrawTextClipped(canvas, app.MemoryUsageText, left + 36, Y + 118, Math.Max(1, available - 36), ModernFontSize.Body, Text, Chrome);
+                    }
                     else
                         ModernFontAtlas.DrawUInt(canvas, (ulong)Math.Max(0, app.SchedulerThreadCount), " threads", left, Y + 118, ModernFontSize.Body, Text, Chrome);
                 }

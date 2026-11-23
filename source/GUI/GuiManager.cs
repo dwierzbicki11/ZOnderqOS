@@ -1589,7 +1589,20 @@ namespace ZonderqOS.GUI
 
         private void LaunchAbout(int x, int y)
         {
-            applicationManager.Launch(new AboutApp(x, y, null));
+            if (applicationManager != null)
+            {
+                for (int i = 0; i < applicationManager.Applications.Count; i++)
+                {
+                    if (applicationManager.Applications[i] is AboutApp existing && existing.IsRunning)
+                    {
+                        if (existing.Window != null && existing.Window.IsMinimized)
+                            existing.Window.RestoreFromMinimized();
+                        applicationManager.Activate(existing);
+                        return;
+                    }
+                }
+                applicationManager.Launch(new AboutApp(x, y, null));
+            }
         }
 
         private void LaunchMinesweeper(int x, int y)
