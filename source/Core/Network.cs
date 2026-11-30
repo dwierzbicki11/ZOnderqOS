@@ -22,6 +22,11 @@ namespace ZonderqOS
         internal int AdapterIndex { get; set; } = -1;
         public string Name { get; internal set; } = "Unavailable";
         public string InterfaceKind { get; internal set; } = "Ethernet";
+        public string HardwareModel { get; internal set; } = "Unknown NIC";
+        public string PciAddress { get; internal set; } = "--";
+        public string VendorDeviceId { get; internal set; } = "--";
+        public bool DriverSupported { get; internal set; } = true;
+        public string StatusLabel { get; internal set; } = "Disconnected";
         public string MacAddress { get; internal set; } = "--";
         public bool LinkUp { get; internal set; }
         public bool Ready { get; internal set; }
@@ -50,6 +55,7 @@ namespace ZonderqOS
     {
         private static readonly object Sync = new object();
         private static readonly List<NetworkDeviceInfo> devices = new List<NetworkDeviceInfo>();
+        private static readonly List<NetworkDeviceInfo> allDetectedInterfaces = new List<NetworkDeviceInfo>();
         private static int activeIndex = -1;
         private static NetworkDeviceInfo activeDevice;
         private static bool isReady;
@@ -58,7 +64,10 @@ namespace ZonderqOS
         private static string lastStatusMessage = "Not initialized";
         private static int autoConfigStarted;
         private static int hotplugDhcpInFlight;
+        private static int autoReconnectInFlight;
         private static volatile bool bootInitialized;
+        private static volatile bool userManuallyDisconnected;
+        private static bool lastObservedLinkUp;
         private static long totalRxPackets;
         private static long totalTxPackets;
         private static long totalRxBytes;
@@ -66,12 +75,57 @@ namespace ZonderqOS
         private static long totalRxErrors;
         private static long totalTxErrors;
 
+        private static long icmpTxPackets;
+        private static long icmpRxPackets;
+        private static long icmpTimeouts;
+        private static long dnsQueries;
+        private static long dnsCacheHits;
+        private static long dnsFailures;
+        private static long udpTxPackets;
+        private static long tcpConnectSuccesses;
+        private static long tcpConnectFailures;
+
+        private static readonly BoundedDnsCache DnsCache = new BoundedDnsCache();
+
         public static long TotalRxPackets => Interlocked.Read(ref totalRxPackets);
         public static long TotalTxPackets => Interlocked.Read(ref totalTxPackets);
         public static long TotalRxBytes => Interlocked.Read(ref totalRxBytes);
         public static long TotalTxBytes => Interlocked.Read(ref totalTxBytes);
         public static long TotalRxErrors => Interlocked.Read(ref totalRxErrors);
         public static long TotalTxErrors => Interlocked.Read(ref totalTxErrors);
+        public static long IcmpTxPackets => Interlocked.Read(ref icmpTxPackets);
+        public static long IcmpRxPackets => Interlocked.Read(ref icmpRxPackets);
+        public static long IcmpTimeouts => Interlocked.Read(ref icmpTimeouts);
+        public static long DnsQueries => Interlocked.Read(ref dnsQueries);
+        public static long DnsCacheHits => Interlocked.Read(ref dnsCacheHits);
+        public static long DnsFailures => Interlocked.Read(ref dnsFailures);
+        public static long UdpTxPackets => Interlocked.Read(ref udpTxPackets);
+        public static long TcpConnectSuccesses => Interlocked.Read(ref tcpConnectSuccesses);
+        public static long TcpConnectFailures => Interlocked.Read(ref tcpConnectFailures);
+
+        public static void FlushDnsCache()
+        {
+            DnsCache.Flush();
+        }
+
+        public static void ResetStats()
+        {
+            Interlocked.Exchange(ref totalRxPackets, 0);
+            Interlocked.Exchange(ref totalTxPackets, 0);
+            Interlocked.Exchange(ref totalRxBytes, 0);
+            Interlocked.Exchange(ref totalTxBytes, 0);
+            Interlocked.Exchange(ref totalRxErrors, 0);
+            Interlocked.Exchange(ref totalTxErrors, 0);
+            Interlocked.Exchange(ref icmpTxPackets, 0);
+            Interlocked.Exchange(ref icmpRxPackets, 0);
+            Interlocked.Exchange(ref icmpTimeouts, 0);
+            Interlocked.Exchange(ref dnsQueries, 0);
+            Interlocked.Exchange(ref dnsCacheHits, 0);
+            Interlocked.Exchange(ref dnsFailures, 0);
+            Interlocked.Exchange(ref udpTxPackets, 0);
+            Interlocked.Exchange(ref tcpConnectSuccesses, 0);
+            Interlocked.Exchange(ref tcpConnectFailures, 0);
+        }
 
         public static void RecordRx(int bytes, bool ok = true)
         {
@@ -138,8 +192,10 @@ namespace ZonderqOS
         }
 
         public static IReadOnlyList<NetworkDeviceInfo> Devices => devices;
+        public static IReadOnlyList<NetworkDeviceInfo> AllDetectedInterfaces => allDetectedInterfaces;
         public static NetworkDeviceInfo ActiveDevice => activeDevice;
         public static bool IsReady => isReady;
+        public static bool IsManuallyDisconnected => userManuallyDisconnected;
         public static string CurrentAddress => currentAddress;
         public static string CurrentDnsServer => activeDns;
         public static string LastStatusMessage => lastStatusMessage;
@@ -221,15 +277,21 @@ namespace ZonderqOS
                     {
                         ApplySavedConfiguration();
                     }
-                    catch { }
+                    catch (Exception ex)
+                    {
+                        lastStatusMessage = "Background network autoconfig failed: " + ex.Message;
+                        try { SystemLogger.LogBuffered(SystemLogLevel.Warning, "NET", lastStatusMessage); } catch { }
+                    }
                 });
                 thread.IsBackground = true;
                 thread.Name = "net-autoconfig";
                 thread.Start();
             }
-            catch
+            catch (Exception ex)
             {
                 Interlocked.Exchange(ref autoConfigStarted, 0);
+                lastStatusMessage = "Could not start network autoconfig: " + ex.Message;
+                try { SystemLogger.LogBuffered(SystemLogLevel.Warning, "NET", lastStatusMessage); } catch { }
             }
 #endif
         }
@@ -327,10 +389,162 @@ namespace ZonderqOS
             {
                 try
                 {
+                    bool wasActive = activeDevice != null &&
+                        (string.IsNullOrEmpty(adapterName) ||
+                         string.Equals(activeDevice.Name, adapterName, StringComparison.OrdinalIgnoreCase));
+                    if (wasActive)
+                    {
+                        ZonderqDhcpClient.ClearActiveLeaseOnDisconnect();
+                        DnsCache.Flush();
+                        activeDns = "0.0.0.0";
+                        lastStatusMessage = "Adapter '" + (adapterName ?? "active") + "' detached.";
+                    }
                     if (NetworkManager.IsEnabled && NetworkManager.IsInitialized)
                         RefreshDevicesLocked();
                 }
+                catch (Exception ex)
+                {
+                    try { SystemLogger.LogBuffered(SystemLogLevel.Warning, "NET", "Detach refresh error: " + ex.Message); } catch { }
+                }
+            }
+#endif
+        }
+
+        public static bool DisconnectActiveInterface()
+        {
+#if ZONDERQ_NETWORK_DISABLED
+            return false;
+#else
+            if (!CanMutateNetworkConfig("disconnect", out string authErr))
+            {
+                lastStatusMessage = authErr;
+                WriteMessage.WriteError(authErr, "NET");
+                return false;
+            }
+
+            lock (Sync)
+            {
+                try
+                {
+                    if (!EnsureInitializedAdapterLocked(out NetworkAdapter adapter, out string err))
+                    {
+                        lastStatusMessage = err;
+                        WriteMessage.WriteError(err, "NET");
+                        return false;
+                    }
+
+                    string name = adapter.Name ?? "nic0";
+                    if (ZonderqDhcpClient.ActiveLease != null)
+                        ZonderqDhcpClient.TryReleaseLease(adapter, out _);
+                    else
+                        IPConfig.Enable(adapter, CosmosAddress4.Zero, CosmosAddress4.Zero, CosmosAddress4.Zero);
+
+                    ZonderqDhcpClient.ClearActiveLeaseOnDisconnect();
+                    DnsCache.Flush();
+                    activeDns = "0.0.0.0";
+                    userManuallyDisconnected = true;
+                    RefreshDevicesLocked();
+                    lastStatusMessage = "Interface '" + name + "' disconnected (IPv4 cleared, DNS cache flushed).";
+                    WriteMessage.WriteOK(lastStatusMessage, "NET");
+                    try
+                    {
+                        NotificationService.Post(NotificationKind.Info, "NETWORK", name, "Interface disconnected.");
+                    }
+                    catch { }
+                    return true;
+                }
+                catch (Exception ex)
+                {
+                    lastStatusMessage = "Disconnect failed: " + ex.Message;
+                    WriteMessage.WriteError(lastStatusMessage, "NET");
+                    return false;
+                }
+            }
+#endif
+        }
+
+        public static bool ConnectActiveInterface()
+        {
+#if ZONDERQ_NETWORK_DISABLED
+            lastStatusMessage = "Networking is disabled in this build.";
+            return false;
+#else
+            if (!CanMutateNetworkConfig("connect", out string authErr))
+            {
+                lastStatusMessage = authErr;
+                WriteMessage.WriteError(authErr, "NET");
+                return false;
+            }
+
+            userManuallyDisconnected = false;
+            DnsCache.Flush();
+            Refresh();
+            if (activeDevice == null)
+            {
+                lastStatusMessage = "No supported network adapter detected (check PCI/USB hardware).";
+                WriteMessage.WriteError(lastStatusMessage, "NET");
+                return false;
+            }
+            if (!activeDevice.LinkUp)
+            {
+                lastStatusMessage = "Cannot connect: cable unplugged / link down on '" + activeDevice.Name + "'.";
+                WriteMessage.WriteError(lastStatusMessage, "NET");
+                return false;
+            }
+
+            bool ok = ApplySavedConfiguration();
+            if (ok)
+            {
+                try
+                {
+                    NotificationService.Post(NotificationKind.Success, "NETWORK",
+                        activeDevice?.Name ?? "Network",
+                        "Connected: " + currentAddress + " (" + SystemSettings.NetworkModeName + ")");
+                }
                 catch { }
+            }
+            return ok;
+#endif
+        }
+
+        public static bool ReconnectActiveInterface()
+        {
+            return ConnectActiveInterface();
+        }
+
+        private static void StartAutoReconnectOnLinkRestored()
+        {
+#if !ZONDERQ_NETWORK_DISABLED
+            if (!bootInitialized || userManuallyDisconnected)
+                return;
+            if (Interlocked.CompareExchange(ref autoReconnectInFlight, 1, 0) != 0)
+                return;
+
+            try
+            {
+                var thread = new Thread(() =>
+                {
+                    try
+                    {
+                        Thread.Sleep(250);
+                        ApplySavedConfiguration();
+                    }
+                    catch (Exception ex)
+                    {
+                        try { SystemLogger.LogBuffered(SystemLogLevel.Warning, "NET", "Link-restore auto-reconnect failed: " + ex.Message); } catch { }
+                    }
+                    finally
+                    {
+                        Interlocked.Exchange(ref autoReconnectInFlight, 0);
+                    }
+                });
+                thread.IsBackground = true;
+                thread.Name = "net-link-reconnect";
+                thread.Start();
+            }
+            catch
+            {
+                Interlocked.Exchange(ref autoReconnectInFlight, 0);
             }
 #endif
         }
@@ -458,6 +672,7 @@ namespace ZonderqOS
                     }
 
                     EnsureDnsConfiguredLocked(cfg.DefaultGateway?.ToString());
+                    DnsCache.Flush();
                     RefreshDevicesLocked();
                     uint remSec = ZonderqDhcpClient.GetRemainingLeaseSeconds();
                     lastStatusMessage = "DHCP lease renewed: " + currentAddress + " (" + remSec + "s remaining)";
@@ -504,6 +719,7 @@ namespace ZonderqOS
 
                     string prevIp = currentAddress;
                     bool ok = ZonderqDhcpClient.TryReleaseLease(adapter, out string relErr);
+                    DnsCache.Flush();
                     RefreshDevicesLocked();
                     if (!ok)
                     {
@@ -559,6 +775,7 @@ namespace ZonderqOS
                 }
 
                 EnsureDnsConfiguredLocked(cfg.DefaultGateway?.ToString());
+                DnsCache.Flush();
                 RefreshDevicesLocked();
                 lastStatusMessage = "DHCP lease active: " + currentAddress;
                 if (logToConsole && activeDevice != null)
@@ -601,9 +818,33 @@ namespace ZonderqOS
                         return false;
                     }
 
+                    if (!NetworkValidation.IsValidContiguousSubnetMask(subnet, out int prefixLen))
+                    {
+                        lastStatusMessage = "Invalid subnet mask '" + subnet + "' (must be contiguous CIDR /8../30).";
+                        WriteMessage.WriteError(lastStatusMessage, "NET");
+                        return false;
+                    }
+
+                    if (!NetworkValidation.IsValidUnicastHostIpv4(ip, subnet))
+                    {
+                        lastStatusMessage = "Invalid unicast IPv4 host address '" + ip + "' for mask /" + prefixLen + ".";
+                        WriteMessage.WriteError(lastStatusMessage, "NET");
+                        return false;
+                    }
+
+                    if (!NetworkValidation.IsGatewayReachableOnSubnet(ip, subnet, gateway))
+                    {
+                        lastStatusMessage = "Gateway '" + gateway + "' is not reachable on subnet " +
+                            NetworkValidation.FormatNetworkCidr(ip, subnet) + ".";
+                        WriteMessage.WriteError(lastStatusMessage, "NET");
+                        return false;
+                    }
+
                     CosmosAddress ipAddr = ParseIpv4(ip);
                     CosmosAddress maskAddr = ParseIpv4(subnet);
-                    CosmosAddress gwAddr = ParseIpv4(gateway);
+                    CosmosAddress gwAddr = string.Equals(gateway?.Trim(), "0.0.0.0", StringComparison.Ordinal)
+                        ? CosmosAddress4.Zero
+                        : ParseIpv4(gateway);
                     if (ipAddr == null || maskAddr == null || gwAddr == null)
                     {
                         lastStatusMessage = "Invalid IPv4 address, mask, or gateway.";
@@ -618,6 +859,9 @@ namespace ZonderqOS
                         return false;
                     }
 
+                    ZonderqDhcpClient.ClearActiveLeaseOnDisconnect();
+                    DnsCache.Flush();
+
                     CosmosAddress dnsAddr = ParseIpv4(dns);
                     if (dnsAddr != null)
                     {
@@ -630,8 +874,8 @@ namespace ZonderqOS
                     }
 
                     RefreshDevicesLocked();
-                    lastStatusMessage = "Static IPv4 active: " + currentAddress;
-                    WriteMessage.WriteOK("Static IPv4 configured (" + activeDevice.Name + "): IP=" + currentAddress +
+                    lastStatusMessage = "Static IPv4 active: " + currentAddress + "/" + prefixLen;
+                    WriteMessage.WriteOK("Static IPv4 configured (" + activeDevice.Name + "): IP=" + currentAddress + "/" + prefixLen +
                         " Mask=" + activeDevice.SubnetMask + " GW=" + activeDevice.DefaultGateway +
                         " DNS=" + activeDns, "NET");
                     return true;
@@ -648,6 +892,12 @@ namespace ZonderqOS
 
         public static string ResolveDns(string domain)
         {
+            return ResolveDns(domain, 3500, false, out _);
+        }
+
+        public static string ResolveDns(string domain, int timeoutMs, bool bypassCache, out bool fromCache)
+        {
+            fromCache = false;
 #if ZONDERQ_NETWORK_DISABLED
             return null;
 #else
@@ -658,8 +908,25 @@ namespace ZonderqOS
             if (OtaUrlParser.IsIPv4Literal(trimmed))
                 return trimmed;
 
+            if (!NetworkValidation.IsValidDnsHostname(trimmed))
+            {
+                Interlocked.Increment(ref dnsFailures);
+                lastStatusMessage = "DNS rejected malformed hostname: " + trimmed;
+                return null;
+            }
+
             if (!isReady)
                 return null;
+
+            if (!bypassCache && DnsCache.TryGet(trimmed, out string cachedIp) && !string.IsNullOrEmpty(cachedIp))
+            {
+                Interlocked.Increment(ref dnsCacheHits);
+                fromCache = true;
+                return cachedIp;
+            }
+
+            int clampedTimeout = Math.Max(500, Math.Min(timeoutMs, 15000));
+            Interlocked.Increment(ref dnsQueries);
 
             List<CosmosAddress> servers = GetCandidateDnsServers();
             for (int i = 0; i < servers.Count; i++)
@@ -673,16 +940,694 @@ namespace ZonderqOS
                     {
                         client.Connect(server);
                         client.SendQuery(trimmed);
-                        CosmosAddress answer = client.Receive(3500);
+                        RecordTx(60 + trimmed.Length, true);
+                        CosmosAddress answer = client.Receive(clampedTimeout);
                         if (answer != null && answer.IsIpv4 && !answer.IsZero)
-                            return answer.ToString();
+                        {
+                            string ip = answer.ToString();
+                            RecordRx(76 + trimmed.Length, true);
+                            DnsCache.Store(trimmed, ip, BoundedDnsCache.DefaultTtlSeconds);
+                            return ip;
+                        }
                     }
                 }
-                catch { }
+                catch (Exception ex)
+                {
+                    RecordRx(0, false);
+                    try { SystemLogger.LogBuffered(SystemLogLevel.Warning, "NET-DNS", "DNS query to " + server + " failed: " + ex.Message); } catch { }
+                }
             }
 
+            Interlocked.Increment(ref dnsFailures);
             return null;
 #endif
+        }
+
+        public static bool TryNslookup(string domain, string customDnsServer, int timeoutMs, bool bypassCache,
+            out string resolvedIp, out string usedDnsServer, out bool fromCache, out int elapsedMs, out string error)
+        {
+            resolvedIp = null;
+            usedDnsServer = string.IsNullOrEmpty(activeDns) ? "0.0.0.0" : activeDns;
+            fromCache = false;
+            elapsedMs = 0;
+            error = string.Empty;
+#if ZONDERQ_NETWORK_DISABLED
+            error = "Networking is disabled in this build.";
+            return false;
+#else
+            if (string.IsNullOrWhiteSpace(domain))
+            {
+                error = "Domain name is empty.";
+                return false;
+            }
+
+            string trimmed = domain.Trim();
+            if (OtaUrlParser.IsIPv4Literal(trimmed))
+            {
+                resolvedIp = trimmed;
+                return true;
+            }
+
+            if (!NetworkValidation.IsValidDnsHostname(trimmed))
+            {
+                Interlocked.Increment(ref dnsFailures);
+                error = "Invalid DNS hostname: '" + trimmed + "'.";
+                return false;
+            }
+
+            if (!isReady)
+            {
+                error = "Network is offline or no interface is configured.";
+                return false;
+            }
+
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            if (!bypassCache && string.IsNullOrWhiteSpace(customDnsServer) &&
+                DnsCache.TryGet(trimmed, out string cached) && !string.IsNullOrEmpty(cached))
+            {
+                sw.Stop();
+                Interlocked.Increment(ref dnsCacheHits);
+                resolvedIp = cached;
+                fromCache = true;
+                elapsedMs = (int)sw.ElapsedMilliseconds;
+                return true;
+            }
+
+            List<CosmosAddress> servers;
+            if (!string.IsNullOrWhiteSpace(customDnsServer))
+            {
+                CosmosAddress customAddr = ParseIpv4(customDnsServer.Trim());
+                if (customAddr == null)
+                {
+                    error = "Invalid custom DNS server IPv4 address: '" + customDnsServer + "'.";
+                    return false;
+                }
+                servers = new List<CosmosAddress>(1) { customAddr };
+            }
+            else
+            {
+                servers = GetCandidateDnsServers();
+            }
+
+            if (servers.Count == 0)
+            {
+                error = "No DNS server configured.";
+                return false;
+            }
+
+            int clampedTimeout = Math.Max(500, Math.Min(timeoutMs, 15000));
+            Interlocked.Increment(ref dnsQueries);
+
+            for (int i = 0; i < servers.Count; i++)
+            {
+                CosmosAddress server = servers[i];
+                if (server == null || server.IsZero)
+                    continue;
+                usedDnsServer = server.ToString();
+                try
+                {
+                    using (var client = new DnsClient())
+                    {
+                        client.Connect(server);
+                        client.SendQuery(trimmed);
+                        RecordTx(60 + trimmed.Length, true);
+                        CosmosAddress answer = client.Receive(clampedTimeout);
+                        if (answer != null && answer.IsIpv4 && !answer.IsZero)
+                        {
+                            sw.Stop();
+                            resolvedIp = answer.ToString();
+                            elapsedMs = (int)sw.ElapsedMilliseconds;
+                            RecordRx(76 + trimmed.Length, true);
+                            DnsCache.Store(trimmed, resolvedIp, BoundedDnsCache.DefaultTtlSeconds);
+                            return true;
+                        }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    RecordRx(0, false);
+                    error = "DNS server " + usedDnsServer + " error: " + ex.Message;
+                }
+            }
+
+            sw.Stop();
+            elapsedMs = (int)sw.ElapsedMilliseconds;
+            Interlocked.Increment(ref dnsFailures);
+            if (string.IsNullOrEmpty(error))
+                error = "DNS lookup timed out or domain not found (" + clampedTimeout + " ms) via " + usedDnsServer + ".";
+            return false;
+#endif
+        }
+
+        public static bool TryPingSingleOrMulti(string host, int count, int timeoutMs,
+            out string resolvedIp, out int sent, out int received, out int minRttMs, out int maxRttMs, out int avgRttMs, out string error)
+        {
+            resolvedIp = string.Empty;
+            sent = 0;
+            received = 0;
+            minRttMs = 0;
+            maxRttMs = 0;
+            avgRttMs = 0;
+            error = string.Empty;
+#if ZONDERQ_NETWORK_DISABLED
+            error = "Networking is disabled in this build.";
+            return false;
+#else
+            if (string.IsNullOrWhiteSpace(host))
+            {
+                error = "Target host is empty.";
+                return false;
+            }
+            if (!isReady || activeDevice == null)
+            {
+                error = "Network is offline. Connect an Ethernet or USB Tethering interface first.";
+                return false;
+            }
+
+            if (count < 1) count = 1;
+            if (count > 10) count = 10;
+            if (timeoutMs < 250) timeoutMs = 250;
+            if (timeoutMs > 10000) timeoutMs = 10000;
+
+            string trimmed = host.Trim();
+            CosmosAddress target = ParseIpv4(trimmed);
+            if (target == null)
+            {
+                if (!TryNslookup(trimmed, null, Math.Min(timeoutMs, 3500), false, out string dnsIp, out _, out _, out _, out string dnsErr))
+                {
+                    error = "Cannot resolve '" + trimmed + "': " + dnsErr;
+                    return false;
+                }
+                target = ParseIpv4(dnsIp);
+                if (target == null)
+                {
+                    error = "DNS returned invalid IPv4 address.";
+                    return false;
+                }
+            }
+
+            resolvedIp = target.ToString();
+            int totalMs = 0;
+            int minVal = int.MaxValue;
+            int maxVal = 0;
+
+            for (int i = 0; i < count; i++)
+            {
+                sent++;
+                int elapsed = -1;
+                try
+                {
+                    using (var client = new IcmpClient())
+                    {
+                        client.Connect(target);
+                        CosmosEndPoint source = new CosmosEndPoint(CosmosAddress4.Zero, 0);
+                        client.SendEcho(1, (ushort)(i + 1));
+                        Interlocked.Increment(ref icmpTxPackets);
+                        RecordTx(74, true);
+                        elapsed = client.Receive(ref source, timeoutMs);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    RecordTx(0, false);
+                    error = ex.Message;
+                    elapsed = -1;
+                }
+
+                if (elapsed < 0)
+                {
+                    Interlocked.Increment(ref icmpTimeouts);
+                    continue;
+                }
+
+                Interlocked.Increment(ref icmpRxPackets);
+                RecordRx(74, true);
+                received++;
+                totalMs += elapsed;
+                if (elapsed < minVal) minVal = elapsed;
+                if (elapsed > maxVal) maxVal = elapsed;
+            }
+
+            if (received > 0)
+            {
+                minRttMs = minVal;
+                maxRttMs = maxVal;
+                avgRttMs = totalMs / received;
+                return true;
+            }
+
+            if (string.IsNullOrEmpty(error))
+                error = "Request timed out (" + sent + " probes sent, 0 replies received).";
+            return false;
+#endif
+        }
+
+        public static void ShowIpConfig(bool showAll)
+        {
+            Refresh();
+            CommandIO.WriteLine("ZonderqOS IP Configuration");
+            CommandIO.WriteLine("");
+            if (allDetectedInterfaces.Count == 0)
+            {
+                CommandIO.WriteLine("  No Ethernet or USB network adapters detected.");
+                return;
+            }
+
+            for (int i = 0; i < allDetectedInterfaces.Count; i++)
+            {
+                NetworkDeviceInfo d = allDetectedInterfaces[i];
+                bool isActive = d == activeDevice;
+                CommandIO.WriteLine(d.InterfaceKind + " adapter " + d.Name + (isActive ? " (Active)" : "") + ":");
+                CommandIO.WriteLine("   Description . . . . . . . . . . . : " + d.HardwareModel);
+                CommandIO.WriteLine("   Connection Status . . . . . . . . : " + d.StatusLabel);
+                if (showAll)
+                {
+                    CommandIO.WriteLine("   Bus / PCI ID  . . . . . . . . . . : " + d.PciAddress + " [" + d.VendorDeviceId + "]");
+                    CommandIO.WriteLine("   Driver Supported  . . . . . . . . : " + (d.DriverSupported ? "Yes (Bound)" : "No (Unsupported by Cosmos 3.0.99 SDK)"));
+                    CommandIO.WriteLine("   Physical Address (MAC)  . . . . . : " + d.MacAddress);
+                    CommandIO.WriteLine("   DHCP Enabled  . . . . . . . . . . : " + (d.DriverSupported ? (d.DhcpEnabled ? "Yes" : "No") : "N/A"));
+                }
+                if (d.DriverSupported)
+                {
+                    CommandIO.WriteLine("   IPv4 Address  . . . . . . . . . . : " + d.IpAddress);
+                    CommandIO.WriteLine("   Subnet Mask . . . . . . . . . . . : " + d.SubnetMask);
+                    CommandIO.WriteLine("   Default Gateway . . . . . . . . . : " + d.DefaultGateway);
+                    if (showAll)
+                    {
+                        CommandIO.WriteLine("   DNS Servers . . . . . . . . . . . : " + d.DnsServer);
+                        if (d.DhcpEnabled && d.DhcpLeaseSeconds > 0)
+                        {
+                            CommandIO.WriteLine("   DHCP Server . . . . . . . . . . . : " + d.DhcpServer);
+                            CommandIO.WriteLine("   Lease Remaining . . . . . . . . . : " + d.DhcpRemainingSeconds + "s / " + d.DhcpLeaseSeconds + "s");
+                        }
+                        CommandIO.WriteLine("   Traffic Counters  . . . . . . . . : " + FormatTrafficCounters(
+                            d.RxPackets, d.RxBytes, d.RxErrors, d.TxPackets, d.TxBytes, d.TxErrors));
+                    }
+                }
+                CommandIO.WriteLine("");
+            }
+        }
+
+        public static void ShowRouteTable()
+        {
+            Refresh();
+            CommandIO.WriteLine("=== ZonderqOS Kernel IPv4 Routing Table ===");
+            CommandIO.WriteLine("Destination        Gateway          Genmask          Flags  Iface");
+            NetworkDeviceInfo dev = activeDevice;
+            if (dev == null || !dev.DriverSupported || !dev.LinkUp || dev.IpAddress == "0.0.0.0")
+            {
+                CommandIO.WriteLine("  (no active IPv4 routes - interface offline or unconfigured)");
+                return;
+            }
+
+            if (NetworkValidation.TryParseIpv4UInt32(dev.IpAddress, out uint ipVal) &&
+                NetworkValidation.TryParseIpv4UInt32(dev.SubnetMask, out uint maskVal))
+            {
+                string netStr = NetworkValidation.FormatIpv4UInt32(ipVal & maskVal);
+                CommandIO.WriteLine(netStr.PadRight(19) + "0.0.0.0".PadRight(17) +
+                    dev.SubnetMask.PadRight(17) + "U      " + dev.Name);
+            }
+
+            if (!string.IsNullOrEmpty(dev.DefaultGateway) && dev.DefaultGateway != "0.0.0.0")
+            {
+                CommandIO.WriteLine("0.0.0.0".PadRight(19) + dev.DefaultGateway.PadRight(17) +
+                    "0.0.0.0".PadRight(17) + "UG     " + dev.Name);
+            }
+        }
+
+        public static bool TryLookupRoute(string destinationIp, out string routeSummary)
+        {
+            routeSummary = string.Empty;
+            if (!NetworkValidation.TryParseIpv4UInt32(destinationIp, out uint dstVal))
+            {
+                routeSummary = "Invalid IPv4 destination address: '" + (destinationIp ?? string.Empty) + "'.";
+                return false;
+            }
+
+            Refresh();
+            NetworkDeviceInfo dev = activeDevice;
+            if (dev == null || !dev.DriverSupported || !dev.LinkUp || dev.IpAddress == "0.0.0.0")
+            {
+                routeSummary = "Network is unreachable (no active IPv4 interface).";
+                return false;
+            }
+
+            string dst = NetworkValidation.FormatIpv4UInt32(dstVal);
+            if (NetworkValidation.IsOnLocalSubnet(dev.IpAddress, dev.SubnetMask, dst))
+            {
+                routeSummary = dst + " dev " + dev.Name + " proto kernel scope link src " + dev.IpAddress;
+                return true;
+            }
+
+            if (!string.IsNullOrEmpty(dev.DefaultGateway) && dev.DefaultGateway != "0.0.0.0")
+            {
+                routeSummary = dst + " via " + dev.DefaultGateway + " dev " + dev.Name + " src " + dev.IpAddress;
+                return true;
+            }
+
+            routeSummary = "No route to host " + dst + " (no default gateway configured).";
+            return false;
+        }
+
+        public static bool SetDefaultGateway(string gatewayIp, out string error)
+        {
+            error = string.Empty;
+            if (!CanMutateNetworkConfig("route-set-gw", out error))
+                return false;
+
+            Refresh();
+            NetworkDeviceInfo dev = activeDevice;
+            if (dev == null || !dev.DriverSupported || dev.IpAddress == "0.0.0.0" || dev.SubnetMask == "0.0.0.0")
+            {
+                error = "No active configured IPv4 interface.";
+                return false;
+            }
+
+            if (!NetworkValidation.IsGatewayReachableOnSubnet(dev.IpAddress, dev.SubnetMask, gatewayIp))
+            {
+                error = "Gateway '" + gatewayIp + "' is not reachable on subnet " +
+                    NetworkValidation.FormatNetworkCidr(dev.IpAddress, dev.SubnetMask) + ".";
+                return false;
+            }
+
+            bool ok = ConfigureStatic(dev.IpAddress, dev.SubnetMask, gatewayIp, dev.DnsServer);
+            if (!ok)
+                error = lastStatusMessage;
+            return ok;
+        }
+
+        public static void ShowNetstat(bool showInterfaces, bool showStats, bool showRoutes)
+        {
+            Refresh();
+            if (showRoutes)
+            {
+                ShowRouteTable();
+                return;
+            }
+
+            if (showStats)
+            {
+                ShowStats();
+                return;
+            }
+
+            if (showInterfaces)
+            {
+                CommandIO.WriteLine("Kernel Interface Table");
+                CommandIO.WriteLine("Iface         MTU   RX-OK   RX-ERR  TX-OK   TX-ERR  State");
+                if (allDetectedInterfaces.Count == 0)
+                {
+                    CommandIO.WriteLine("  (no network interfaces detected)");
+                    return;
+                }
+                for (int i = 0; i < allDetectedInterfaces.Count; i++)
+                {
+                    NetworkDeviceInfo d = allDetectedInterfaces[i];
+                    CommandIO.WriteLine(
+                        (d.Name ?? "nic").PadRight(14) +
+                        "1500  " +
+                        d.RxPackets.ToString().PadRight(8) +
+                        d.RxErrors.ToString().PadRight(8) +
+                        d.TxPackets.ToString().PadRight(8) +
+                        d.TxErrors.ToString().PadRight(8) +
+                        d.StatusLabel);
+                }
+                return;
+            }
+
+            CommandIO.WriteLine("=== ZonderqOS Active Network Connections & Endpoints ===");
+            CommandIO.WriteLine("Proto  Local Address          State           Notes");
+            NetworkDeviceInfo dev = activeDevice;
+            if (dev == null || !dev.DriverSupported || !isReady)
+            {
+                CommandIO.WriteLine("  (network offline - no active IPv4 endpoints)");
+                return;
+            }
+            CommandIO.WriteLine("udp    " + (dev.IpAddress + ":68").PadRight(23) + "BOUND           DHCPv4 Client (" + dev.Name + ")");
+            CommandIO.WriteLine("udp    " + (dev.IpAddress + ":53").PadRight(23) + "RESOLVER        DNS -> " + dev.DnsServer);
+            CommandIO.WriteLine("icmp   " + dev.IpAddress.PadRight(23) + "READY           Echo TX=" + IcmpTxPackets + " RX=" + IcmpRxPackets);
+            CommandIO.WriteLine("tcp    " + dev.IpAddress.PadRight(23) + "CLIENT_POOL     Connects OK=" + TcpConnectSuccesses + " Fail=" + TcpConnectFailures);
+            CommandIO.WriteLine("");
+            CommandIO.WriteLine("Traffic: " + GetTrafficCountersSummary());
+        }
+
+        public static void ShowDnsCacheAndStatus()
+        {
+            int count = DnsCache.GetSnapshot(out int cap, out string[] entries);
+            CommandIO.WriteLine("=== ZonderqOS DNS Resolver & Cache ===");
+            CommandIO.WriteLine("  Primary DNS : " + (string.IsNullOrEmpty(activeDns) ? "0.0.0.0" : activeDns));
+            CommandIO.WriteLine("  Stats       : queries=" + DnsQueries + " cache_hits=" + DnsCacheHits + " failures=" + DnsFailures);
+            CommandIO.WriteLine("  Cache Slots : " + count + " / " + cap + " (TTL=" + BoundedDnsCache.DefaultTtlSeconds + "s)");
+            for (int i = 0; i < entries.Length; i++)
+                CommandIO.WriteLine("    - " + entries[i]);
+        }
+
+        public static bool PingHost(string host, int count = 4, int timeoutMs = 3000)
+        {
+#if ZONDERQ_NETWORK_DISABLED
+            CommandIO.WriteLine("ping: networking is disabled in this build");
+            return false;
+#else
+            if (string.IsNullOrWhiteSpace(host))
+            {
+                CommandIO.WriteLine("Usage: net ping <host> [count] [timeout_ms]");
+                return false;
+            }
+            if (!isReady || activeDevice == null)
+            {
+                CommandIO.WriteLine("ping: network is not configured");
+                return false;
+            }
+
+            if (count < 1) count = 1;
+            if (count > 10) count = 10;
+            if (timeoutMs < 250) timeoutMs = 250;
+            if (timeoutMs > 10000) timeoutMs = 10000;
+
+            string trimmed = host.Trim();
+            CosmosAddress target = ParseIpv4(trimmed);
+            if (target == null)
+            {
+                string resolved = ResolveDns(trimmed);
+                if (string.IsNullOrEmpty(resolved))
+                {
+                    CommandIO.WriteLine("ping: could not resolve " + trimmed);
+                    return false;
+                }
+                target = ParseIpv4(resolved);
+                if (target == null)
+                {
+                    CommandIO.WriteLine("ping: DNS returned invalid IPv4 address");
+                    return false;
+                }
+            }
+
+            CommandIO.WriteLine("PING " + trimmed + " (" + target + ") via " + activeDevice.Name + " (" + activeDevice.IpAddress + ")");
+            int received = 0;
+            int totalMs = 0;
+            int minMs = int.MaxValue;
+            int maxMs = 0;
+
+            for (int i = 0; i < count; i++)
+            {
+                int elapsed = -1;
+                try
+                {
+                    using (var client = new IcmpClient())
+                    {
+                        client.Connect(target);
+                        CosmosEndPoint source = new CosmosEndPoint(CosmosAddress4.Zero, 0);
+                        client.SendEcho(1, (ushort)(i + 1));
+                        Interlocked.Increment(ref icmpTxPackets);
+                        RecordTx(74, true);
+                        elapsed = client.Receive(ref source, timeoutMs);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    RecordTx(0, false);
+                    CommandIO.WriteLine("ping: " + ex.Message);
+                    elapsed = -1;
+                }
+
+                if (elapsed < 0)
+                {
+                    Interlocked.Increment(ref icmpTimeouts);
+                    CommandIO.WriteLine("Request timeout for seq=" + (i + 1));
+                    continue;
+                }
+
+                Interlocked.Increment(ref icmpRxPackets);
+                RecordRx(74, true);
+                received++;
+                totalMs += elapsed;
+                if (elapsed < minMs) minMs = elapsed;
+                if (elapsed > maxMs) maxMs = elapsed;
+                CommandIO.WriteLine("Reply from " + target + ": seq=" + (i + 1) + " time=" + elapsed + " ms");
+            }
+
+            int lost = count - received;
+            int lossPercent = count > 0 ? (lost * 100) / count : 100;
+            CommandIO.WriteLine("");
+            CommandIO.WriteLine("Ping statistics for " + target + ":");
+            CommandIO.WriteLine("  Packets: Sent = " + count + ", Received = " + received + ", Lost = " + lost + " (" + lossPercent + "% loss)");
+            if (received > 0)
+            {
+                int avgMs = totalMs / received;
+                CommandIO.WriteLine("  Round trip: Min = " + minMs + " ms, Max = " + maxMs + " ms, Avg = " + avgMs + " ms");
+            }
+            return received > 0;
+#endif
+        }
+
+        public static void ShowStatus()
+        {
+#if ZONDERQ_NETWORK_DISABLED
+            WriteMessage.WriteInfo("Networking is disabled in this ZonderqOS build.", "NET");
+#else
+            Refresh();
+            int cachedDnsCount = DnsCache.GetSnapshot(out int cachedDnsCap, out _);
+            CommandIO.WriteLine("=== ZonderqOS Network Status ===");
+            CommandIO.WriteLine("  Stack       : Cosmos NetworkManager Enabled=" + NetworkManager.IsEnabled +
+                " Initialized=" + NetworkManager.IsInitialized + " Adapters=" + devices.Count);
+            CommandIO.WriteLine("  State       : " + (isReady ? "ONLINE" : "OFFLINE") + " (" + lastStatusMessage + ")");
+            NetworkDeviceInfo dev = activeDevice;
+            if (dev == null)
+            {
+                CommandIO.WriteLine("  Active NIC  : NONE");
+                CommandIO.WriteLine("  Routes      : (no active routes)");
+            }
+            else
+            {
+                string cidr = NetworkValidation.FormatNetworkCidr(dev.IpAddress, dev.SubnetMask);
+                CommandIO.WriteLine("  Active NIC  : " + dev.Name + " [" + dev.InterfaceKind + "] MAC=" + dev.MacAddress +
+                    " Ready=" + dev.Ready + " Link=" + (dev.LinkUp ? "UP" : "DOWN"));
+                CommandIO.WriteLine("  IPv4        : " + dev.IpAddress + "  Mask=" + dev.SubnetMask + " (" + cidr + ")");
+                CommandIO.WriteLine("  Gateway     : " + dev.DefaultGateway + "  DNS=" + dev.DnsServer);
+                if (dev.DhcpEnabled && dev.DhcpLeaseSeconds > 0)
+                {
+                    CommandIO.WriteLine("  DHCP Lease  : Server=" + dev.DhcpServer + "  Remaining=" +
+                        dev.DhcpRemainingSeconds + "s / " + dev.DhcpLeaseSeconds + "s");
+                }
+                else
+                {
+                    CommandIO.WriteLine("  DHCP Lease  : " + (dev.DhcpEnabled ? "DHCP (no active lease)" : "STATIC"));
+                }
+                CommandIO.WriteLine("  Routes      :");
+                if (dev.IpAddress != "0.0.0.0" && dev.SubnetMask != "0.0.0.0")
+                    CommandIO.WriteLine("    " + cidr + " dev " + dev.Name + " proto kernel scope link src " + dev.IpAddress);
+                if (dev.DefaultGateway != "0.0.0.0")
+                    CommandIO.WriteLine("    default via " + dev.DefaultGateway + " dev " + dev.Name);
+            }
+            CommandIO.WriteLine("  DNS Cache   : " + cachedDnsCount + "/" + cachedDnsCap +
+                " entries (queries=" + DnsQueries + ", hits=" + DnsCacheHits + ", fail=" + DnsFailures + ")");
+            CommandIO.WriteLine("  Traffic     : " + GetTrafficCountersSummary());
+#endif
+        }
+
+        public static void ShowDhcpStatus()
+        {
+#if ZONDERQ_NETWORK_DISABLED
+            WriteMessage.WriteInfo("Networking is disabled in this ZonderqOS build.", "NET");
+#else
+            Refresh();
+            CommandIO.WriteLine("=== ZonderqOS DHCPv4 Status ===");
+            DhcpReplyInfo lease = ZonderqDhcpClient.ActiveLease;
+            if (lease == null || ZonderqDhcpProtocol.IsZeroIpv4(lease.OfferedIp))
+            {
+                CommandIO.WriteLine("  Lease       : NONE (active IP=" + currentAddress + ")");
+            }
+            else
+            {
+                CommandIO.WriteLine("  Offered IP  : " + ZonderqDhcpProtocol.FormatIpv4(lease.OfferedIp));
+                CommandIO.WriteLine("  Subnet Mask : " + ZonderqDhcpProtocol.FormatIpv4(lease.SubnetMask));
+                CommandIO.WriteLine("  Gateway     : " + (lease.HasGateway ? ZonderqDhcpProtocol.FormatIpv4(lease.Gateway) : "0.0.0.0"));
+                CommandIO.WriteLine("  DNS Server  : " + (lease.HasDnsServer ? ZonderqDhcpProtocol.FormatIpv4(lease.DnsServer) : activeDns));
+                CommandIO.WriteLine("  DHCP Server : " + (lease.HasServerId ? ZonderqDhcpProtocol.FormatIpv4(lease.ServerId) : "unknown"));
+                CommandIO.WriteLine("  Lease Time  : " + ZonderqDhcpClient.GetRemainingLeaseSeconds() + "s remaining / " + lease.LeaseSeconds + "s total");
+            }
+            CommandIO.WriteLine("  Counters    : DISCOVER=" + ZonderqDhcpClient.DiscoverSentCount +
+                " OFFER=" + ZonderqDhcpClient.OfferReceivedCount +
+                " REQUEST=" + ZonderqDhcpClient.RequestSentCount +
+                " ACK=" + ZonderqDhcpClient.AckReceivedCount +
+                " NAK=" + ZonderqDhcpClient.NakReceivedCount +
+                " RENEW=" + ZonderqDhcpClient.RenewCount +
+                " RELEASE=" + ZonderqDhcpClient.ReleaseCount +
+                " TIMEOUT=" + ZonderqDhcpClient.TimeoutCount);
+#endif
+        }
+
+        public static void ShowStats()
+        {
+#if ZONDERQ_NETWORK_DISABLED
+            WriteMessage.WriteInfo("Networking is disabled in this ZonderqOS build.", "NET");
+#else
+            Refresh();
+            int cachedDnsCount = DnsCache.GetSnapshot(out int cachedDnsCap, out _);
+            CommandIO.WriteLine("=== ZonderqOS Network Protocol & Interface Statistics ===");
+            CommandIO.WriteLine("  Ethernet/L2 : " + FormatTrafficCounters(
+                TotalRxPackets, TotalRxBytes, TotalRxErrors,
+                TotalTxPackets, TotalTxBytes, TotalTxErrors));
+            CommandIO.WriteLine("  DHCPv4      : discover=" + ZonderqDhcpClient.DiscoverSentCount +
+                " offer=" + ZonderqDhcpClient.OfferReceivedCount +
+                " request=" + ZonderqDhcpClient.RequestSentCount +
+                " ack=" + ZonderqDhcpClient.AckReceivedCount +
+                " nak=" + ZonderqDhcpClient.NakReceivedCount +
+                " renew=" + ZonderqDhcpClient.RenewCount +
+                " release=" + ZonderqDhcpClient.ReleaseCount +
+                " timeout=" + ZonderqDhcpClient.TimeoutCount);
+            CommandIO.WriteLine("  ICMP Echo   : tx=" + IcmpTxPackets + " rx=" + IcmpRxPackets + " timeouts=" + IcmpTimeouts);
+            CommandIO.WriteLine("  UDP         : tx=" + UdpTxPackets);
+            CommandIO.WriteLine("  DNS         : queries=" + DnsQueries + " cache_hits=" + DnsCacheHits +
+                " failures=" + DnsFailures + " cached=" + cachedDnsCount + "/" + cachedDnsCap);
+            CommandIO.WriteLine("  TCP         : connect_ok=" + TcpConnectSuccesses + " connect_fail=" + TcpConnectFailures);
+            bool verifiedTraffic = TotalTxPackets > 0 && TotalRxPackets > 0;
+            CommandIO.WriteLine("  TX/RX Proof : " + (verifiedTraffic ? "VERIFIED_BIDIRECTIONAL_FRAMES" : "NO_VERIFIED_BIDIRECTIONAL_TRAFFIC_YET"));
+#endif
+        }
+
+        public static void ShowInterfacesDetailed()
+        {
+            ShowInterfaceInfo();
+            CommandIO.WriteLine("");
+            CommandIO.WriteLine("=== Hardware PCI Network Inventory (PCI Presence != Working Driver) ===");
+            if (ZonderqOS.Platform.PciSysfsProvider.TryDiscover(out List<ZonderqOS.Hardware.DeviceDescriptor> pciDevs) && pciDevs != null)
+            {
+                int pciNicCount = 0;
+                for (int i = 0; i < pciDevs.Count; i++)
+                {
+                    var d = pciDevs[i];
+                    if (d == null || d.ClassCode != 0x02)
+                        continue;
+                    pciNicCount++;
+                    string boundName = FindBoundAdapterNameForPci(d.VendorId, d.DeviceId);
+                    string driverState = string.IsNullOrEmpty(boundName)
+                        ? "DRIVER=UNBOUND (PCI detected only; no TX/RX driver loaded)"
+                        : ("DRIVER=BOUND (" + boundName + ")");
+                    CommandIO.WriteLine("  PCI " + d.Id.Address + " [" +
+                        d.VendorId.ToString("X4") + ":" + d.DeviceId.ToString("X4") + "] class=" +
+                        d.ClassCode.ToString("X2") + ":" + d.Subclass.ToString("X2") + " -> " + driverState);
+                }
+                if (pciNicCount == 0)
+                    CommandIO.WriteLine("  No PCI Class 0x02 network controllers discovered.");
+            }
+            else
+            {
+                CommandIO.WriteLine("  PCI discovery unavailable on this platform.");
+            }
+        }
+
+        private static string FindBoundAdapterNameForPci(ushort vendor, ushort device)
+        {
+            for (int i = 0; i < devices.Count; i++)
+            {
+                string n = devices[i].Name ?? string.Empty;
+                if (vendor == 0x8086 && device == 0x10D3 && n.IndexOf("e1000e", StringComparison.OrdinalIgnoreCase) >= 0)
+                    return n;
+                if (vendor == 0x1AF4 && (device == 0x1000 || device == 0x1041) && n.IndexOf("virtio", StringComparison.OrdinalIgnoreCase) >= 0)
+                    return n;
+            }
+            return null;
         }
 
         public static void SendUdpTest(string targetIp, int port, string text)
@@ -711,11 +1656,14 @@ namespace ZonderqOS
                     udp.Connect(dest, port);
                     byte[] payload = Encoding.UTF8.GetBytes(text ?? string.Empty);
                     udp.Send(payload);
+                    Interlocked.Increment(ref udpTxPackets);
+                    RecordTx(payload.Length + 42, true);
                     WriteMessage.WriteOK("Sent " + payload.Length + " UDP bytes to " + dest + ":" + port, "NET");
                 }
             }
             catch (Exception ex)
             {
+                RecordTx(0, false);
                 WriteMessage.WriteError("UDP send failed: " + ex.Message, "NET");
             }
 #endif
@@ -792,11 +1740,16 @@ namespace ZonderqOS
                 tcp.Connect(remoteIp, port);
                 sw.Stop();
                 elapsedMs = (int)sw.ElapsedMilliseconds;
+                Interlocked.Increment(ref tcpConnectSuccesses);
+                RecordTx(60, true);
+                RecordRx(60, true);
                 return true;
             }
             catch (Exception ex)
             {
                 sw.Stop();
+                Interlocked.Increment(ref tcpConnectFailures);
+                RecordTx(0, false);
                 error = ex.Message;
                 return false;
             }
@@ -1044,22 +1997,78 @@ namespace ZonderqOS
             return true;
         }
 
+        private static string DescribeHardwareModelForAdapter(string rawName, out string pciAddr, out string vidPid)
+        {
+            pciAddr = "--";
+            vidPid = "--";
+            if (string.IsNullOrEmpty(rawName))
+                return "Generic Ethernet Adapter";
+
+            if (rawName.StartsWith("usbnet", StringComparison.OrdinalIgnoreCase))
+            {
+                pciAddr = "USB";
+                vidPid = "USB-CDC/RNDIS";
+                return "USB Tethering Ethernet (RNDIS / CDC-ECM / CDC-NCM)";
+            }
+
+            if (ZonderqOS.Platform.PciSysfsProvider.TryDiscover(out List<ZonderqOS.Hardware.DeviceDescriptor> pciDevs) && pciDevs != null)
+            {
+                for (int i = 0; i < pciDevs.Count; i++)
+                {
+                    var d = pciDevs[i];
+                    if (d == null || d.ClassCode != 0x02)
+                        continue;
+                    bool matchE1000e = d.VendorId == 0x8086 && d.DeviceId == 0x10D3 &&
+                                       rawName.IndexOf("e1000", StringComparison.OrdinalIgnoreCase) >= 0;
+                    bool matchVirtio = d.VendorId == 0x1AF4 && (d.DeviceId == 0x1000 || d.DeviceId == 0x1041) &&
+                                       rawName.IndexOf("virtio", StringComparison.OrdinalIgnoreCase) >= 0;
+                    if (matchE1000e || matchVirtio)
+                    {
+                        pciAddr = d.Id.Address ?? "--";
+                        vidPid = d.VendorId.ToString("X4") + ":" + d.DeviceId.ToString("X4");
+                        return DescribePciNetworkModel(d.VendorId, d.DeviceId, d.Subclass);
+                    }
+                }
+            }
+
+            if (rawName.IndexOf("e1000e", StringComparison.OrdinalIgnoreCase) >= 0)
+                return "Intel 82574L Gigabit Ethernet (E1000E)";
+            if (rawName.IndexOf("virtio", StringComparison.OrdinalIgnoreCase) >= 0)
+                return "Red Hat VirtIO-Net Paravirtual Ethernet";
+            return rawName;
+        }
+
+        private static string DescribePciNetworkModel(ushort vendor, ushort device, byte subclass)
+        {
+            if (vendor == 0x8086 && device == 0x10D3)
+                return "Intel 82574L Gigabit Ethernet (E1000E)";
+            if (vendor == 0x8086 && device == 0x100E)
+                return "Intel 82540EM Gigabit Ethernet (E1000)";
+            if (vendor == 0x1AF4 && (device == 0x1000 || device == 0x1041))
+                return "Red Hat VirtIO-Net Ethernet";
+            if (vendor == 0x10EC && device == 0x8136)
+                return "Realtek RTL810xE PCIe Fast Ethernet";
+            if (vendor == 0x10EC && device == 0xB723)
+                return "Realtek RTL8723BE PCIe Wi-Fi";
+            if (vendor == 0x10EC && device == 0x8168)
+                return "Realtek RTL8111/8168B PCIe Gigabit Ethernet";
+            if (subclass == 0x80)
+                return "PCI Wireless / Network Controller";
+            return "PCI Ethernet Controller";
+        }
+
         private static void RefreshDevicesLocked()
         {
+            bool previousLinkUp = lastObservedLinkUp;
             devices.Clear();
+            allDetectedInterfaces.Clear();
             activeDevice = null;
             isReady = false;
             currentAddress = "0.0.0.0";
 
             int count = NetworkManager.DeviceCount;
-            if (count <= 0)
-            {
-                activeIndex = -1;
-                return;
-            }
-
             string dnsText = GetPrimaryDnsString();
-            NetworkAdapter primary = NetworkManager.Primary;
+            NetworkAdapter primary = count > 0 ? NetworkManager.Primary : default(NetworkAdapter);
             int selected = -1;
 
             for (int i = 0; i < count; i++)
@@ -1076,18 +2085,28 @@ namespace ZonderqOS
                 bool isUsbNet = rawName.StartsWith("usbnet", StringComparison.OrdinalIgnoreCase);
                 string kind = isUsbNet ? "USB Tethering" :
                               (rawName.IndexOf("virtio", StringComparison.OrdinalIgnoreCase) >= 0 ? "VirtIO Ethernet" : "Ethernet (PCI)");
+                string model = DescribeHardwareModelForAdapter(rawName, out string pciAddr, out string vidPid);
 
                 DhcpReplyInfo lease = ZonderqDhcpClient.ActiveLease;
                 bool hasDhcpLease = SystemSettings.NetworkUseDhcp && lease != null && ip != "0.0.0.0";
                 string dhcpSrv = hasDhcpLease && lease.HasServerId
                     ? ZonderqDhcpProtocol.FormatIpv4(lease.ServerId)
                     : gw;
+                bool connected = a.Ready && a.LinkUp && ip != "0.0.0.0";
+                string statusLabel = connected ? "Connected"
+                    : (!a.LinkUp ? "Link Down (Cable Unplugged)"
+                    : (userManuallyDisconnected ? "Disconnected" : "No IPv4 Assigned"));
 
                 var info = new NetworkDeviceInfo
                 {
                     AdapterIndex = i,
                     Name = rawName,
                     InterfaceKind = kind,
+                    HardwareModel = model,
+                    PciAddress = pciAddr,
+                    VendorDeviceId = vidPid,
+                    DriverSupported = true,
+                    StatusLabel = statusLabel,
                     MacAddress = a.MacAddress != null ? a.MacAddress.ToString() : "--",
                     LinkUp = a.LinkUp,
                     Ready = a.Ready,
@@ -1108,9 +2127,48 @@ namespace ZonderqOS
                 };
 
                 devices.Add(info);
+                allDetectedInterfaces.Add(info);
                 if (i == activeIndex || (activeIndex < 0 && primary.IsValid && a == primary))
                     selected = devices.Count - 1;
             }
+
+            // Append any PCI Class 0x02 network controllers that do NOT have a bound Cosmos driver
+            // so users and GUI clearly see unsupported hardware (e.g. ASUS X540LA RTL810xE / RTL8723BE).
+            try
+            {
+                if (ZonderqOS.Platform.PciSysfsProvider.TryDiscover(out List<ZonderqOS.Hardware.DeviceDescriptor> pciDevs) && pciDevs != null)
+                {
+                    for (int i = 0; i < pciDevs.Count; i++)
+                    {
+                        var d = pciDevs[i];
+                        if (d == null || d.ClassCode != 0x02)
+                            continue;
+                        if (!string.IsNullOrEmpty(FindBoundAdapterNameForPci(d.VendorId, d.DeviceId)))
+                            continue;
+
+                        string vidPid = d.VendorId.ToString("X4") + ":" + d.DeviceId.ToString("X4");
+                        allDetectedInterfaces.Add(new NetworkDeviceInfo
+                        {
+                            AdapterIndex = -1,
+                            Name = "pci-" + (d.Id.Address ?? ("nic" + i)),
+                            InterfaceKind = d.Subclass == 0x80 ? "Wi-Fi (PCI)" : "Ethernet (PCI)",
+                            HardwareModel = DescribePciNetworkModel(d.VendorId, d.DeviceId, d.Subclass),
+                            PciAddress = d.Id.Address ?? "--",
+                            VendorDeviceId = vidPid,
+                            DriverSupported = false,
+                            StatusLabel = "Unsupported Driver",
+                            MacAddress = "--",
+                            LinkUp = false,
+                            Ready = false,
+                            IpAddress = "0.0.0.0",
+                            SubnetMask = "0.0.0.0",
+                            DefaultGateway = "0.0.0.0",
+                            DnsServer = "0.0.0.0"
+                        });
+                    }
+                }
+            }
+            catch { }
 
             // Always prefer a Ready + LinkUp adapter (e.g. plugged USB Tethering) over a LinkDown adapter (e.g. unplugged Ethernet).
             if (devices.Count > 0 && (selected < 0 || !devices[selected].Ready || !devices[selected].LinkUp))
@@ -1141,10 +2199,30 @@ namespace ZonderqOS
                 activeDns = activeDevice.DnsServer;
                 isReady = activeDevice.Ready && activeDevice.LinkUp &&
                           !string.IsNullOrEmpty(currentAddress) && currentAddress != "0.0.0.0";
+
+                bool nowLinkUp = activeDevice.LinkUp;
+                lastObservedLinkUp = nowLinkUp;
+                if (bootInitialized && previousLinkUp && !nowLinkUp)
+                {
+                    DnsCache.Flush();
+                    lastStatusMessage = "Link lost on '" + activeDevice.Name + "' (cable disconnected).";
+                    try
+                    {
+                        SystemLogger.LogBuffered(SystemLogLevel.Warning, "NET", lastStatusMessage);
+                        NotificationService.Post(NotificationKind.Warning, "NETWORK", activeDevice.Name, "Ethernet cable disconnected (link down).");
+                    }
+                    catch { }
+                }
+                else if (bootInitialized && !previousLinkUp && nowLinkUp && !userManuallyDisconnected && currentAddress == "0.0.0.0")
+                {
+                    lastStatusMessage = "Link restored on '" + activeDevice.Name + "'; reconnecting...";
+                    StartAutoReconnectOnLinkRestored();
+                }
             }
             else
             {
                 activeIndex = -1;
+                lastObservedLinkUp = false;
             }
         }
 

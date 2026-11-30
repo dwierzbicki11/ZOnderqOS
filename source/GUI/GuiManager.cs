@@ -1088,7 +1088,8 @@ namespace ZonderqOS.GUI
                     if (app == null || app.StartPlacement != placement || app.StartOrder != order)
                         continue;
 
-                    Action launch = app.Launcher;
+                    AppDescriptor captured = app;
+                    Action launch = () => captured.Launch();
                     if (placement == StartMenuPlacement.Pinned)
                         startMenu.AddPinned(app.MenuName, app.Icon, launch);
                     else
@@ -1136,8 +1137,9 @@ namespace ZonderqOS.GUI
                     int row = target % rowsPerColumn;
                     int x = 20 + column * 100;
                     int y = shortcutTop + row * shortcutRowStride;
+                    AppDescriptor capturedShortcut = app;
                     desktopShortcuts[target++] = new DesktopShortcut(
-                        x, y, app.DesktopName, app.Icon, app.Launcher);
+                        x, y, app.DesktopName, app.Icon, () => capturedShortcut.Launch());
                 }
             }
         }

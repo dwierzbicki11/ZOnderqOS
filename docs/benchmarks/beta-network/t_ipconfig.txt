@@ -1,0 +1,16 @@
+ZonderqOS IP Configuration
+
+Ethernet (PCI) adapter e1000e (Active):
+   Description . . . . . . . . . . . : Intel 82574L Gigabit Ethernet (E1000E)
+   Connection Status . . . . . . . . : Connected
+   Bus / PCI ID  . . . . . . . . . . : 00:03.0 [8086:10D3]
+   Driver Supported  . . . . . . . . : Yes (Bound)
+   Physical Address (MAC)  . . . . . : 52:54:00:12:34:56
+   DHCP Enabled  . . . . . . . . . . : Yes
+   IPv4 Address  . . . . . . . . . . : 10.0.2.15
+   Subnet Mask . . . . . . . . . . . : 255.255.255.0
+   Default Gateway . . . . . . . . . : 10.0.2.2
+   DNS Servers . . . . . . . . . . . : 10.0.2.3
+   DHCP Server . . . . . . . . . . . : 10.0.2.2
+   Lease Remaining . . . . . . . . . : 86387s / 86400s
+   Traffic Counters  . . . . . . . . : RX: 2 pkts (1 KiB, 0 err) | TX: 2 pkts (684 B, 0 err)

@@ -1,0 +1,2 @@
+route: unknown subcommand 'invalidsub'
+Usage: route [print | show | -n | get <ipv4> | set-gw <gateway_ipv4>]

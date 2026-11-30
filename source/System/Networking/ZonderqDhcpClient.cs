@@ -33,6 +33,34 @@ namespace ZonderqOS.SystemCore.Networking
         private static uint nextXid = 0x5A510001U;
         private static DhcpReplyInfo currentLease;
         private static long leaseAcquiredTimestamp;
+        private static readonly byte[] ReusableTxFrame = new byte[ZonderqDhcpProtocol.FullEthernetFrameSize];
+
+        private static long discoverSentCount;
+        private static long offerReceivedCount;
+        private static long requestSentCount;
+        private static long ackReceivedCount;
+        private static long nakReceivedCount;
+        private static long renewCount;
+        private static long releaseCount;
+        private static long timeoutCount;
+
+        public static long DiscoverSentCount => Interlocked.Read(ref discoverSentCount);
+        public static long OfferReceivedCount => Interlocked.Read(ref offerReceivedCount);
+        public static long RequestSentCount => Interlocked.Read(ref requestSentCount);
+        public static long AckReceivedCount => Interlocked.Read(ref ackReceivedCount);
+        public static long NakReceivedCount => Interlocked.Read(ref nakReceivedCount);
+        public static long RenewCount => Interlocked.Read(ref renewCount);
+        public static long ReleaseCount => Interlocked.Read(ref releaseCount);
+        public static long TimeoutCount => Interlocked.Read(ref timeoutCount);
+
+        public static void ClearActiveLeaseOnDisconnect()
+        {
+            lock (SessionLock)
+            {
+                currentLease = null;
+                leaseAcquiredTimestamp = 0;
+            }
+        }
 
         public static DhcpReplyInfo ActiveLease
         {
@@ -106,7 +134,8 @@ namespace ZonderqOS.SystemCore.Networking
             uint xid = nextXid++;
             if (xid == 0) xid = 0x5A510001U;
 
-            byte[] txFrame = new byte[ZonderqDhcpProtocol.FullEthernetFrameSize];
+            byte[] txFrame = ReusableTxFrame;
+            Array.Clear(txFrame, 0, txFrame.Length);
             UdpClient udpListener = null;
 
             lock (SessionLock)
@@ -136,17 +165,21 @@ namespace ZonderqOS.SystemCore.Networking
 
                     int len = ZonderqDhcpProtocol.BuildDiscoverEthernetFrame(
                         macBytes, xid, (ushort)(attempt * 2), txFrame);
-                    if (len <= 0 || !NetworkManager.Send(txFrame, len))
+                    bool sent = len > 0 && NetworkManager.Send(txFrame, len);
+                    ZonderqOS.Network.RecordTx(len > 0 ? len : 0, sent);
+                    if (!sent)
                     {
                         error = "Failed to transmit DHCP DISCOVER frame on '" + adapter.Name + "'.";
                         return false;
                     }
+                    Interlocked.Increment(ref discoverSentCount);
 
                     offer = WaitForReply(udpListener, macBytes, xid, wantOffer: true, timeoutMs: 2500);
                 }
 
                 if (offer == null || ZonderqDhcpProtocol.IsZeroIpv4(offer.OfferedIp))
                 {
+                    Interlocked.Increment(ref timeoutCount);
                     error = "DHCP timed out waiting for DHCPOFFER (3 attempts, broadcast flag set).";
                     return false;
                 }
@@ -164,11 +197,14 @@ namespace ZonderqOS.SystemCore.Networking
                     int len = ZonderqDhcpProtocol.BuildRequestEthernetFrame(
                         macBytes, xid, (ushort)(attempt * 2),
                         offer.OfferedIp, offer.ServerId, txFrame);
-                    if (len <= 0 || !NetworkManager.Send(txFrame, len))
+                    bool sent = len > 0 && NetworkManager.Send(txFrame, len);
+                    ZonderqOS.Network.RecordTx(len > 0 ? len : 0, sent);
+                    if (!sent)
                     {
                         error = "Failed to transmit DHCP REQUEST frame on '" + adapter.Name + "'.";
                         return false;
                     }
+                    Interlocked.Increment(ref requestSentCount);
 
                     ack = WaitForReply(udpListener, macBytes, xid, wantOffer: false, timeoutMs: 2500);
                     if (receivedNak)
@@ -180,6 +216,7 @@ namespace ZonderqOS.SystemCore.Networking
 
                 if (ack == null || ZonderqDhcpProtocol.IsZeroIpv4(ack.OfferedIp))
                 {
+                    Interlocked.Increment(ref timeoutCount);
                     error = "DHCP timed out waiting for DHCPACK (offer was " +
                             ZonderqDhcpProtocol.FormatIpv4(offer.OfferedIp) + ").";
                     return false;
@@ -233,13 +270,21 @@ namespace ZonderqOS.SystemCore.Networking
                     leaseAcquiredTimestamp = Stopwatch.GetTimestamp();
                 }
 
-                CryptoRandom.AddEntropy(ack.OfferedIp);
+                if (CryptoRandom.HasHardwareRngInstruction(out _))
+                {
+                    try { CryptoRandom.AddEntropy(ack.OfferedIp); }
+                    catch (Exception ex)
+                    {
+                        try { SystemLogger.LogBuffered(SystemLogLevel.Warning, "NET-DHCP", "Optional CSPRNG entropy mix skipped: " + ex.Message); } catch { }
+                    }
+                }
                 lease = ack;
                 return true;
             }
             finally
             {
                 try { udpListener?.Close(); } catch { }
+                Array.Clear(txFrame, 0, txFrame.Length);
                 lock (SessionLock)
                 {
                     sessionActive = false;
@@ -282,7 +327,8 @@ namespace ZonderqOS.SystemCore.Networking
             uint xid = nextXid++;
             if (xid == 0) xid = 0x5A510001U;
 
-            byte[] txFrame = new byte[ZonderqDhcpProtocol.FullEthernetFrameSize];
+            byte[] txFrame = ReusableTxFrame;
+            Array.Clear(txFrame, 0, txFrame.Length);
             UdpClient udpListener = null;
 
             lock (SessionLock)
@@ -306,10 +352,12 @@ namespace ZonderqOS.SystemCore.Networking
                     int len = ZonderqDhcpProtocol.BuildRenewRequestEthernetFrame(
                         macBytes, xid, (ushort)(attempt * 2),
                         existing.OfferedIp, existing.ServerId, txFrame);
-                    if (len <= 0 || !NetworkManager.Send(txFrame, len))
+                    bool sent = len > 0 && NetworkManager.Send(txFrame, len);
+                    ZonderqOS.Network.RecordTx(len > 0 ? len : 0, sent);
+                    if (!sent)
                         break;
 
-                    ZonderqOS.Network.RecordTx(len, true);
+                    Interlocked.Increment(ref requestSentCount);
                     ack = WaitForReply(udpListener, macBytes, xid, wantOffer: false, timeoutMs: 2000);
                     if (receivedNak)
                         break;
@@ -317,6 +365,7 @@ namespace ZonderqOS.SystemCore.Networking
 
                 if (ack != null && !ZonderqDhcpProtocol.IsZeroIpv4(ack.OfferedIp))
                 {
+                    Interlocked.Increment(ref renewCount);
                     if (!ack.HasGateway && existing.HasGateway)
                     {
                         Buffer.BlockCopy(existing.Gateway, 0, ack.Gateway, 0, 4);
@@ -353,6 +402,7 @@ namespace ZonderqOS.SystemCore.Networking
             finally
             {
                 try { udpListener?.Close(); } catch { }
+                Array.Clear(txFrame, 0, txFrame.Length);
                 lock (SessionLock)
                 {
                     sessionActive = false;
@@ -400,7 +450,8 @@ namespace ZonderqOS.SystemCore.Networking
             {
                 uint xid = nextXid++;
                 if (xid == 0) xid = 0x5A510001U;
-                byte[] txFrame = new byte[ZonderqDhcpProtocol.FullEthernetFrameSize];
+                byte[] txFrame = ReusableTxFrame;
+                Array.Clear(txFrame, 0, txFrame.Length);
                 byte[] srvId = existing != null ? existing.ServerId : Array.Empty<byte>();
                 int len = ZonderqDhcpProtocol.BuildReleaseEthernetFrame(macBytes, xid, clientIp, srvId, txFrame);
                 if (len > 0)
@@ -410,8 +461,14 @@ namespace ZonderqOS.SystemCore.Networking
                         NetworkManager.Primary = adapter;
                         bool sent = NetworkManager.Send(txFrame, len);
                         ZonderqOS.Network.RecordTx(len, sent);
+                        if (sent)
+                            Interlocked.Increment(ref releaseCount);
                     }
                     catch { }
+                    finally
+                    {
+                        Array.Clear(txFrame, 0, txFrame.Length);
+                    }
                 }
             }
 
@@ -461,6 +518,7 @@ namespace ZonderqOS.SystemCore.Networking
 
                 if (ZonderqDhcpProtocol.TryParseReplyPayload(payload, mac, xid, srcIp, out DhcpReplyInfo reply) && reply != null)
                 {
+                    ZonderqOS.Network.RecordRx(payload.Length + 42, true);
                     RecordReply(reply);
                 }
             }
@@ -476,14 +534,17 @@ namespace ZonderqOS.SystemCore.Networking
                 if (reply.MessageType == ZonderqDhcpProtocol.MsgOffer && pendingOffer == null)
                 {
                     pendingOffer = reply;
+                    Interlocked.Increment(ref offerReceivedCount);
                 }
                 else if (reply.MessageType == ZonderqDhcpProtocol.MsgAck && pendingAck == null)
                 {
                     pendingAck = reply;
+                    Interlocked.Increment(ref ackReceivedCount);
                 }
                 else if (reply.MessageType == ZonderqDhcpProtocol.MsgNak)
                 {
                     receivedNak = true;
+                    Interlocked.Increment(ref nakReceivedCount);
                 }
             }
         }

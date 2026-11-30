@@ -205,6 +205,9 @@ namespace ZonderqOS.SystemCore.Updates
                     LoadBootState();
                 }
 
+                // Recover limine.conf / dualboot_entries.cfg if a previous write crashed mid-flight.
+                RecoverBootConfigsAfterCrash();
+
                 // Check pending confirmation and watchdog boot attempts
                 CheckWatchdogFailover();
 
@@ -613,6 +616,61 @@ namespace ZonderqOS.SystemCore.Updates
             return HasValidElfHeaderCore(image, (ulong)image.Length, 62);
         }
 
+        internal static Func<string, long> FreeSpaceBytesProvider { get; set; }
+
+        internal static bool HasSufficientFreeDiskSpace(string directoryPath, long requiredBytes, out long availableBytes)
+        {
+            availableBytes = -1;
+            if (requiredBytes <= 0)
+                return true;
+            try
+            {
+                if (FreeSpaceBytesProvider != null)
+                {
+                    long avail = FreeSpaceBytesProvider(directoryPath ?? "/");
+                    if (avail >= 0)
+                    {
+                        availableBytes = avail;
+                        return avail >= requiredBytes;
+                    }
+                }
+
+                // Cosmos 3.0.99 AOT does not plug System.IO.DriveInfo (SystemNative_GetSpaceInfoForMountPoint).
+                // Perform a bounded 4 KiB write/flush/delete probe to fail fast on read-only or completely full volumes.
+                if (!string.IsNullOrEmpty(directoryPath) && Directory.Exists(directoryPath))
+                {
+                    string probe = Path.Combine(directoryPath, ".space_probe.tmp");
+                    try
+                    {
+                        byte[] sample = new byte[4096];
+                        using (var fs = new FileStream(probe, FileMode.Create, FileAccess.Write))
+                        {
+                            fs.Write(sample, 0, sample.Length);
+                            fs.Flush();
+                        }
+                        if (new FileInfo(probe).Length != sample.Length)
+                        {
+                            availableBytes = 0;
+                            return false;
+                        }
+                    }
+                    finally
+                    {
+                        if (File.Exists(probe))
+                            File.Delete(probe);
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                availableBytes = 0;
+                SystemLogger.Log(SystemLogLevel.Error, "BOOTSLOT",
+                    "Disk space / write probe failed in " + directoryPath + ": " + ex.Message);
+                return false;
+            }
+            return true;
+        }
+
         /// <summary>
         /// Stages a new kernel into the inactive slot and verifies its SHA-256 hash directly on disk.
         /// </summary>
@@ -670,8 +728,13 @@ namespace ZonderqOS.SystemCore.Updates
                 if (File.Exists(backupPath))
                     throw new IOException("Stale .previous backup remains; slot diagnostics required.");
                 long totalBytes = new FileInfo(sourceKernelPath).Length;
-                if (totalBytes < 4)
+                if (totalBytes < 64)
                     throw new IOException("Kernel image is too short.");
+                if (!HasValidElfHeaderFile(sourceKernelPath))
+                    throw new IOException("Source kernel image is not a valid ELF64 file for this architecture.");
+                if (!HasSufficientFreeDiskSpace(targetDir, totalBytes + 256L * 1024L, out long availBytes))
+                    throw new IOException("Insufficient free disk space for staging kernel (need " +
+                        ((totalBytes + 256L * 1024L) / 1024L) + " KiB, available " + (availBytes / 1024L) + " KiB).");
                 long copiedBytes = 0;
                 NativeScratchBuffer<byte> copyBuffer = default;
                 copyBuffer.Allocate(64 * 1024);
@@ -1044,10 +1107,10 @@ namespace ZonderqOS.SystemCore.Updates
 
                 if (!Directory.Exists("/boot"))
                     Directory.CreateDirectory("/boot");
+                if (!Directory.Exists("/boot/limine"))
+                    Directory.CreateDirectory("/boot/limine");
 
-                var targets = new List<string>(3) { LimineBootConfig, LimineRootConfig };
-                if (Directory.Exists("/boot/limine"))
-                    targets.Add("/boot/limine/limine.conf");
+                var targets = new List<string>(3) { "/boot/limine/limine.conf", LimineBootConfig, LimineRootConfig };
 
                 WriteFilesAtomicallyWithRollback(targets, config);
             }
@@ -1058,24 +1121,118 @@ namespace ZonderqOS.SystemCore.Updates
             }
         }
 
+        public static bool RecoverBootConfigsAfterCrash()
+        {
+            bool recovered = false;
+            try
+            {
+                string[] tmpFiles =
+                {
+                    "/boot/limine/limine.conf.tmp",
+                    LimineBootConfig + ".tmp",
+                    LimineRootConfig + ".tmp",
+                    "/boot/dualboot_entries.cfg.tmp"
+                };
+                for (int i = 0; i < tmpFiles.Length; i++)
+                {
+                    if (File.Exists(tmpFiles[i]))
+                    {
+                        try
+                        {
+                            File.Delete(tmpFiles[i]);
+                            recovered = true;
+                        }
+                        catch (Exception ex)
+                        {
+                            SystemLogger.Log(SystemLogLevel.Warning, "BOOTSLOT",
+                                "Failed to clean stale temp config " + tmpFiles[i] + ": " + ex.Message);
+                        }
+                    }
+                }
+
+                const string dualCfg = "/boot/dualboot_entries.cfg";
+                const string dualBak = dualCfg + ".bak";
+                bool dualMissingOrEmpty = !File.Exists(dualCfg) || new FileInfo(dualCfg).Length == 0;
+                if (dualMissingOrEmpty && File.Exists(dualBak) && new FileInfo(dualBak).Length > 0)
+                {
+                    File.Copy(dualBak, dualCfg, true);
+                    recovered = true;
+                    SystemLogger.Log(SystemLogLevel.Warning, "BOOTSLOT",
+                        "Recovered /boot/dualboot_entries.cfg from .bak after interrupted write.");
+                }
+
+                string[] liminePaths = { "/boot/limine/limine.conf", LimineBootConfig, LimineRootConfig };
+                bool needsRepair = false;
+                for (int i = 0; i < liminePaths.Length; i++)
+                {
+                    if (!File.Exists(liminePaths[i]))
+                    {
+                        needsRepair = true;
+                        break;
+                    }
+                    string text = File.ReadAllText(liminePaths[i]);
+                    if (string.IsNullOrWhiteSpace(text) ||
+                        text.IndexOf("protocol:", StringComparison.OrdinalIgnoreCase) < 0)
+                    {
+                        needsRepair = true;
+                        break;
+                    }
+                }
+
+                if (needsRepair)
+                {
+                    if (RestoreLimineConfigFromBackup())
+                    {
+                        recovered = true;
+                        SystemLogger.Log(SystemLogLevel.Warning, "BOOTSLOT",
+                            "Restored limine.conf copies from .bak after interrupted write.");
+                    }
+                    else
+                    {
+                        SyncLimineConfig();
+                        recovered = true;
+                        SystemLogger.Log(SystemLogLevel.Warning, "BOOTSLOT",
+                            "Regenerated missing/corrupted limine.conf copies from BootSlotManager state.");
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                SystemLogger.Log(SystemLogLevel.Error, "BOOTSLOT",
+                    "Boot config crash recovery warning: " + ex.Message);
+            }
+            return recovered;
+        }
+
         public static bool RestoreLimineConfigFromBackup()
         {
             string[] candidates = { "/boot/limine/limine.conf", LimineBootConfig, LimineRootConfig };
-            bool anyRestored = false;
+            string bestBackupContent = null;
             for (int i = 0; i < candidates.Length; i++)
             {
                 string bak = candidates[i] + ".bak";
                 if (File.Exists(bak))
                 {
                     string content = File.ReadAllText(bak);
-                    if (!string.IsNullOrWhiteSpace(content))
+                    if (!string.IsNullOrWhiteSpace(content) &&
+                        content.IndexOf("protocol:", StringComparison.OrdinalIgnoreCase) >= 0)
                     {
-                        File.WriteAllText(candidates[i], content);
-                        anyRestored = true;
+                        bestBackupContent = content;
+                        break;
                     }
                 }
             }
-            return anyRestored;
+            if (string.IsNullOrEmpty(bestBackupContent))
+                return false;
+
+            if (!Directory.Exists("/boot"))
+                Directory.CreateDirectory("/boot");
+            if (!Directory.Exists("/boot/limine"))
+                Directory.CreateDirectory("/boot/limine");
+
+            for (int i = 0; i < candidates.Length; i++)
+                File.WriteAllText(candidates[i], bestBackupContent);
+            return true;
         }
 
         private static void WriteFilesAtomicallyWithRollback(List<string> paths, string content)

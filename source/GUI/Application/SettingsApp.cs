@@ -45,7 +45,7 @@ namespace ZonderqOS.GUI.Apps
             "SYSTEM",
             "PERSONALIZATION",
             "DISPLAY AND GUI",
-            "NETWORK",
+            "NETWORK & INTERNET",
             "MEMORY AND DISKS",
             "ACCOUNTS AND SECURITY",
             "POWER",
@@ -54,10 +54,10 @@ namespace ZonderqOS.GUI.Apps
 
         private static readonly string[] PageSubtitles =
         {
-            "Performance, tools and system devices",
+            "Performance, hardware tools and configuration management",
             "Wallpaper, theme, desktop and taskbar options",
             "Framebuffer, time zone and rendering frequency",
-            "DHCP, static IPv4, DNS and network interfaces",
+            "Ethernet adapters, DHCP, static IPv4, DNS and diagnostics",
             "Physical memory, OrionGC, disks, partitions and VFS",
             "Session, local accounts, audit and system logs",
             "Performance profile, restart and shutdown controls",
@@ -111,8 +111,12 @@ namespace ZonderqOS.GUI.Apps
 
         private bool networkReady;
         private int networkDeviceCount;
+        private int networkHardwareCount;
+        private bool unsupportedNicOnly;
         private string activeNetworkName = "NONE";
+        private string activeNetworkModel = "No supported network adapter";
         private string ipAddress = "0.0.0.0";
+        private string networkRouteSummary = "GW 0.0.0.0  DNS 0.0.0.0";
 
         private string currentUser = "root";
         private int currentUid;
@@ -361,21 +365,24 @@ namespace ZonderqOS.GUI.Apps
 
         private void RenderNetwork(Canvas canvas, int contentX, int contentWidth)
         {
+            string statusChip = networkReady ? "CONNECTED" : (unsupportedNicOnly ? "NO DRIVER" : "OFFLINE");
+            Color statusCol = networkReady ? Good : (unsupportedNicOnly ? Warning : Danger);
             DrawRow(canvas, contentX, contentWidth, 0, IconType.Settings,
-                "NETWORK STATUS", "ZOnderqOS TCP/IP stack status",
-                networkReady ? "READY" : "OFFLINE", networkReady ? Good : Danger);
+                "NETWORK & INTERNET STATUS",
+                unsupportedNicOnly ? "PCI network card detected without Cosmos driver" : "Live Cosmos Gen3 TCP/IP stack status",
+                statusChip, statusCol);
             DrawRow(canvas, contentX, contentWidth, 1, IconType.Settings,
-                "IPv4 MODE", "DHCP or saved static profile",
+                "IPv4 MODE (CLICK TO TOGGLE)", "Saved to /etc/zonderq/settings.conf and restored on boot",
                 global::ZonderqOS.SystemSettings.NetworkModeName, Accent);
             DrawRow(canvas, contentX, contentWidth, 2, IconType.Settings,
-                "ACTIVE INTERFACE", "Network card used by the network stack", activeNetworkName, Text);
+                "ACTIVE NETWORK ADAPTER", activeNetworkModel, activeNetworkName, Text);
             DrawRow(canvas, contentX, contentWidth, 3, IconType.Settings,
-                "CURRENT IPv4 ADDRESS", "Address of the active interface", ipAddress, Text);
+                "IPv4 / GATEWAY / DNS", networkRouteSummary, ipAddress, Text);
             DrawRow(canvas, contentX, contentWidth, 4, IconType.Settings,
-                "STATIC IPv4 AND DNS", "IP, subnet mask, gateway and DNS editor", "OPEN", Good);
+                "NETWORK MANAGER & DIAGNOSTICS", "Static IPv4 editor, Connect/Disconnect, Renew DHCP, Ping & DNS", "OPEN", Good);
             DrawRow(canvas, contentX, contentWidth, 5, IconType.Settings,
-                "NETWORK INTERFACES", "Choose an active adapter in Device Manager",
-                networkDeviceCount > 0 ? "OPEN" : "NONE", networkDeviceCount > 0 ? Good : Muted);
+                "HARDWARE & DEVICE STATUS", "Inspect PCI/USB NICs, disks and driver state in Device Manager",
+                networkHardwareCount > 0 ? "OPEN" : "NONE", networkHardwareCount > 0 ? Good : Muted);
         }
 
         private void RenderMemory(Canvas canvas, int contentX, int contentWidth)
@@ -618,7 +625,23 @@ namespace ZonderqOS.GUI.Apps
                     break;
 
                 case PageNetwork:
-                    if (row == 1 || row == 4)
+                    if (row == 1)
+                    {
+                        if (!global::ZonderqOS.SecurityContext.IsAuthenticated || global::ZonderqOS.SecurityContext.CurrentUid != 0)
+                        {
+                            SetStatus("ROOT PRIVILEGES REQUIRED TO CHANGE NETWORK MODE", Danger);
+                        }
+                        else
+                        {
+                            bool nextDhcp = !global::ZonderqOS.SystemSettings.NetworkUseDhcp;
+                            global::ZonderqOS.SystemSettings.SetNetworkModeDhcp(nextDhcp);
+                            RefreshSnapshot();
+                            SetStatus(nextDhcp
+                                ? "DHCP MODE SAVED TO /etc/zonderq/settings.conf"
+                                : "STATIC IPv4 MODE SAVED TO /etc/zonderq/settings.conf", Accent);
+                        }
+                    }
+                    else if (row == 0 || row == 2 || row == 3 || row == 4)
                         LaunchSubApp(new NetworkCenterApp(Window.X + 70, Window.Y + 40, applicationManager, null));
                     else if (row == 5)
                         LaunchSubApp(new DeviceManagerApp(Window.X + 70, Window.Y + 40));
@@ -795,11 +818,31 @@ namespace ZonderqOS.GUI.Apps
 
             try
             {
+                global::ZonderqOS.Network.Refresh();
                 networkReady = global::ZonderqOS.Network.IsReady;
                 networkDeviceCount = global::ZonderqOS.Network.Devices.Count;
-                activeNetworkName = global::ZonderqOS.Network.ActiveDevice != null &&
-                                    !string.IsNullOrEmpty(global::ZonderqOS.Network.ActiveDevice.Name)
-                    ? global::ZonderqOS.Network.ActiveDevice.Name : "NONE";
+                networkHardwareCount = global::ZonderqOS.Network.AllDetectedInterfaces.Count;
+                unsupportedNicOnly = networkDeviceCount == 0 && networkHardwareCount > 0;
+                var activeDev = global::ZonderqOS.Network.ActiveDevice;
+                if (activeDev != null && !string.IsNullOrEmpty(activeDev.Name))
+                {
+                    activeNetworkName = activeDev.Name;
+                    activeNetworkModel = activeDev.HardwareModel ?? activeDev.InterfaceKind ?? "Ethernet";
+                    networkRouteSummary = "GW " + activeDev.DefaultGateway + "  DNS " + activeDev.DnsServer;
+                }
+                else if (unsupportedNicOnly)
+                {
+                    var firstHw = global::ZonderqOS.Network.AllDetectedInterfaces[0];
+                    activeNetworkName = firstHw.VendorDeviceId;
+                    activeNetworkModel = firstHw.HardwareModel + " (Unsupported Driver)";
+                    networkRouteSummary = "PCI detected; no Cosmos driver bound";
+                }
+                else
+                {
+                    activeNetworkName = "NONE";
+                    activeNetworkModel = "No network adapter detected";
+                    networkRouteSummary = "GW 0.0.0.0  DNS 0.0.0.0";
+                }
                 var address = NetworkConfigManager.CurrentAddress;
                 ipAddress = address != null ? address.ToString() : "0.0.0.0";
             }
@@ -807,7 +850,11 @@ namespace ZonderqOS.GUI.Apps
             {
                 networkReady = false;
                 networkDeviceCount = 0;
+                networkHardwareCount = 0;
+                unsupportedNicOnly = false;
                 activeNetworkName = "NONE";
+                activeNetworkModel = "Network status unavailable";
+                networkRouteSummary = "GW 0.0.0.0  DNS 0.0.0.0";
                 ipAddress = "0.0.0.0";
             }
 

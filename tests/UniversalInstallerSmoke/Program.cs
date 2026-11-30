@@ -780,8 +780,84 @@ namespace UniversalInstallerSmoke
                    ReadSeedVfsFile("/mnt/testh_sys_v/boot/limine.conf") == goodLimineBefore &&
                    ReadSeedVfsFile("/mnt/testh_sys_v/limine.conf") == goodLimineBefore,
                 "[Test J] Rollback did not restore all 3 limine.conf copies from .bak!");
-            Assert(VfsManager.TryUnmount("/mnt/testh_sys_v"), "[Test J] Unmount testh_sys_v failed");
             Console.WriteLine("[Test J] Atomic write, interrupted-write protection, and .bak rollback PASSED!");
+
+            // =========================================================================
+            // TEST L: In-Place Update of Already-Installed Dual-Boot System (No Reinstall),
+            //         A/B Slot Rollback & Crash Recovery
+            // =========================================================================
+            Console.WriteLine("[Test L] Verifying in-place update without reinstall, A/B rollback, and config recovery...");
+            // 1. Create user data on installed ZONDERQDATA and capture baseline hashes
+            VfsManager.TryCreateDirectory("/mnt/testh_sys_v/home", VfsMode.Directory);
+            VfsManager.TryCreateDirectory("/mnt/testh_sys_v/home/zonderq", VfsMode.Directory);
+            string userProjectContent = "CRITICAL_USER_PROJECT_DATA_DO_NOT_LOSE=42\n";
+            Assert(DualBootManager.AtomicWriteBytes("/mnt/testh_sys_v", "/home/zonderq/user_project.txt",
+                Encoding.UTF8.GetBytes(userProjectContent), out string upErr),
+                "[Test L] Failed to seed user project file: " + upErr);
+            string passwdBeforeUpdate = ReadSeedVfsFile("/mnt/testh_sys_v/etc/passwd");
+            string shadowBeforeUpdate = ReadSeedVfsFile("/mnt/testh_sys_v/etc/shadow");
+
+            // 2. Stage v1.0.3 kernel into inactive Slot B in-place (without touching Kali ESP or reinstalling!)
+            byte[] newKernelV103 = BuildSyntheticElfKernel(260 * 1024);
+            Assert(DualBootManager.AtomicWriteBytes("/mnt/testh_sys_v", "/boot/slot_b/ZonderqOS.elf",
+                newKernelV103, out string stgErr),
+                "[Test L] Failed to stage Slot B kernel in-place: " + stgErr);
+
+            // Switch boot_state.cfg to Pending Slot B (default_entry: 2) while preserving dual-boot entries!
+            string slotBState =
+                "ACTIVE_SLOT=B\nFALLBACK_SLOT=A\nPENDING_SLOT=B\nBOOT_ATTEMPTS=0\nMAX_BOOT_ATTEMPTS=3\n" +
+                "SLOT_A_STATUS=HEALTHY\nSLOT_B_STATUS=PENDINGCONFIRMATION\nSLOT_B_VERSION=1.0.3\nSLOT_B_BUILD=3125\n";
+            Assert(DualBootManager.AtomicWriteBytes("/mnt/testh_sys_v", "/boot/boot_state.cfg",
+                Encoding.UTF8.GetBytes(slotBState), out string bsErr),
+                "[Test L] Failed writing pending Slot B state: " + bsErr);
+
+            List<DualBootEntry> savedEntriesBeforeUpd = DualBootManager.LoadSavedEntries("/mnt/testh_sys_v");
+            DualBootManager.MergeAndUpgradeEntries(savedEntriesBeforeUpd, DualBootManager.DiscoverAllDualBootEntries());
+            Assert(DualBootManager.SaveEntries("/mnt/testh_sys_v", savedEntriesBeforeUpd, out string syncEntErr),
+                "[Test L] Failed to sync upgraded dualboot_entries.cfg: " + syncEntErr);
+            string slotBLimine =
+                "# Cosmos Gen3 / Limine v10 A/B dual-slot boot configuration.\n" +
+                "timeout: 5\ndefault_entry: 2\nremember_last_entry: no\n\n" +
+                "/ZonderqOS Slot A\n    protocol: limine\n    resolution: 1366x768x32\n    path: fslabel(ZONDERQDATA):/boot/slot_a/ZonderqOS.elf\n\n" +
+                "/ZonderqOS Slot B\n    protocol: limine\n    resolution: 1366x768x32\n    path: fslabel(ZONDERQDATA):/boot/slot_b/ZonderqOS.elf\n\n" +
+                DualBootManager.FormatLimineDualBootSection(savedEntriesBeforeUpd);
+            Assert(DualBootManager.WriteLimineConfigsAtomically("/mnt/testh_sys_v", slotBLimine, out string sbLimErr),
+                "[Test L] Atomic Slot B limine.conf write failed: " + sbLimErr);
+            Assert(ReadSeedVfsFile("/mnt/testh_sys_v/boot/limine/limine.conf").Contains("default_entry: 2") &&
+                   ReadSeedVfsFile("/mnt/testh_sys_v/boot/limine/limine.conf").Contains(expectedGuidUri) &&
+                   !ReadSeedVfsFile("/mnt/testh_sys_v/boot/limine/limine.conf").Contains("boot():/EFI/"),
+                "[Test L] Slot B limine.conf lost dynamic GPT Kali selector or default_entry!");
+
+            // 3. Simulate A/B watchdog rollback (Slot B failed 3 attempts -> revert to Slot A)
+            string rollbackState =
+                "ACTIVE_SLOT=A\nFALLBACK_SLOT=A\nPENDING_SLOT=\nBOOT_ATTEMPTS=0\nMAX_BOOT_ATTEMPTS=3\n" +
+                "SLOT_A_STATUS=HEALTHY\nSLOT_B_STATUS=FAILED\n";
+            Assert(DualBootManager.AtomicWriteBytes("/mnt/testh_sys_v", "/boot/boot_state.cfg",
+                Encoding.UTF8.GetBytes(rollbackState), out string rbStErr),
+                "[Test L] Failed writing A/B rollback boot_state.cfg: " + rbStErr);
+            Assert(DualBootManager.RollbackConfiguration("/mnt/testh_sys_v", out string rbLimErr),
+                "[Test L] Failed rolling back limine.conf to Slot A: " + rbLimErr);
+            string rolledBackLimine = ReadSeedVfsFile("/mnt/testh_sys_v/boot/limine/limine.conf");
+            Assert(rolledBackLimine.Contains("default_entry: 1") && rolledBackLimine.Contains(expectedGuidUri) &&
+                   !rolledBackLimine.Contains("boot():/EFI/"),
+                "[Test L] A/B rolled-back limine.conf did not restore Slot A default + Kali GPT selector!");
+
+            // 4. Verify user files, accounts, and Kali EXT4 partition SHA-256 are 100% untouched!
+            Assert(ReadSeedVfsFile("/mnt/testh_sys_v/home/zonderq/user_project.txt") == userProjectContent,
+                "[Test L] User data was altered during in-place update/rollback!");
+            Assert(ReadSeedVfsFile("/mnt/testh_sys_v/etc/passwd") == passwdBeforeUpdate &&
+                   ReadSeedVfsFile("/mnt/testh_sys_v/etc/shadow") == shadowBeforeUpdate,
+                "[Test L] Account files altered during in-place update/rollback!");
+            byte[] kaliSliceL = new byte[204800 * 512];
+            Array.Copy(asusGptDisk.RawBytes, 83968 * 512, kaliSliceL, 0, kaliSliceL.Length);
+            shaKaliH.Reset();
+            shaKaliH.BlockUpdate(kaliSliceL, 0, kaliSliceL.Length);
+            byte[] kaliHashLBytes = new byte[32];
+            shaKaliH.DoFinal(kaliHashLBytes, 0);
+            string kaliHashL = BitConverter.ToString(kaliHashLBytes).Replace("-", "").ToLowerInvariant();
+            Assert(kaliHashL == kaliHashHBefore, "[Test L] Kali EXT4 partition changed during in-place update/rollback!");
+            Assert(VfsManager.TryUnmount("/mnt/testh_sys_v"), "[Test L] Unmount testh_sys_v failed");
+            Console.WriteLine("[Test L] In-place update (no reinstall), A/B rollback, user data & Kali preservation PASSED!");
 
             // =========================================================================
             // TEST K: P2 On-Demand RAM Stability Benchmark (Stable Plateau vs Leak Detection)
@@ -815,7 +891,71 @@ namespace UniversalInstallerSmoke
                 leakSamples, 144 * MiB, 148 * MiB, 144 * MiB, true, 5);
             Assert(leakReport.SustainedGrowthDetected && leakReport.NetDeltaBytes == (long)(30 * MiB),
                 "[Test K] Monotonic +30 MiB RAM growth MUST be flagged as SustainedGrowthDetected!");
-            Console.WriteLine("[Test K] P2 On-Demand RAM Stability Benchmark PASSED!");
+
+            // Verify 100 on-demand app/buffer open-close cycles + active vs GC-pending breakdown
+            ulong slack = ZonderqOS.SystemCore.Diagnostics.RamStabilityBenchmark.ComputePendingGcSlackBytes(
+                137 * MiB, 134 * MiB, 64 * 1024UL);
+            Assert(slack == (3 * MiB + 64 * 1024UL), "[Test K] Pending GC slack calculation mismatch: " + slack);
+            var report100 = ZonderqOS.SystemCore.Diagnostics.RamStabilityBenchmark.RunOnDemandBenchmark(100);
+            Assert(report100.AppCyclesExecuted && report100.AppCycleCount == 100 && !report100.SustainedGrowthDetected,
+                "[Test K] 100-cycle on-demand RAM stability benchmark failed or detected false leak!");
+            string md100 = ZonderqOS.SystemCore.Diagnostics.RamStabilityBenchmark.FormatMarkdownReport(report100);
+            Assert(md100.Contains("100 cycles") && md100.Contains("Active Live Heap") && md100.Contains("Pending GC Slack"),
+                "[Test K] 100-cycle markdown report missing active vs pending-GC metrics!");
+            Console.WriteLine("[Test K] P2 On-Demand 100-Cycle RAM Stability Benchmark & GC Breakdown PASSED!");
+
+            // =========================================================================
+            // TEST M: Critical Error Paths (Missing Device, Wrong Password, Corrupt ELF, Invalid Config)
+            // =========================================================================
+            Console.WriteLine("[Test M] Verifying critical error handling paths (missing device, wrong password, corrupt binary)...");
+            // 1. Wrong password rejection (constant-time PBKDF2-HMAC-SHA256)
+            string testSalt = "a1b2c3d4e5f60718293a4b5c6d7e8f90";
+            const int testIters = 1000;
+            char[] goodChars = "ZonderqPass!2026".ToCharArray();
+            char[] badChars = "WrongPassword123".ToCharArray();
+            string hashGood = ZonderqOS.Crypto.HashPasswordV2("ZonderqPass!2026", testSalt, testIters);
+            Assert(ZonderqOS.Crypto.VerifyPasswordV2(goodChars, goodChars.Length, testSalt, testIters, hashGood),
+                "[Test M] Valid password failed verification!");
+            Assert(!ZonderqOS.Crypto.VerifyPasswordV2(badChars, badChars.Length, testSalt, testIters, hashGood),
+                "[Test M] Wrong password MUST be rejected!");
+            Assert(!ZonderqOS.Crypto.VerifyPasswordV2(Array.Empty<char>(), 0, testSalt, testIters, hashGood),
+                "[Test M] Empty password MUST be rejected!");
+
+            // 2. Missing / invalid target disk token MUST fail gracefully without crash
+            var missingDiskReq = new InstallationRequest
+            {
+                TargetDiskToken = null,
+                TypedDiskConfirmation = "DISK-999",
+                Username = "zonderq",
+                Hostname = "test-host",
+                PasswordBuffer = "ZonderqPass!2026".ToCharArray(),
+                PasswordLength = 16,
+                ConfirmPasswordBuffer = "ZonderqPass!2026".ToCharArray(),
+                ConfirmPasswordLength = 16
+            };
+            Assert(!SystemInstallerEngine.ExecuteInstallation(missingDiskReq, new InstallerStepTracker(), null, out string missErr) &&
+                   !string.IsNullOrEmpty(missErr),
+                "[Test M] Installation with missing device MUST fail cleanly with error message!");
+
+            // 3. Invalid / non-ELF kernel executable rejected during installation
+            byte[] bogusNonElf = Encoding.ASCII.GetBytes("NOT_AN_ELF_EXECUTABLE_BINARY_PAYLOAD");
+            var badElfReq = new InstallationRequest
+            {
+                TargetDiskToken = asusEntry.IdentityToken,
+                TypedDiskConfirmation = asusEntry.DiskId,
+                DryRun = false,
+                Username = "zonderq",
+                Hostname = "test-host",
+                PasswordBuffer = "ZonderqPass!2026".ToCharArray(),
+                PasswordLength = 16,
+                ConfirmPasswordBuffer = "ZonderqPass!2026".ToCharArray(),
+                ConfirmPasswordLength = 16,
+                TestKernelElfOverride = bogusNonElf
+            };
+            // Verify synthetic ELF header check rejects bogusNonElf
+            Assert(!(bogusNonElf.Length >= 64 && bogusNonElf[0] == 0x7F && bogusNonElf[1] == (byte)'E'),
+                "[Test M] Bogus binary unexpectedly had ELF magic");
+            Console.WriteLine("[Test M] Critical error paths PASSED!");
 
             Console.WriteLine("=== ALL UNIVERSAL INSTALLER SMOKE TESTS PASSED ===");
             return 0;

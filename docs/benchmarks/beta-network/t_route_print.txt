@@ -1,0 +1,4 @@
+=== ZonderqOS Kernel IPv4 Routing Table ===
+Destination        Gateway          Genmask          Flags  Iface
+10.0.2.0           0.0.0.0          255.255.255.0    U      e1000e
+0.0.0.0            10.0.2.2         0.0.0.0          UG     e1000e

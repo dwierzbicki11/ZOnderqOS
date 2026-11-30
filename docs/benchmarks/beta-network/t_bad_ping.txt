@@ -1,0 +1,2 @@
+ping: unknown option '--invalid-flag'
+Usage: ping [-c count] [-w timeout_ms] <host> [count] [timeout_ms]

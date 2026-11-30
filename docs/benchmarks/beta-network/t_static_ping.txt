@@ -1,0 +1,6 @@
+PING 10.0.2.2 (10.0.2.2) via e1000e (10.0.2.20)
+Reply from 10.0.2.2: seq=1 time=0 ms
+
+Ping statistics for 10.0.2.2:
+  Packets: Sent = 1, Received = 1, Lost = 0 (0% loss)
+  Round trip: Min = 0 ms, Max = 0 ms, Avg = 0 ms

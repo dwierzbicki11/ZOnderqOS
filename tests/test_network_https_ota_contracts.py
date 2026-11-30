@@ -62,6 +62,40 @@ class TestNetworkHttpsOtaContracts(unittest.TestCase):
         self.assertNotIn("Guid.NewGuid()", rng)
         self.assertIn("CryptoRandom.EnsureVerifiedCsprng();", tls)
 
+    def test_sprint1_network_diagnostics_and_dns_cache_contracts(self):
+        cmd_net = (ROOT / "source/Shell/Commands/CmdNetwork.cs").read_text(encoding="utf-8")
+        net = (ROOT / "source/Core/Network.cs").read_text(encoding="utf-8")
+        val = (ROOT / "source/Core/Networking/NetworkValidationAndCache.cs").read_text(encoding="utf-8")
+        dhcp = (ROOT / "source/System/Networking/ZonderqDhcpClient.cs").read_text(encoding="utf-8")
+
+        for subcmd in ('case "status":', 'case "interfaces":', 'case "dhcp":',
+                       'case "ping":', 'case "dns":', 'case "stats":'):
+            self.assertIn(subcmd, cmd_net)
+        self.assertIn("BoundedDnsCache", val)
+        self.assertIn("IsValidContiguousSubnetMask", net)
+        self.assertIn("IsGatewayReachableOnSubnet", net)
+        self.assertIn("DisconnectActiveInterface", net)
+        self.assertIn("ReconnectActiveInterface", net)
+        self.assertIn("DRIVER=UNBOUND", net)
+        self.assertIn("ReusableTxFrame", dhcp)
+
+    def test_beta_network_terminal_tools_and_gui_manager_contracts(self):
+        cmd_reg = (ROOT / "source/Shell/Command.cs").read_text(encoding="utf-8")
+        for ctor in ("new CmdIpConfig()", "new CmdNsLookup()", "new CmdNetstat()",
+                     "new CmdRoute()", "new CmdDhcp()", "new CmdPing()"):
+            self.assertIn(ctor, cmd_reg)
+
+        gui_net = (ROOT / "source/GUI/Application/NetworkCenterApp.cs").read_text(encoding="utf-8")
+        for marker in ("AllDetectedInterfaces", "CONNECT", "DISCONNECT", "RENEW DHCP",
+                       "SAVE CONFIG", "MODE: DHCP", "MODE: STATIC IPv4",
+                       "TryPingSingleOrMulti", "TryNslookup", "SetStaticNetwork"):
+            self.assertIn(marker, gui_net)
+
+        settings = (ROOT / "source/GUI/Application/SettingsApp.cs").read_text(encoding="utf-8")
+        self.assertIn("NETWORK & INTERNET", settings)
+        self.assertIn("NETWORK MANAGER & DIAGNOSTICS", settings)
+        self.assertIn("HARDWARE & DEVICE STATUS", settings)
+
 
 
 if __name__ == "__main__":

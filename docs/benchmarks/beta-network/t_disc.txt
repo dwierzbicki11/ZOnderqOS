@@ -1,0 +1,1 @@
+[NET] [OK] Interface 'e1000e' disconnected (IPv4 cleared, DNS cache flushed).

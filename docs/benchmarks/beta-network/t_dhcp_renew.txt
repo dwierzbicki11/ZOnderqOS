@@ -1,0 +1,1 @@
+[NET] [OK] DHCP lease renewed (e1000e): IP=10.0.2.15 Mask=255.255.255.0 GW=10.0.2.2 DNS=10.0.2.3 Lease=86400s

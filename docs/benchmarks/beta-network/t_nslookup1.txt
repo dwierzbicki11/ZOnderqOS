@@ -1,0 +1,7 @@
+Server:  10.0.2.3
+Address: 10.0.2.3#53
+
+Non-authoritative answer:
+Name:    github.com
+Address: 140.82.121.4
+Time:    31 ms (live UDP/53)

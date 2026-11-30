@@ -191,7 +191,11 @@ namespace ZonderqOS.SystemCore.Updates
                     }
                     return;
                 }
-                catch { }
+                catch (Exception ex)
+                {
+                    SystemLogger.Log(SystemLogLevel.Warning, "UPDATE",
+                        "Failed to parse " + ConfigPath + ": " + ex.Message + "; restoring defaults.");
+                }
             }
 
             SaveConfig();
@@ -214,9 +218,17 @@ namespace ZonderqOS.SystemCore.Updates
                                      "INSTALLED_VERSION=" + (string.IsNullOrEmpty(InstalledVersion) ? CurrentVersion : InstalledVersion) + "\n" +
                                      "INSTALLED_BUILD=" + (string.IsNullOrEmpty(InstalledBuild) ? CurrentBuild : InstalledBuild) + "\n" +
                                      "LAST_NOTIFIED=" + lastNotifiedVersion + "\n";
-                    File.WriteAllText(ConfigPath, content);
+                    string tmpPath = ConfigPath + ".tmp";
+                    File.WriteAllText(tmpPath, content);
+                    if (File.Exists(ConfigPath))
+                        File.Delete(ConfigPath);
+                    File.Move(tmpPath, ConfigPath);
                 }
-                catch { }
+                catch (Exception ex)
+                {
+                    SystemLogger.Log(SystemLogLevel.Error, "UPDATE",
+                        "Failed to save " + ConfigPath + ": " + ex.Message);
+                }
             }
         }
 
@@ -240,7 +252,11 @@ namespace ZonderqOS.SystemCore.Updates
                         }
                     }
                 }
-                catch { }
+                catch (Exception ex)
+                {
+                    SystemLogger.Log(SystemLogLevel.Warning, "UPDATE",
+                        "Failed to read " + OsReleasePath + ": " + ex.Message);
+                }
             }
         }
 

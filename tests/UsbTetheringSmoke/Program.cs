@@ -24,6 +24,8 @@ namespace UsbTetheringSmoke
             TestCdcEcmMacStringDescriptor();
             TestCdcNcmProtocol();
             TestRfc2131DhcpCodec();
+            TestIpv4RoutingAndSubnetValidation();
+            TestBoundedDnsCacheAndHostnames();
 
             Console.WriteLine("[USB-NET-TEST] ALL USB TETHERING PROTOCOL TESTS PASSED [PASS]");
             return 0;
@@ -392,6 +394,60 @@ namespace UsbTetheringSmoke
             Assert(releaseFrame[42 + 12] == 192 && releaseFrame[42 + 15] == 155, "RELEASE frame must populate ciaddr");
             Assert(releaseFrame[42 + 240] == 53 && releaseFrame[42 + 242] == ZonderqDhcpProtocol.MsgRelease,
                 "RELEASE frame must carry Option 53 = MsgRelease (7)");
+        }
+
+        private static void TestIpv4RoutingAndSubnetValidation()
+        {
+            Console.WriteLine("  -> Testing IPv4 contiguous subnet masks, unicast host checks, and gateway reachability...");
+
+            Assert(NetworkValidation.IsValidContiguousSubnetMask("255.255.255.0", out int p24) && p24 == 24, "Valid /24 mask rejected");
+            Assert(NetworkValidation.IsValidContiguousSubnetMask("255.255.0.0", out int p16) && p16 == 16, "Valid /16 mask rejected");
+            Assert(NetworkValidation.IsValidContiguousSubnetMask("255.255.255.252", out int p30) && p30 == 30, "Valid /30 mask rejected");
+            Assert(!NetworkValidation.IsValidContiguousSubnetMask("255.0.255.0", out _), "Non-contiguous mask accepted");
+            Assert(!NetworkValidation.IsValidContiguousSubnetMask("0.0.0.0", out _), "Zero mask accepted");
+            Assert(!NetworkValidation.IsValidContiguousSubnetMask("255.255.255.255", out _), "/32 mask accepted for host subnet");
+
+            Assert(NetworkValidation.IsValidUnicastHostIpv4("10.0.2.15", "255.255.255.0"), "Valid 10.0.2.15 rejected");
+            Assert(!NetworkValidation.IsValidUnicastHostIpv4("10.0.2.0", "255.255.255.0"), "Network address accepted as host");
+            Assert(!NetworkValidation.IsValidUnicastHostIpv4("10.0.2.255", "255.255.255.0"), "Broadcast address accepted as host");
+            Assert(!NetworkValidation.IsValidUnicastHostIpv4("127.0.0.1", "255.255.255.0"), "Loopback accepted as NIC host");
+            Assert(!NetworkValidation.IsValidUnicastHostIpv4("224.0.0.1", "255.255.255.0"), "Multicast accepted as NIC host");
+            Assert(!NetworkValidation.IsValidUnicastHostIpv4("010.0.2.15", "255.255.255.0"), "Leading zero IPv4 accepted");
+
+            Assert(NetworkValidation.IsGatewayReachableOnSubnet("10.0.2.15", "255.255.255.0", "10.0.2.2"), "Valid same-subnet GW rejected");
+            Assert(NetworkValidation.IsGatewayReachableOnSubnet("10.0.2.15", "255.255.255.0", "0.0.0.0"), "0.0.0.0 link-local GW rejected");
+            Assert(!NetworkValidation.IsGatewayReachableOnSubnet("10.0.2.15", "255.255.255.0", "192.168.1.1"), "Cross-subnet GW accepted");
+            Assert(!NetworkValidation.IsGatewayReachableOnSubnet("10.0.2.15", "255.255.255.0", "10.0.2.15"), "Self-IP GW accepted");
+            Assert(NetworkValidation.FormatNetworkCidr("10.0.2.15", "255.255.255.0") == "10.0.2.0/24", "CIDR format mismatch");
+        }
+
+        private static void TestBoundedDnsCacheAndHostnames()
+        {
+            Console.WriteLine("  -> Testing RFC 1035/1123 DNS hostname validation & bounded 32-slot TTL cache...");
+
+            Assert(NetworkValidation.IsValidDnsHostname("github.com"), "Valid domain rejected");
+            Assert(NetworkValidation.IsValidDnsHostname("raw.githubusercontent.com"), "Valid subdomain rejected");
+            Assert(NetworkValidation.IsValidDnsHostname("my-host-1.example.org."), "Valid FQDN with hyphen rejected");
+            Assert(!NetworkValidation.IsValidDnsHostname(""), "Empty hostname accepted");
+            Assert(!NetworkValidation.IsValidDnsHostname("bad host.com"), "Hostname with space accepted");
+            Assert(!NetworkValidation.IsValidDnsHostname("-leading.com"), "Leading hyphen accepted");
+            Assert(!NetworkValidation.IsValidDnsHostname("trailing-.com"), "Trailing hyphen accepted");
+            Assert(!NetworkValidation.IsValidDnsHostname("double..dot.com"), "Empty label accepted");
+            Assert(!NetworkValidation.IsValidDnsHostname("123.456"), "All-numeric non-alpha hostname accepted");
+
+            var cache = new BoundedDnsCache();
+            cache.StoreAtTick("GitHub.com", "140.82.121.4", nowTick: 1000, expiryTick: 2000);
+            Assert(cache.TryGetAtTick("github.com", nowTick: 1500, out string ip) && ip == "140.82.121.4", "Case-insensitive DNS cache hit failed");
+            Assert(!cache.TryGetAtTick("github.com", nowTick: 2000, out _), "Expired DNS cache entry returned");
+
+            // Fill 35 entries -> verify bounded to MaxEntries (32) and oldest entries evicted
+            for (int i = 0; i < 35; i++)
+                cache.StoreAtTick("host" + i + ".example.com", "10.1.0." + (i + 1), nowTick: 3000 + i, expiryTick: 999999);
+            Assert(!cache.TryGetAtTick("host0.example.com", nowTick: 4000, out _), "Oldest entry host0 was not evicted");
+            Assert(cache.TryGetAtTick("host34.example.com", nowTick: 4000, out string latest) && latest == "10.1.0.35", "Newest entry missing");
+
+            cache.Flush();
+            Assert(!cache.TryGetAtTick("host34.example.com", nowTick: 4001, out _), "Flush did not clear DNS cache");
         }
     }
 }

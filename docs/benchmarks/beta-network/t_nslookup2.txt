@@ -1,0 +1,7 @@
+Server:  10.0.2.3
+Address: 10.0.2.3#53
+
+Cached answer:
+Name:    github.com
+Address: 140.82.121.4
+Time:    0 ms (cache hit)

@@ -1,0 +1,8 @@
+=== ZonderqOS DHCPv4 Status ===
+  Offered IP  : 10.0.2.15
+  Subnet Mask : 255.255.255.0
+  Gateway     : 10.0.2.2
+  DNS Server  : 10.0.2.3
+  DHCP Server : 10.0.2.2
+  Lease Time  : 86385s remaining / 86400s total
+  Counters    : DISCOVER=1 OFFER=1 REQUEST=1 ACK=1 NAK=0 RENEW=0 RELEASE=0 TIMEOUT=0

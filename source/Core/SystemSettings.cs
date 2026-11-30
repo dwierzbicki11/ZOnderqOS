@@ -160,21 +160,53 @@ namespace ZonderqOS
 
             try
             {
-                if (!File.Exists(SettingsPath))
+                string sourcePath = SettingsPath;
+                if (!File.Exists(sourcePath))
                 {
-                    loaded = true;
-                    return;
+                    if (File.Exists(SettingsBackupPath))
+                    {
+                        sourcePath = SettingsBackupPath;
+                        SystemLogger.Log(SystemLogLevel.Warning, "CFG",
+                            "Primary settings.conf missing; recovering from settings.conf.bak.");
+                    }
+                    else
+                    {
+                        loaded = true;
+                        return;
+                    }
                 }
 
-                FileInfo info = new FileInfo(SettingsPath);
-                if (info.Length > MaxSettingsBytes)
+                FileInfo info = new FileInfo(sourcePath);
+                if (info.Length <= 0 || info.Length > MaxSettingsBytes)
                 {
-                    WriteMessage.WriteError($"Settings file exceeds {MaxSettingsBytes / 1024} KB limit. Defaults loaded.", "CFG");
-                    loaded = true;
-                    return;
+                    if (sourcePath == SettingsPath && File.Exists(SettingsBackupPath))
+                    {
+                        FileInfo bakInfo = new FileInfo(SettingsBackupPath);
+                        if (bakInfo.Length > 0 && bakInfo.Length <= MaxSettingsBytes)
+                        {
+                            sourcePath = SettingsBackupPath;
+                            SystemLogger.Log(SystemLogLevel.Warning, "CFG",
+                                "Primary settings.conf invalid size; recovering from settings.conf.bak.");
+                        }
+                        else
+                        {
+                            WriteMessage.WriteError($"Settings file invalid size (limit {MaxSettingsBytes / 1024} KB). Defaults loaded.", "CFG");
+                            SystemLogger.Log(SystemLogLevel.Warning, "CFG", "Settings file invalid size; defaults loaded.");
+                            loaded = true;
+                            return;
+                        }
+                    }
+                    else
+                    {
+                        WriteMessage.WriteError($"Settings file exceeds {MaxSettingsBytes / 1024} KB limit. Defaults loaded.", "CFG");
+                        SystemLogger.Log(SystemLogLevel.Warning, "CFG", "Settings file exceeds size limit; defaults loaded.");
+                        loaded = true;
+                        return;
+                    }
                 }
 
-                using (var reader = new StreamReader(SettingsPath))
+                int malformedLines = 0;
+                using (var reader = new StreamReader(sourcePath))
                 {
                     string line;
                     int lineCount = 0;
@@ -186,18 +218,27 @@ namespace ZonderqOS
 
                         int split = line.IndexOf('=');
                         if (split <= 0 || split >= line.Length - 1)
+                        {
+                            malformedLines++;
                             continue;
+                        }
 
                         string key = line.Substring(0, split).Trim();
                         string value = line.Substring(split + 1).Trim();
                         ApplyLoadedValue(key, value);
                     }
                 }
+                if (malformedLines > 0)
+                {
+                    SystemLogger.Log(SystemLogLevel.Warning, "CFG",
+                        "Ignored " + malformedLines + " malformed line(s) in " + sourcePath + "; valid values preserved.");
+                }
             }
             catch (Exception ex)
             {
                 RestoreDefaultsInternal();
                 WriteMessage.WriteError($"Settings load failed: {ex.Message}. Defaults loaded.", "CFG");
+                SystemLogger.Log(SystemLogLevel.Error, "CFG", "Settings load failed: " + ex.Message + "; defaults loaded.");
             }
             finally
             {

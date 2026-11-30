@@ -3,10 +3,23 @@ using System.Collections.Generic;
 using System.Text;
 #if !ZONDERQ_HOST_SMOKE
 using Cosmos.Kernel.Core.Memory;
+using CosmosGc = Cosmos.Kernel.Core.Memory.GarbageCollector.GarbageCollector;
 #endif
 
 namespace ZonderqOS.SystemCore.Diagnostics
 {
+    public struct RamMemoryBreakdown
+    {
+        public ulong PhysicalUsedBytes;
+        public ulong LiveManagedHeapBytes;
+        public ulong GcCommittedBytes;
+        public ulong GcFragmentedBytes;
+        public ulong PendingGcSlackBytes;
+        public ulong DetachedCacheCandidateBytes;
+        public ulong GcCollections;
+        public ulong GcObjectsFreed;
+    }
+
     public readonly struct RamTimelineSample
     {
         public readonly ulong UptimeSeconds;
@@ -46,6 +59,9 @@ namespace ZonderqOS.SystemCore.Diagnostics
         public ulong AppPeakBytes;
         public ulong AppAfterBytes;
         public long AppNetDeltaBytes;
+
+        public RamMemoryBreakdown InitialBreakdown;
+        public RamMemoryBreakdown FinalBreakdown;
 
         public int SampleCount;
         public string SummaryVerdict;
@@ -88,11 +104,17 @@ namespace ZonderqOS.SystemCore.Diagnostics
             hasGuiBaseline = true;
         }
 
-        public static void ReadCurrentMemoryCounters(out ulong usedBytes, out ulong gcCommittedBytes)
+        public static ulong ComputePendingGcSlackBytes(ulong gcCommittedBytes, ulong liveHeapBytes, ulong gcFragmentedBytes)
         {
-            usedBytes = 0;
-            gcCommittedBytes = 0;
+            ulong uncommittedSlack = gcCommittedBytes > liveHeapBytes ? (gcCommittedBytes - liveHeapBytes) : 0UL;
+            if (ulong.MaxValue - uncommittedSlack < gcFragmentedBytes)
+                return ulong.MaxValue;
+            return uncommittedSlack + gcFragmentedBytes;
+        }
 
+        public static RamMemoryBreakdown CaptureMemoryBreakdown()
+        {
+            var b = new RamMemoryBreakdown();
 #if !ZONDERQ_HOST_SMOKE
             try
             {
@@ -103,26 +125,67 @@ namespace ZonderqOS.SystemCore.Diagnostics
                 {
                     if (freePages > totalPages)
                         freePages = totalPages;
-                    usedBytes = (totalPages - freePages) * pageSize;
+                    b.PhysicalUsedBytes = (totalPages - freePages) * pageSize;
+                }
+            }
+            catch
+            {
+            }
+
+            try
+            {
+                if (CosmosGc.IsEnabled)
+                {
+                    b.LiveManagedHeapBytes = CosmosGc.GetHeapSizeBytes();
+                    b.GcCommittedBytes = CosmosGc.GetTotalCommittedBytes();
+                    b.GcFragmentedBytes = CosmosGc.GetFragmentedBytes();
+                    int g = CosmosGc.GetCollectionIndex();
+                    b.GcCollections = g > 0 ? (ulong)g : 0UL;
+                    int f = CosmosGc.GetTotalObjectsFreed();
+                    b.GcObjectsFreed = f > 0 ? (ulong)f : 0UL;
+                }
+            }
+            catch
+            {
+            }
+
+            try
+            {
+                var opt = MemoryOptimizer.GetSnapshot();
+                b.DetachedCacheCandidateBytes = opt.CandidateBytes;
+            }
+            catch
+            {
+            }
+#else
+            try
+            {
+                long managed = GC.GetTotalMemory(false);
+                if (managed > 0)
+                {
+                    b.LiveManagedHeapBytes = (ulong)managed;
+                    b.GcCommittedBytes = (ulong)managed;
                 }
             }
             catch
             {
             }
 #endif
+            if (b.PhysicalUsedBytes == 0 && b.GcCommittedBytes > 0)
+                b.PhysicalUsedBytes = b.GcCommittedBytes;
+            if (b.LiveManagedHeapBytes == 0 && b.GcCommittedBytes > 0)
+                b.LiveManagedHeapBytes = b.GcCommittedBytes;
 
-            try
-            {
-                long managed = GC.GetTotalMemory(false);
-                if (managed > 0)
-                    gcCommittedBytes = (ulong)managed;
-            }
-            catch
-            {
-            }
+            b.PendingGcSlackBytes = ComputePendingGcSlackBytes(
+                b.GcCommittedBytes, b.LiveManagedHeapBytes, b.GcFragmentedBytes);
+            return b;
+        }
 
-            if (usedBytes == 0 && gcCommittedBytes > 0)
-                usedBytes = gcCommittedBytes;
+        public static void ReadCurrentMemoryCounters(out ulong usedBytes, out ulong gcCommittedBytes)
+        {
+            RamMemoryBreakdown b = CaptureMemoryBreakdown();
+            usedBytes = b.PhysicalUsedBytes;
+            gcCommittedBytes = b.GcCommittedBytes;
         }
 
         public static RamTimelineSample CaptureCurrentSample(string label)
@@ -143,7 +206,7 @@ namespace ZonderqOS.SystemCore.Diagnostics
             out ulong afterBytes)
         {
             if (cycles < 1) cycles = 1;
-            if (cycles > 20) cycles = 20;
+            if (cycles > 500) cycles = 500;
 
             ReadCurrentMemoryCounters(out beforeBytes, out _);
             peakBytes = beforeBytes;
@@ -179,8 +242,9 @@ namespace ZonderqOS.SystemCore.Diagnostics
         /// any already-recorded GUI startup baseline and current uptime.
         /// Never fabricates 15/30/60-minute measurements if uptime has not reached them.
         /// </summary>
-        public static RamStabilityReport RunOnDemandBenchmark(int appCycles = 5)
+        public static RamStabilityReport RunOnDemandBenchmark(int appCycles = 100)
         {
+            RamMemoryBreakdown initialBreakdown = CaptureMemoryBreakdown();
             var samples = new List<RamTimelineSample>(4);
             if (hasGuiBaseline)
             {
@@ -194,6 +258,7 @@ namespace ZonderqOS.SystemCore.Diagnostics
             samples.Add(CaptureCurrentSample("Before App Cycles"));
             RunOnDemandAppOpenCloseCycles(appCycles, out ulong appBefore, out ulong appPeak, out ulong appAfter);
             samples.Add(CaptureCurrentSample("After App Cycles"));
+            RamMemoryBreakdown finalBreakdown = CaptureMemoryBreakdown();
 
             RamStabilityReport report = AnalyzeTimeline(
                 samples.ToArray(),
@@ -205,6 +270,8 @@ namespace ZonderqOS.SystemCore.Diagnostics
                 DefaultDriftThresholdBytes);
             report.HasGuiStartupBaseline = hasGuiBaseline;
             report.GuiStartupUsedBytes = guiBaselineUsedBytes;
+            report.InitialBreakdown = initialBreakdown;
+            report.FinalBreakdown = finalBreakdown;
             return report;
         }
 
@@ -361,11 +428,17 @@ namespace ZonderqOS.SystemCore.Diagnostics
             sb.AppendLine("| RAM at 30 min | " + (report.Checkpoint30mReached ? FormatMiB(report.Checkpoint30mUsedBytes) : "NOT_TESTED (uptime < 30m)") + " |");
             sb.AppendLine("| RAM at 60 min | " + (report.Checkpoint60mReached ? FormatMiB(report.Checkpoint60mUsedBytes) : "NOT_TESTED (uptime < 60m)") + " |");
             sb.AppendLine("| App Open/Close Cycles | " + (report.AppCyclesExecuted
-                ? ("Before " + FormatMiB(report.AppBeforeBytes) + " -> Peak " + FormatMiB(report.AppPeakBytes) + " -> After " + FormatMiB(report.AppAfterBytes) + " (delta " + FormatSignedMiB(report.AppNetDeltaBytes) + ")")
+                ? (report.AppCycleCount + " cycles: Before " + FormatMiB(report.AppBeforeBytes) + " -> Peak " + FormatMiB(report.AppPeakBytes) + " -> After " + FormatMiB(report.AppAfterBytes) + " (delta " + FormatSignedMiB(report.AppNetDeltaBytes) + ")")
                 : "NOT_TESTED") + " |");
             sb.AppendLine("| Minimum RAM | " + FormatMiB(report.MinUsedBytes) + " |");
             sb.AppendLine("| Maximum RAM | " + FormatMiB(report.MaxUsedBytes) + " |");
             sb.AppendLine("| Net RAM Delta | " + FormatSignedMiB(report.NetDeltaBytes) + " |");
+            sb.AppendLine("| Active Live Heap (End) | " + FormatMiB(report.FinalBreakdown.LiveManagedHeapBytes) + " |");
+            sb.AppendLine("| GC Committed Segments (End) | " + FormatMiB(report.FinalBreakdown.GcCommittedBytes) + " |");
+            sb.AppendLine("| Pending GC Slack + Frag (End) | " + FormatMiB(report.FinalBreakdown.PendingGcSlackBytes) +
+                " (detached cache candidates: " + FormatMiB(report.FinalBreakdown.DetachedCacheCandidateBytes) + ") |");
+            sb.AppendLine("| OrionGC Collections / Freed | gen=" + report.FinalBreakdown.GcCollections +
+                " / freed=" + report.FinalBreakdown.GcObjectsFreed + " |");
             sb.AppendLine("| Late Window Drift | " + FormatSignedMiB(report.LateDriftBytes) + " |");
             sb.AppendLine("| Sustained Growth Detected | " + (report.SustainedGrowthDetected ? "YES (INVESTIGATE)" : "NO") + " |");
             sb.AppendLine("| Verdict | " + (report.SummaryVerdict ?? "UNKNOWN") + " |");

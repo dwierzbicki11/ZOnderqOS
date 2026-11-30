@@ -110,8 +110,32 @@ namespace ZonderqOS.GUI.Apps
             if (Launcher == null)
                 return false;
 
-            Launcher();
-            return true;
+            try
+            {
+                Launcher();
+                return true;
+            }
+            catch (Exception ex)
+            {
+                string appName = string.IsNullOrEmpty(Name) ? Id : Name;
+                string err = ex != null ? ex.Message : "Unknown launch error";
+                try
+                {
+                    global::ZonderqOS.SystemLogger.Log(
+                        global::ZonderqOS.SystemLogLevel.Error,
+                        "APP-LAUNCH",
+                        "Failed to launch application '" + appName + "': " + err);
+                    global::ZonderqOS.NotificationService.Post(
+                        global::ZonderqOS.NotificationKind.Warning,
+                        "APP LAUNCH FAILED",
+                        appName,
+                        "Could not open application: " + err);
+                }
+                catch
+                {
+                }
+                return false;
+            }
         }
     }
 

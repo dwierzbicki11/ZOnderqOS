@@ -1,215 +1,527 @@
 using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.Threading;
 using Cosmos.Kernel.System.Graphics;
+using Cosmos.Kernel.System.Input;
 using ZonderqOS.GUI;
 using ZonderqOS.Security;
+using ZonderqOS.SystemCore.Networking;
 
 namespace ZonderqOS.GUI.Apps
 {
     /// <summary>
-    /// Live ZonderqOS Network Center showing discovered Cosmos 3.0.97 adapters
-    /// (Intel E1000E / VirtIO-Net), IPv4/DHCP/DNS status, and interactive actions.
-    /// Zero allocations on idle Render() frames; no continuous redraw loop.
+    /// Full ZonderqOS Network Manager GUI operating directly on real Cosmos Gen3 3.0.99
+    /// network stack & PCI hardware inventory (never fabricated/demo data).
+    /// Supports interface selection, DHCP / Static IPv4 editing & persistence,
+    /// Connect / Disconnect / Renew DHCP, Ping & DNS Lookup diagnostics, and live TX/RX counters.
+    /// Integrated with SystemTheme, UiPainter, NotificationService, and SettingsApp.
     /// </summary>
     public sealed class NetworkCenterApp : Application
     {
-        private static readonly Color Surface = Color.FromArgb(20, 24, 30);
-        private static readonly Color Panel = Color.FromArgb(28, 35, 45);
-        private static readonly Color Border = Color.FromArgb(52, 66, 84);
-        private static readonly Color TextColor = Color.FromArgb(240, 245, 250);
-        private static readonly Color Muted = Color.FromArgb(145, 160, 178);
-        private static readonly Color Accent = Color.FromArgb(45, 145, 235);
-        private static readonly Color Good = Color.FromArgb(55, 215, 105);
-        private static readonly Color Warn = Color.FromArgb(245, 195, 45);
-        private static readonly Color Danger = Color.FromArgb(235, 75, 75);
+        private const int HeaderHeight = 38;
+        private const int FieldNone = -1;
+        private const int FieldIp = 0;
+        private const int FieldMask = 1;
+        private const int FieldGateway = 2;
+        private const int FieldDns = 3;
+        private const int FieldDiagTarget = 4;
 
-        private const int HeaderHeight = 36;
+        private static Color Surface => SystemTheme.WindowBackground;
+        private static Color SidebarBg => SystemTheme.SidebarSurface;
+        private static Color Panel => SystemTheme.SurfaceElevated;
+        private static Color PanelHover => SystemTheme.SurfaceHover;
+        private static Color Border => SystemTheme.Border;
+        private static Color TextColor => SystemTheme.PrimaryText;
+        private static Color Muted => SystemTheme.MutedText;
+        private static Color Accent => SystemTheme.Accent;
+        private static Color Good => SystemTheme.Success;
+        private static Color Warn => SystemTheme.Warning;
+        private static Color Danger => SystemTheme.Error;
+
         private readonly Action closeCallback;
+        private readonly List<NetworkDeviceInfo> interfaceSnapshot = new List<NetworkDeviceInfo>(8);
 
-        private string adapterName = "NONE";
-        private string macText = "--";
-        private string linkText = "DOWN";
-        private string ipText = "0.0.0.0";
-        private string maskText = "0.0.0.0";
-        private string gwText = "0.0.0.0";
-        private string dnsText = "0.0.0.0";
-        private string dhcpLeaseText = "N/A";
-        private string trafficText = "RX: 0 pkts (0 B) | TX: 0 pkts (0 B)";
-        private bool isOnline;
-        private string statusLine = "Ready";
-        private Color statusColor = Muted;
-        private int dhcpJobInFlight;
-        private volatile bool dhcpSnapshotDirty;
-        private volatile bool dhcpLastOk;
-        private volatile string dhcpLastMessage;
+        private int selectedInterfaceIndex;
+        private bool editUseDhcp = true;
+        private string editIp = "10.0.2.15";
+        private string editMask = "255.255.255.0";
+        private string editGateway = "10.0.2.2";
+        private string editDns = "10.0.2.3";
+        private string diagTarget = "10.0.2.2";
+        private int focusedField = FieldNone;
+
+        private string diagOutput = "Ready. Enter a host/IP and click PING or DNS LOOKUP.";
+        private Color diagColor = Color.FromArgb(145, 160, 178);
+        private string statusLine = "Ready (F5 to refresh)";
+        private Color statusColor = Color.FromArgb(145, 160, 178);
+
+        private int asyncJobInFlight;
+        private volatile bool asyncSnapshotDirty;
+        private volatile bool asyncLastOk;
+        private volatile string asyncLastStatus;
+        private volatile string asyncLastDiag;
+        private volatile bool asyncUpdateDiag;
 
         public NetworkCenterApp(int x, int y, ApplicationManager manager, Action onClose)
-            : base("Network Center")
+            : base("Network Manager")
         {
             closeCallback = onClose;
-            Window = new Window(x, y, 580, 390, "ZonderqOS Network Center");
+            Window = new Window(x, y, 860, 560, "Network Manager - ZonderqOS");
             Window.CloseAction = Close;
+
+            SystemSettings.Load();
+            LoadConfigFieldsFromSettings();
             RefreshSnapshot();
+            if (Network.ActiveDevice != null && !string.IsNullOrEmpty(Network.ActiveDevice.DefaultGateway) &&
+                Network.ActiveDevice.DefaultGateway != "0.0.0.0")
+            {
+                diagTarget = Network.ActiveDevice.DefaultGateway;
+            }
+        }
+
+        private void LoadConfigFieldsFromSettings()
+        {
+            editUseDhcp = SystemSettings.NetworkUseDhcp;
+            editIp = string.IsNullOrEmpty(SystemSettings.StaticIpAddress) ? "10.0.2.15" : SystemSettings.StaticIpAddress;
+            editMask = string.IsNullOrEmpty(SystemSettings.StaticSubnetMask) ? "255.255.255.0" : SystemSettings.StaticSubnetMask;
+            editGateway = string.IsNullOrEmpty(SystemSettings.StaticGateway) ? "10.0.2.2" : SystemSettings.StaticGateway;
+            editDns = string.IsNullOrEmpty(SystemSettings.DnsServer) ? "10.0.2.3" : SystemSettings.DnsServer;
         }
 
         private void RefreshSnapshot()
         {
             Network.Refresh();
-            NetworkDeviceInfo dev = Network.ActiveDevice;
-            isOnline = Network.IsReady;
-            if (dev == null)
+            interfaceSnapshot.Clear();
+            IReadOnlyList<NetworkDeviceInfo> all = Network.AllDetectedInterfaces;
+            for (int i = 0; i < all.Count; i++)
+                interfaceSnapshot.Add(all[i]);
+
+            if (interfaceSnapshot.Count == 0)
             {
-                adapterName = "NONE (Plug Ethernet or Phone USB Tethering)";
-                macText = "--";
-                linkText = "NO ADAPTER";
-                ipText = "0.0.0.0";
-                maskText = "0.0.0.0";
-                gwText = "0.0.0.0";
-                dnsText = "0.0.0.0";
-                dhcpLeaseText = "N/A (No active adapter)";
-                trafficText = Network.FormatTrafficCounters(0, 0, 0, 0, 0, 0);
+                selectedInterfaceIndex = -1;
             }
-            else
+            else if (selectedInterfaceIndex < 0 || selectedInterfaceIndex >= interfaceSnapshot.Count)
             {
-                adapterName = (dev.Name ?? "nic0") + " [" + (dev.InterfaceKind ?? "Ethernet") + "]";
-                macText = dev.MacAddress ?? "--";
-                linkText = dev.Ready && dev.LinkUp ? "UP (READY)" : (dev.LinkUp ? "UP (NOT READY)" : "DOWN");
-                ipText = dev.IpAddress ?? "0.0.0.0";
-                maskText = dev.SubnetMask ?? "0.0.0.0";
-                gwText = dev.DefaultGateway ?? "0.0.0.0";
-                dnsText = dev.DnsServer ?? Network.CurrentDnsServer ?? "0.0.0.0";
-                dhcpLeaseText = dev.DhcpEnabled
-                    ? (dev.DhcpLeaseSeconds > 0
-                        ? ("ACTIVE (" + dev.DhcpRemainingSeconds + "s / " + dev.DhcpLeaseSeconds + "s, srv " + dev.DhcpServer + ")")
-                        : "DHCP (No lease acquired)")
-                    : "STATIC IPv4";
-                trafficText = Network.FormatTrafficCounters(
-                    dev.RxPackets, dev.RxBytes, dev.RxErrors,
-                    dev.TxPackets, dev.TxBytes, dev.TxErrors);
+                selectedInterfaceIndex = 0;
+                for (int i = 0; i < interfaceSnapshot.Count; i++)
+                {
+                    if (interfaceSnapshot[i] == Network.ActiveDevice)
+                    {
+                        selectedInterfaceIndex = i;
+                        break;
+                    }
+                }
             }
+
             statusLine = Network.LastStatusMessage ?? "Ready";
-            statusColor = isOnline ? Good : Muted;
+            statusColor = Network.IsReady ? Good : Muted;
+        }
+
+        private NetworkDeviceInfo GetSelectedDevice()
+        {
+            if (selectedInterfaceIndex >= 0 && selectedInterfaceIndex < interfaceSnapshot.Count)
+                return interfaceSnapshot[selectedInterfaceIndex];
+            return Network.ActiveDevice;
         }
 
         public override void HandleKeyboard(KeyEvent key)
         {
             base.HandleKeyboard(key);
-            if (key == null) return;
+            if (key == null)
+                return;
+
             if (key.Key == ConsoleKeyEx.Escape)
+            {
+                if (focusedField != FieldNone)
+                {
+                    focusedField = FieldNone;
+                    return;
+                }
                 Close();
-            else if (key.Key == ConsoleKeyEx.F5)
+                return;
+            }
+
+            if (key.Key == ConsoleKeyEx.F5)
+            {
                 RefreshSnapshot();
+                SetStatus("Network interfaces and traffic counters refreshed.", Accent);
+                return;
+            }
+
+            if (key.Key == ConsoleKeyEx.Tab)
+            {
+                if (focusedField == FieldNone)
+                    focusedField = editUseDhcp ? FieldDiagTarget : FieldIp;
+                else if (focusedField == FieldDiagTarget)
+                    focusedField = editUseDhcp ? FieldDiagTarget : FieldIp;
+                else
+                    focusedField = focusedField + 1;
+                return;
+            }
+
+            if (focusedField != FieldNone)
+            {
+                if (key.Key == ConsoleKeyEx.Enter)
+                {
+                    if (focusedField == FieldDiagTarget)
+                        RunPingAsync();
+                    else
+                        SaveAndApplyConfiguration();
+                    return;
+                }
+
+                if (key.Key == ConsoleKeyEx.Backspace)
+                {
+                    SetFieldValue(focusedField, TrimLastChar(GetFieldValue(focusedField)));
+                    return;
+                }
+
+                if (key.Key == ConsoleKeyEx.Delete)
+                {
+                    SetFieldValue(focusedField, string.Empty);
+                    return;
+                }
+
+                char ch = key.KeyChar;
+                if (focusedField == FieldDiagTarget)
+                {
+                    if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+                        (ch >= '0' && ch <= '9') || ch == '.' || ch == '-')
+                    {
+                        string cur = GetFieldValue(focusedField);
+                        if (cur.Length < 48)
+                            SetFieldValue(focusedField, cur + ch);
+                    }
+                }
+                else
+                {
+                    if ((ch >= '0' && ch <= '9') || ch == '.')
+                    {
+                        string cur = GetFieldValue(focusedField);
+                        if (cur.Length < 15)
+                            SetFieldValue(focusedField, cur + ch);
+                    }
+                }
+            }
         }
 
         public override void HandleMouse(int mouseX, int mouseY, bool leftClicked, bool leftWasClicked,
             bool rightClicked, bool rightWasClicked)
         {
             base.HandleMouse(mouseX, mouseY, leftClicked, leftWasClicked, rightClicked, rightWasClicked);
-            if (!Window.Visible || Window.IsMinimized || !leftClicked || leftWasClicked)
+            if (Window == null || !Window.Visible || Window.IsMinimized || !leftClicked || leftWasClicked)
                 return;
 
-            int wx = Window.X;
-            int wy = Window.Y + HeaderHeight;
-            int btnY = wy + 290;
+            GetLayout(out int sideX, out int sideY, out int sideW, out int sideH,
+                      out int mainX, out int mainY, out int mainW, out int mainH);
 
-            // Button 1: RENEW DHCP (async background thread so GUI never freezes or spins CPU)
-            if (Hit(mouseX, mouseY, wx + 16, btnY, 130, 28))
+            // 1. Left panel: interface selection
+            int itemY = sideY + 34;
+            for (int i = 0; i < interfaceSnapshot.Count && i < 6; i++)
             {
-                if (!SecurityContext.IsAuthenticated || SecurityContext.CurrentUid != 0)
+                if (Hit(mouseX, mouseY, sideX + 8, itemY, sideW - 16, 66))
                 {
-                    statusLine = "Root privileges required to reconfigure DHCP.";
-                    statusColor = Danger;
-                    return;
-                }
-                if (Interlocked.CompareExchange(ref dhcpJobInFlight, 1, 0) != 0)
-                {
-                    statusLine = "DHCP operation already in progress...";
-                    statusColor = Accent;
-                    return;
-                }
-                statusLine = "Renewing DHCP lease...";
-                statusColor = Accent;
-                try
-                {
-                    var thread = new Thread(() =>
+                    selectedInterfaceIndex = i;
+                    focusedField = FieldNone;
+                    NetworkDeviceInfo picked = interfaceSnapshot[i];
+                    if (picked.DriverSupported && picked.AdapterIndex >= 0 && picked != Network.ActiveDevice)
                     {
-                        try
+                        if (SecurityContext.IsAuthenticated && SecurityContext.CurrentUid == 0)
                         {
-                            bool ok = Network.RenewDhcp();
-                            dhcpLastOk = ok;
-                            dhcpLastMessage = Network.LastStatusMessage ?? (ok ? "DHCP lease active." : "DHCP failed.");
+                            Network.SetActiveDevice(picked.AdapterIndex);
+                            RefreshSnapshot();
+                            SetStatus("Switched active interface to " + picked.Name + ".", Good);
                         }
-                        catch (Exception ex)
+                        else
                         {
-                            dhcpLastOk = false;
-                            dhcpLastMessage = "DHCP error: " + ex.Message;
+                            SetStatus("Selected " + picked.Name + " (root required to change active adapter).", Warn);
                         }
-                        finally
-                        {
-                            dhcpSnapshotDirty = true;
-                            Interlocked.Exchange(ref dhcpJobInFlight, 0);
-                        }
-                    });
-                    thread.IsBackground = true;
-                    thread.Name = "net-ui-dhcp";
-                    thread.Start();
-                }
-                catch
-                {
-                    Interlocked.Exchange(ref dhcpJobInFlight, 0);
-                    statusLine = "Failed to start DHCP worker thread.";
-                    statusColor = Danger;
-                }
-                return;
-            }
-
-            // Button 2: RELEASE DHCP
-            if (Hit(mouseX, mouseY, wx + 154, btnY, 120, 28))
-            {
-                if (!SecurityContext.IsAuthenticated || SecurityContext.CurrentUid != 0)
-                {
-                    statusLine = "Root privileges required to release DHCP lease.";
-                    statusColor = Danger;
+                    }
+                    else if (!picked.DriverSupported)
+                    {
+                        SetStatus("Hardware " + picked.VendorDeviceId + " detected via PCI, but no Cosmos 3.0.99 driver is bound.", Warn);
+                    }
+                    else
+                    {
+                        SetStatus("Viewing interface " + picked.Name + " (" + picked.HardwareModel + ").", Accent);
+                    }
                     return;
                 }
-                bool ok = Network.ReleaseDhcp();
+                itemY += 72;
+            }
+
+            // 2. Action Bar buttons (Connect / Disconnect / Renew DHCP / Refresh)
+            int actionY = mainY + 186;
+            int btnGap = 8;
+            int btnW = (mainW - 3 * btnGap) / 4;
+            if (Hit(mouseX, mouseY, mainX, actionY, btnW, 28))
+            {
+                focusedField = FieldNone;
+                RunConnectAsync();
+                return;
+            }
+            if (Hit(mouseX, mouseY, mainX + (btnW + btnGap), actionY, btnW, 28))
+            {
+                focusedField = FieldNone;
+                RunDisconnect();
+                return;
+            }
+            if (Hit(mouseX, mouseY, mainX + 2 * (btnW + btnGap), actionY, btnW, 28))
+            {
+                focusedField = FieldNone;
+                RunRenewDhcpAsync();
+                return;
+            }
+            if (Hit(mouseX, mouseY, mainX + 3 * (btnW + btnGap), actionY, btnW, 28))
+            {
+                focusedField = FieldNone;
                 RefreshSnapshot();
-                statusLine = Network.LastStatusMessage ?? (ok ? "DHCP lease released." : "DHCP release failed.");
-                statusColor = ok ? Warn : Danger;
+                SetStatus("Snapshot refreshed from live Cosmos network stack.", Accent);
                 return;
             }
 
-            // Button 3: TEST DNS (github.com)
-            if (Hit(mouseX, mouseY, wx + 282, btnY, 160, 28))
+            // 3. IPv4 Config card (Mode toggle + 4 text fields + Save Config)
+            int cfgY = mainY + 224;
+            if (Hit(mouseX, mouseY, mainX + 12, cfgY + 8, 170, 24))
             {
-                if (!Network.IsReady)
-                {
-                    statusLine = "Network offline. Click RENEW DHCP first.";
-                    statusColor = Warn;
-                    return;
-                }
-                string ip = Network.ResolveDns("github.com");
-                RefreshSnapshot();
-                if (!string.IsNullOrEmpty(ip))
-                {
-                    statusLine = "DNS OK: github.com -> " + ip;
-                    statusColor = Good;
-                }
-                else
-                {
-                    statusLine = "DNS lookup failed for github.com";
-                    statusColor = Danger;
-                }
+                editUseDhcp = !editUseDhcp;
+                focusedField = editUseDhcp ? FieldNone : FieldIp;
+                SetStatus(editUseDhcp ? "Selected DHCP mode (click SAVE CONFIG to apply & persist)."
+                                      : "Selected Static IPv4 mode (edit fields, then click SAVE CONFIG).", Accent);
+                return;
+            }
+            if (Hit(mouseX, mouseY, mainX + mainW - 144, cfgY + 8, 132, 24))
+            {
+                focusedField = FieldNone;
+                SaveAndApplyConfiguration();
                 return;
             }
 
-            // Button 4: REFRESH
-            if (Hit(mouseX, mouseY, wx + 450, btnY, 114, 28))
+            int colW = (mainW - 36) / 2;
+            int fRow1Y = cfgY + 42;
+            int fRow2Y = cfgY + 74;
+            if (Hit(mouseX, mouseY, mainX + 12, fRow1Y, colW, 24)) { editUseDhcp = false; focusedField = FieldIp; return; }
+            if (Hit(mouseX, mouseY, mainX + 24 + colW, fRow1Y, colW, 24)) { editUseDhcp = false; focusedField = FieldMask; return; }
+            if (Hit(mouseX, mouseY, mainX + 12, fRow2Y, colW, 24)) { editUseDhcp = false; focusedField = FieldGateway; return; }
+            if (Hit(mouseX, mouseY, mainX + 24 + colW, fRow2Y, colW, 24)) { editUseDhcp = false; focusedField = FieldDns; return; }
+
+            // 4. Diagnostics card (Target input + GW/GITHUB presets + PING + DNS LOOKUP)
+            int diagY = cfgY + 116;
+            int targetW = Math.Max(140, mainW - 280);
+            if (Hit(mouseX, mouseY, mainX + 12, diagY + 26, targetW, 24))
             {
-                RefreshSnapshot();
-                statusLine = "Interface snapshot refreshed.";
-                statusColor = Accent;
+                focusedField = FieldDiagTarget;
+                return;
+            }
+            int dx = mainX + 20 + targetW;
+            if (Hit(mouseX, mouseY, dx, diagY + 26, 42, 24))
+            {
+                NetworkDeviceInfo dev = GetSelectedDevice();
+                diagTarget = (dev != null && !string.IsNullOrEmpty(dev.DefaultGateway) && dev.DefaultGateway != "0.0.0.0")
+                    ? dev.DefaultGateway : "10.0.2.2";
+                return;
+            }
+            if (Hit(mouseX, mouseY, dx + 48, diagY + 26, 62, 24))
+            {
+                diagTarget = "github.com";
+                return;
+            }
+            if (Hit(mouseX, mouseY, dx + 116, diagY + 26, 62, 24))
+            {
+                focusedField = FieldNone;
+                RunPingAsync();
+                return;
+            }
+            if (Hit(mouseX, mouseY, dx + 184, diagY + 26, 76, 24))
+            {
+                focusedField = FieldNone;
+                RunDnsLookupAsync();
+                return;
+            }
+
+            focusedField = FieldNone;
+        }
+
+        private bool RequireRootUi(string actionName)
+        {
+            if (SecurityContext.IsAuthenticated && SecurityContext.CurrentUid == 0)
+                return true;
+            SetStatus("Root privileges required to " + actionName + ".", Danger);
+            try { NotificationService.Post(NotificationKind.Warning, "NETWORK", "Permission Denied", "Root privileges required to " + actionName + "."); } catch { }
+            return false;
+        }
+
+        private void SaveAndApplyConfiguration()
+        {
+            if (!RequireRootUi("save network configuration"))
+                return;
+
+            if (editUseDhcp)
+            {
+                SystemSettings.SetNetworkModeDhcp(true);
+                SetStatus("Saved DHCP mode to /etc/zonderq/settings.conf. Acquiring lease...", Accent);
+                RunConnectAsync();
+                return;
+            }
+
+            if (!NetworkValidation.IsValidContiguousSubnetMask(editMask, out _))
+            {
+                SetStatus("Invalid subnet mask '" + editMask + "' (must be contiguous CIDR /8../30).", Danger);
+                return;
+            }
+            if (!NetworkValidation.IsValidUnicastHostIpv4(editIp, editMask))
+            {
+                SetStatus("Invalid static IPv4 host address '" + editIp + "' for mask '" + editMask + "'.", Danger);
+                return;
+            }
+            if (!NetworkValidation.IsGatewayReachableOnSubnet(editIp, editMask, editGateway))
+            {
+                SetStatus("Gateway '" + editGateway + "' is not reachable on subnet " + NetworkValidation.FormatNetworkCidr(editIp, editMask) + ".", Danger);
+                return;
+            }
+            if (!NetworkValidation.TryParseIpv4UInt32(editDns, out _))
+            {
+                SetStatus("Invalid DNS server IPv4 address '" + editDns + "'.", Danger);
+                return;
+            }
+
+            if (!SystemSettings.SetStaticNetwork(editIp, editMask, editGateway, editDns))
+            {
+                SetStatus("Failed to save static IPv4 configuration to /etc/zonderq/settings.conf.", Danger);
+                return;
+            }
+
+            bool ok = Network.ConfigureStatic(editIp, editMask, editGateway, editDns);
+            RefreshSnapshot();
+            if (ok)
+            {
+                SetStatus("Static IPv4 saved & applied: " + editIp + " (GW " + editGateway + ", DNS " + editDns + ").", Good);
+                try { NotificationService.Post(NotificationKind.Success, "NETWORK", "Static IPv4 Saved", editIp + " / " + editMask); } catch { }
+            }
+            else
+            {
+                SetStatus("Saved to settings.conf, but apply failed: " + Network.LastStatusMessage, Warn);
+            }
+        }
+
+        private void RunDisconnect()
+        {
+            if (!RequireRootUi("disconnect network"))
+                return;
+            bool ok = Network.DisconnectActiveInterface();
+            RefreshSnapshot();
+            SetStatus(Network.LastStatusMessage ?? (ok ? "Disconnected." : "Disconnect failed."), ok ? Warn : Danger);
+        }
+
+        private void RunConnectAsync()
+        {
+            if (!RequireRootUi("connect network"))
+                return;
+            StartOneShotWorker("Connecting interface...", false, () =>
+            {
+                bool ok = Network.ConnectActiveInterface();
+                return (ok, Network.LastStatusMessage ?? (ok ? "Connected." : "Connect failed."), null);
+            });
+        }
+
+        private void RunRenewDhcpAsync()
+        {
+            if (!RequireRootUi("renew DHCP"))
+                return;
+            StartOneShotWorker("Renewing DHCPv4 lease...", false, () =>
+            {
+                bool ok = Network.RenewDhcp();
+                return (ok, Network.LastStatusMessage ?? (ok ? "DHCP lease renewed." : "DHCP renew failed."), null);
+            });
+        }
+
+        private void RunPingAsync()
+        {
+            string target = (diagTarget ?? string.Empty).Trim();
+            if (string.IsNullOrEmpty(target))
+            {
+                diagOutput = "Enter a target IPv4 address or hostname for Ping.";
+                diagColor = Warn;
+                return;
+            }
+            StartOneShotWorker("Pinging " + target + "...", true, () =>
+            {
+                bool ok = Network.TryPingSingleOrMulti(target, 2, 2500, out string ip, out int sent, out int rec,
+                    out int minMs, out int maxMs, out int avgMs, out string err);
+                string diag = ok
+                    ? ("PING OK " + target + " (" + ip + "): " + rec + "/" + sent + " replies, rtt min/avg/max = " + minMs + "/" + avgMs + "/" + maxMs + " ms")
+                    : ("PING FAIL (" + target + "): " + err);
+                return (ok, ok ? "Ping succeeded." : ("Ping failed: " + err), diag);
+            });
+        }
+
+        private void RunDnsLookupAsync()
+        {
+            string target = (diagTarget ?? string.Empty).Trim();
+            if (string.IsNullOrEmpty(target))
+            {
+                diagOutput = "Enter a domain name for DNS Lookup.";
+                diagColor = Warn;
+                return;
+            }
+            StartOneShotWorker("Resolving DNS for " + target + "...", true, () =>
+            {
+                bool ok = Network.TryNslookup(target, null, 3500, false, out string ip, out string server,
+                    out bool cached, out int ms, out string err);
+                string diag = ok
+                    ? ("DNS OK: " + target + " -> " + ip + " (srv " + server + ", " + ms + " ms, " + (cached ? "cached" : "live") + ")")
+                    : ("DNS FAIL (" + target + "): " + err);
+                return (ok, ok ? "DNS lookup succeeded." : ("DNS failed: " + err), diag);
+            });
+        }
+
+        private void StartOneShotWorker(string pendingMessage, bool isDiag, Func<(bool ok, string status, string diag)> work)
+        {
+            if (Interlocked.CompareExchange(ref asyncJobInFlight, 1, 0) != 0)
+            {
+                SetStatus("Another network operation is already in progress...", Warn);
+                return;
+            }
+            SetStatus(pendingMessage, Accent);
+            if (isDiag)
+            {
+                diagOutput = pendingMessage;
+                diagColor = Accent;
+            }
+            try
+            {
+                var thread = new Thread(() =>
+                {
+                    try
+                    {
+                        var res = work();
+                        asyncLastOk = res.ok;
+                        asyncLastStatus = res.status;
+                        asyncLastDiag = res.diag;
+                        asyncUpdateDiag = isDiag;
+                    }
+                    catch (Exception ex)
+                    {
+                        asyncLastOk = false;
+                        asyncLastStatus = "Network error: " + ex.Message;
+                        asyncLastDiag = isDiag ? ("Error: " + ex.Message) : null;
+                        asyncUpdateDiag = isDiag;
+                    }
+                    finally
+                    {
+                        asyncSnapshotDirty = true;
+                        Interlocked.Exchange(ref asyncJobInFlight, 0);
+                    }
+                });
+                thread.IsBackground = true;
+                thread.Name = "net-mgr-op";
+                thread.Start();
+            }
+            catch (Exception ex)
+            {
+                Interlocked.Exchange(ref asyncJobInFlight, 0);
+                SetStatus("Could not start network task: " + ex.Message, Danger);
             }
         }
 
@@ -224,64 +536,209 @@ namespace ZonderqOS.GUI.Apps
             if (Window == null || !Window.Visible || Window.IsMinimized)
                 return;
 
-            if (dhcpSnapshotDirty)
+            if (asyncSnapshotDirty)
             {
-                dhcpSnapshotDirty = false;
+                asyncSnapshotDirty = false;
                 RefreshSnapshot();
-                statusLine = dhcpLastMessage ?? Network.LastStatusMessage ?? "Ready";
-                statusColor = dhcpLastOk ? Good : Danger;
+                SetStatus(asyncLastStatus ?? Network.LastStatusMessage ?? "Ready", asyncLastOk ? Good : Danger);
+                if (asyncUpdateDiag && !string.IsNullOrEmpty(asyncLastDiag))
+                {
+                    diagOutput = asyncLastDiag;
+                    diagColor = asyncLastOk ? Good : Danger;
+                }
             }
 
             base.Render(canvas);
-            int wx = Window.X;
-            int wy = Window.Y + HeaderHeight;
-            int ww = Window.Width;
-            int wh = Window.Height - HeaderHeight;
 
-            canvas.DrawFilledRectangle(Surface, wx + 1, wy, ww - 2, wh - 1);
+            GetLayout(out int sideX, out int sideY, out int sideW, out int sideH,
+                      out int mainX, out int mainY, out int mainW, out int mainH);
 
-            // Status Banner
-            canvas.DrawFilledRectangle(Panel, wx + 16, wy + 12, ww - 32, 42);
-            canvas.DrawRectangle(isOnline ? Good : Border, wx + 16, wy + 12, ww - 32, 42);
-            SmallTextRenderer.Draw(canvas, isOnline ? "NETWORK ONLINE (TLS 1.2/1.3 OTA READY)" : "NETWORK OFFLINE",
-                wx + 28, wy + 22, isOnline ? Good : Warn);
-            SmallTextRenderer.DrawClipped(canvas, adapterName, wx + 28, wy + 38, ww - 56, Muted);
+            int clientTop = Window.Y + HeaderHeight;
+            int clientH = Math.Max(1, Window.Height - HeaderHeight - 1);
+            canvas.DrawFilledRectangle(Surface, Window.X + 1, clientTop, Window.Width - 2, clientH);
+            canvas.DrawFilledRectangle(SidebarBg, sideX, sideY, sideW, sideH);
+            canvas.DrawLine(Border, sideX + sideW, sideY, sideX + sideW, sideY + sideH);
 
-            // Details Card
-            canvas.DrawFilledRectangle(Panel, wx + 16, wy + 64, ww - 32, 214);
-            canvas.DrawRectangle(Border, wx + 16, wy + 64, ww - 32, 214);
+            // Left panel: Detected Interfaces
+            UiTypography.Subheading(canvas, "Interfaces", sideX + 12, sideY + 8, sideW - 24, TextColor, SidebarBg);
+            int itemY = sideY + 34;
+            if (interfaceSnapshot.Count == 0)
+            {
+                SmallTextRenderer.DrawClipped(canvas, "No PCI/USB NIC detected", sideX + 12, itemY + 6, sideW - 24, Muted);
+            }
+            else
+            {
+                for (int i = 0; i < interfaceSnapshot.Count && i < 6; i++)
+                {
+                    NetworkDeviceInfo d = interfaceSnapshot[i];
+                    bool sel = i == selectedInterfaceIndex;
+                    Color bg = sel ? SystemTheme.SurfaceSelected : Panel;
+                    Color edge = sel ? Accent : Border;
+                    UiPainter.RoundedPanel(canvas, sideX + 8, itemY, sideW - 16, 66, 6, bg, edge);
+                    if (sel)
+                        canvas.DrawFilledRectangle(Accent, sideX + 8, itemY + 6, 3, 54);
 
-            DrawRow(canvas, wx + 28, wy + 76, "MAC ADDRESS:", macText);
-            DrawRow(canvas, wx + 28, wy + 100, "LINK STATE:", linkText);
-            DrawRow(canvas, wx + 28, wy + 124, "IPv4 ADDRESS:", ipText);
-            DrawRow(canvas, wx + 28, wy + 148, "SUBNET MASK:", maskText);
-            DrawRow(canvas, wx + 28, wy + 172, "GATEWAY:", gwText);
-            DrawRow(canvas, wx + 28, wy + 196, "DNS SERVER:", dnsText);
-            DrawRow(canvas, wx + 28, wy + 220, "DHCP LEASE:", dhcpLeaseText);
-            DrawRow(canvas, wx + 28, wy + 244, "TRAFFIC:", trafficText);
+                    Color badgeCol = !d.DriverSupported ? Warn
+                        : (d.Ready && d.LinkUp && d.IpAddress != "0.0.0.0" ? Good : Danger);
+                    canvas.DrawFilledRectangle(badgeCol, sideX + 16, itemY + 12, 6, 6);
+                    SmallTextRenderer.DrawClipped(canvas, d.Name + " (" + d.PciAddress + ")", sideX + 28, itemY + 9, sideW - 44, TextColor);
+                    SmallTextRenderer.DrawClipped(canvas, d.HardwareModel, sideX + 16, itemY + 27, sideW - 32, Muted);
+                    SmallTextRenderer.DrawClipped(canvas, d.StatusLabel, sideX + 16, itemY + 45, sideW - 32, badgeCol);
+                    itemY += 72;
+                }
+            }
 
-            // Action Buttons
-            int btnY = wy + 290;
-            DrawButton(canvas, wx + 16, btnY, 130, 28, "RENEW DHCP", Accent);
-            DrawButton(canvas, wx + 154, btnY, 120, 28, "RELEASE DHCP", Panel);
-            DrawButton(canvas, wx + 282, btnY, 160, 28, "TEST DNS (GITHUB)", Panel);
-            DrawButton(canvas, wx + 450, btnY, 114, 28, "REFRESH", Panel);
+            // Right panel: Selected Interface Live Details
+            NetworkDeviceInfo dev = GetSelectedDevice();
+            bool online = dev != null && dev.DriverSupported && dev.Ready && dev.LinkUp && dev.IpAddress != "0.0.0.0";
+            UiPainter.RoundedPanel(canvas, mainX, mainY, mainW, 176, 6, Panel, online ? Good : Border);
+            if (dev == null)
+            {
+                SmallTextRenderer.Draw(canvas, "STATUS: DISCONNECTED (NO ADAPTER DETECTED)", mainX + 12, mainY + 12, Warn);
+                SmallTextRenderer.DrawClipped(canvas, "Supported: Intel E1000E, VirtIO-Net, USB Tethering (RNDIS/CDC-ECM/CDC-NCM)", mainX + 12, mainY + 34, mainW - 24, Muted);
+            }
+            else
+            {
+                string hdr = !dev.DriverSupported
+                    ? ("UNSUPPORTED DRIVER - " + dev.HardwareModel + " [" + dev.VendorDeviceId + "]")
+                    : ((online ? "CONNECTED" : "DISCONNECTED") + " - " + dev.Name + " (" + dev.HardwareModel + ")");
+                SmallTextRenderer.DrawClipped(canvas, hdr, mainX + 12, mainY + 10, mainW - 24,
+                    !dev.DriverSupported ? Warn : (online ? Good : Danger));
 
-            // Status Footer
-            SmallTextRenderer.DrawClipped(canvas, statusLine, wx + 16, wy + 330, ww - 32, statusColor);
+                int col2X = mainX + mainW / 2;
+                DrawKv(canvas, mainX + 12, mainY + 32, "MAC:", dev.MacAddress, col2X - mainX - 20);
+                DrawKv(canvas, col2X, mainY + 32, "LINK:", dev.DriverSupported ? (dev.LinkUp ? "UP (READY)" : "DOWN") : "NO DRIVER", mainW / 2 - 16);
+
+                DrawKv(canvas, mainX + 12, mainY + 52, "IPv4:", dev.IpAddress, col2X - mainX - 20);
+                DrawKv(canvas, col2X, mainY + 52, "MASK:", dev.SubnetMask, mainW / 2 - 16);
+
+                DrawKv(canvas, mainX + 12, mainY + 72, "GATEWAY:", dev.DefaultGateway, col2X - mainX - 20);
+                DrawKv(canvas, col2X, mainY + 72, "DNS:", dev.DnsServer, mainW / 2 - 16);
+
+                string dhcpTxt = !dev.DriverSupported ? "N/A (PCI card has no bound Cosmos driver)"
+                    : (dev.DhcpEnabled
+                        ? (dev.DhcpLeaseSeconds > 0 ? ("DHCP Active (" + dev.DhcpRemainingSeconds + "s / " + dev.DhcpLeaseSeconds + "s, srv " + dev.DhcpServer + ")") : "DHCP (No Lease)")
+                        : "Static IPv4");
+                DrawKv(canvas, mainX + 12, mainY + 94, "MODE:", dhcpTxt, mainW - 24);
+                DrawKv(canvas, mainX + 12, mainY + 116, "BUS/ID:", dev.PciAddress + " [" + dev.VendorDeviceId + "] " + dev.InterfaceKind, mainW - 24);
+
+                string traffic = Network.FormatTrafficCounters(dev.RxPackets, dev.RxBytes, dev.RxErrors, dev.TxPackets, dev.TxBytes, dev.TxErrors);
+                DrawKv(canvas, mainX + 12, mainY + 140, "TRAFFIC:", traffic, mainW - 24);
+            }
+
+            // Action Bar: Connect / Disconnect / Renew DHCP / Refresh
+            int actionY = mainY + 186;
+            int btnGap = 8;
+            int btnW = (mainW - 3 * btnGap) / 4;
+            DrawBtn(canvas, mainX, actionY, btnW, 28, "CONNECT", Accent);
+            DrawBtn(canvas, mainX + (btnW + btnGap), actionY, btnW, 28, "DISCONNECT", Panel);
+            DrawBtn(canvas, mainX + 2 * (btnW + btnGap), actionY, btnW, 28, "RENEW DHCP", Panel);
+            DrawBtn(canvas, mainX + 3 * (btnW + btnGap), actionY, btnW, 28, "REFRESH (F5)", Panel);
+
+            // IPv4 Config Card (DHCP / Static Editor + Save)
+            int cfgY = mainY + 224;
+            UiPainter.RoundedPanel(canvas, mainX, cfgY, mainW, 108, 6, Panel, Border);
+            DrawBtn(canvas, mainX + 12, cfgY + 8, 170, 24, editUseDhcp ? "MODE: DHCP (AUTO)" : "MODE: STATIC IPv4", Accent);
+            DrawBtn(canvas, mainX + mainW - 144, cfgY + 8, 132, 24, "SAVE CONFIG", Good);
+
+            int colW = (mainW - 36) / 2;
+            DrawInputField(canvas, mainX + 12, cfgY + 42, colW, 24, "IP:", editIp, focusedField == FieldIp, editUseDhcp);
+            DrawInputField(canvas, mainX + 24 + colW, cfgY + 42, colW, 24, "MASK:", editMask, focusedField == FieldMask, editUseDhcp);
+            DrawInputField(canvas, mainX + 12, cfgY + 74, colW, 24, "GW:", editGateway, focusedField == FieldGateway, editUseDhcp);
+            DrawInputField(canvas, mainX + 24 + colW, cfgY + 74, colW, 24, "DNS:", editDns, focusedField == FieldDns, editUseDhcp);
+
+            // Diagnostics Card (Ping + DNS Lookup)
+            int diagY = cfgY + 116;
+            int diagH = Math.Max(78, mainH - (diagY - mainY) - 34);
+            UiPainter.RoundedPanel(canvas, mainX, diagY, mainW, diagH, 6, Panel, Border);
+            SmallTextRenderer.Draw(canvas, "NETWORK DIAGNOSTICS (PING & DNS LOOKUP)", mainX + 12, diagY + 8, Muted);
+
+            int targetW = Math.Max(140, mainW - 280);
+            DrawInputField(canvas, mainX + 12, diagY + 26, targetW, 24, "HOST:", diagTarget, focusedField == FieldDiagTarget, false);
+            int dx = mainX + 20 + targetW;
+            DrawBtn(canvas, dx, diagY + 26, 42, 24, "GW", Surface);
+            DrawBtn(canvas, dx + 48, diagY + 26, 62, 24, "GITHUB", Surface);
+            DrawBtn(canvas, dx + 116, diagY + 26, 62, 24, "PING", Accent);
+            DrawBtn(canvas, dx + 184, diagY + 26, 76, 24, "DNS", Accent);
+            SmallTextRenderer.DrawClipped(canvas, diagOutput, mainX + 12, diagY + 58, mainW - 24, diagColor);
+
+            // Status Bar
+            int statusY = Window.Y + Window.Height - 30;
+            UiPainter.RoundedPanel(canvas, mainX, statusY, mainW, 22, 4, Surface, Border);
+            SmallTextRenderer.DrawClipped(canvas, statusLine, mainX + 10, statusY + 6, mainW - 20, statusColor);
         }
 
-        private static void DrawRow(Canvas canvas, int x, int y, string label, string value)
+        private void GetLayout(out int sideX, out int sideY, out int sideW, out int sideH,
+            out int mainX, out int mainY, out int mainW, out int mainH)
+        {
+            sideX = Window.X + 1;
+            sideY = Window.Y + HeaderHeight;
+            sideW = Math.Min(230, Math.Max(170, Window.Width / 4));
+            sideH = Math.Max(1, Window.Height - HeaderHeight - 1);
+            mainX = sideX + sideW + 12;
+            mainY = sideY + 10;
+            mainW = Math.Max(320, Window.Width - sideW - 26);
+            mainH = Math.Max(200, sideH - 14);
+        }
+
+        private void DrawKv(Canvas canvas, int x, int y, string label, string val, int maxW)
         {
             SmallTextRenderer.Draw(canvas, label, x, y, Muted);
-            SmallTextRenderer.DrawClipped(canvas, value, x + 150, y, 340, TextColor);
+            SmallTextRenderer.DrawClipped(canvas, val ?? "--", x + 68, y, Math.Max(24, maxW - 70), TextColor);
         }
 
-        private static void DrawButton(Canvas canvas, int x, int y, int w, int h, string text, Color bg)
+        private void DrawBtn(Canvas canvas, int x, int y, int w, int h, string label, Color bg)
         {
-            canvas.DrawFilledRectangle(bg, x, y, w, h);
-            canvas.DrawRectangle(Border, x, y, w, h);
-            SmallTextRenderer.DrawClipped(canvas, text, x + 10, y + 10, w - 20, TextColor);
+            UiPainter.RoundedPanel(canvas, x, y, w, h, 4, bg, Border);
+            SmallTextRenderer.DrawClipped(canvas, label, x + 8, y + (h - 8) / 2, Math.Max(10, w - 16), TextColor);
+        }
+
+        private void DrawInputField(Canvas canvas, int x, int y, int w, int h, string label, string val, bool focused, bool dimmed)
+        {
+            Color bg = dimmed ? Surface : SystemTheme.ButtonBackground;
+            Color edge = focused ? Accent : Border;
+            UiPainter.RoundedPanel(canvas, x, y, w, h, 4, bg, edge);
+            SmallTextRenderer.Draw(canvas, label, x + 6, y + 8, Muted);
+            string display = (val ?? string.Empty) + (focused ? "_" : string.Empty);
+            SmallTextRenderer.DrawClipped(canvas, display, x + 48, y + 8, Math.Max(16, w - 54), dimmed ? Muted : TextColor);
+        }
+
+        private string GetFieldValue(int field)
+        {
+            switch (field)
+            {
+                case FieldIp: return editIp;
+                case FieldMask: return editMask;
+                case FieldGateway: return editGateway;
+                case FieldDns: return editDns;
+                case FieldDiagTarget: return diagTarget;
+                default: return string.Empty;
+            }
+        }
+
+        private void SetFieldValue(int field, string value)
+        {
+            switch (field)
+            {
+                case FieldIp: editIp = value; break;
+                case FieldMask: editMask = value; break;
+                case FieldGateway: editGateway = value; break;
+                case FieldDns: editDns = value; break;
+                case FieldDiagTarget: diagTarget = value; break;
+            }
+        }
+
+        private static string TrimLastChar(string s)
+        {
+            if (string.IsNullOrEmpty(s))
+                return string.Empty;
+            return s.Substring(0, s.Length - 1);
+        }
+
+        private void SetStatus(string msg, Color color)
+        {
+            statusLine = string.IsNullOrEmpty(msg) ? "Ready" : msg;
+            statusColor = color;
         }
 
         private static bool Hit(int mx, int my, int x, int y, int w, int h)

@@ -58,6 +58,8 @@ namespace ZonderqOS.SystemCore
                 return "Intel 82540EM E1000 Ethernet (QEMU; driver not loaded)";
             if (vendor == 0x8086 && device == 0x10D3)
                 return "Intel 82574L E1000E Ethernet (QEMU; driver not loaded)";
+            if (vendor == 0x1AF4 && (device == 0x1000 || device == 0x1041))
+                return "Red Hat VirtIO-Net Ethernet (QEMU)";
             if (subclass == 0x00)
                 return "Ethernet controller (driver not loaded)";
             if (subclass == 0x80)

@@ -88,17 +88,21 @@ namespace ZonderqOS.GUI.Apps
             {
                 if (viewMode == 0)
                 {
-                    int count = global::ZonderqOS.Network.Devices.Count;
-                    for (int i = 0; i < count && itemCount < MaxItems; i++)
+                    global::ZonderqOS.Network.Refresh();
+                    var allNics = global::ZonderqOS.Network.AllDetectedInterfaces;
+                    for (int i = 0; i < allNics.Count && itemCount < MaxItems; i++)
                     {
-                        var device = global::ZonderqOS.Network.Devices[i];
+                        var device = allNics[i];
                         if (device == null)
                             continue;
 
-                        names[itemCount] = device.Name;
-                        descriptions[itemCount] = "MAC " + device.MacAddress + " | " + global::ZonderqOS.Network.GetTrafficCountersSummary();
+                        names[itemCount] = device.Name + " (" + device.HardwareModel + ")";
+                        descriptions[itemCount] = device.DriverSupported
+                            ? ("MAC " + device.MacAddress + " | IP " + device.IpAddress + " | " + global::ZonderqOS.Network.GetTrafficCountersSummary())
+                            : ("PCI " + device.PciAddress + " [" + device.VendorDeviceId + "] | No Cosmos 3.0.99 driver bound");
                         bool active = device == global::ZonderqOS.Network.ActiveDevice;
-                        values[itemCount] = active ? "ACTIVE" : device.LinkUp ? "LINK UP" : device.Ready ? "READY" : "OFFLINE";
+                        values[itemCount] = !device.DriverSupported ? "NO DRIVER"
+                            : (active ? "ACTIVE" : device.LinkUp ? "LINK UP" : device.Ready ? "READY" : "OFFLINE");
                         if (active)
                             selectedIndex = itemCount;
                         itemCount++;

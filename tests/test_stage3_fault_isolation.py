@@ -46,6 +46,26 @@ class Stage3FaultIsolationTests(unittest.TestCase):
         self.assertIn("existing.Window.RestoreFromMinimized();", settings_body)
         self.assertIn("applicationManager.Activate(existing);", settings_body)
 
+    def test_app_launch_failure_is_isolated_and_logged(self):
+        app_reg = (ROOT / "source/GUI/Application/AppRegistry.cs").read_text(encoding="utf-8")
+        self.assertIn("APP-LAUNCH", app_reg)
+        self.assertIn("APP LAUNCH FAILED", app_reg)
+        self.assertIn("NotificationService.Post(", app_reg)
+        self.assertIn("HandleApplicationFault(application, \"Launch\", ex);", APP_MGR)
+        self.assertIn("() => captured.Launch()", GUI_MGR)
+        self.assertIn("() => capturedShortcut.Launch()", GUI_MGR)
+
+    def test_settings_and_updater_recover_and_log_errors(self):
+        settings = (ROOT / "source/Core/SystemSettings.cs").read_text(encoding="utf-8")
+        updater = (ROOT / "source/Core/Updates/UpdateManager.cs").read_text(encoding="utf-8")
+        boot = (ROOT / "source/Core/Updates/BootSlotManager.cs").read_text(encoding="utf-8")
+
+        self.assertIn("recovering from settings.conf.bak", settings)
+        self.assertIn("malformedLines", settings)
+        self.assertIn("HasValidElfHeaderFile(sourceKernelPath)", boot)
+        self.assertIn("HasSufficientFreeDiskSpace(", boot)
+        self.assertIn("RecoverBootConfigsAfterCrash()", boot)
+
 
 if __name__ == "__main__":
     unittest.main()

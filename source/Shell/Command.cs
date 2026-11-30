@@ -60,8 +60,9 @@ namespace ZonderqOS
             Register(new CmdNeofetch()); Register(new CmdMatrix());
             Register(new CmdSysbench()); Register(new CmdInstall()); Register(new CmdDualBoot());
 #if !ZONDERQ_NETWORK_DISABLED
-            Register(new CmdNetwork()); Register(new CmdIp());
-            Register(new CmdPing()); Register(new CmdDns());
+            Register(new CmdNetwork()); Register(new CmdIp()); Register(new CmdIpConfig());
+            Register(new CmdPing()); Register(new CmdDns()); Register(new CmdNsLookup());
+            Register(new CmdNetstat()); Register(new CmdRoute()); Register(new CmdDhcp());
             Register(new CmdHttpGet());
 #endif
             _initialized = true;

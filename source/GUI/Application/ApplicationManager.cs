@@ -87,7 +87,14 @@ namespace ZonderqOS.GUI.Apps
             // taskbar pagination and Alt+Tab ordering.
             if (!applications.Contains(application))
                 applications.Add(application);
-            Activate(application);
+            try
+            {
+                Activate(application);
+            }
+            catch (System.Exception ex)
+            {
+                HandleApplicationFault(application, "Launch", ex);
+            }
         }
 
         public void Activate(Application application)

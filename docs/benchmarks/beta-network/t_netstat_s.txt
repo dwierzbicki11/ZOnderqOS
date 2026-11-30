@@ -1,0 +1,8 @@
+=== ZonderqOS Network Protocol & Interface Statistics ===
+  Ethernet/L2 : RX: 5 pkts (1 KiB, 0 err) | TX: 5 pkts (902 B, 0 err)
+  DHCPv4      : discover=1 offer=1 request=1 ack=1 nak=0 renew=0 release=0 timeout=0
+  ICMP Echo   : tx=2 rx=2 timeouts=0
+  UDP         : tx=0
+  DNS         : queries=1 cache_hits=1 failures=0 cached=1/32
+  TCP         : connect_ok=0 connect_fail=0
+  TX/RX Proof : VERIFIED_BIDIRECTIONAL_FRAMES
