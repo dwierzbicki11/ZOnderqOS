@@ -3145,8 +3145,8 @@ namespace ZonderqOS.GUI.Apps
             int footerX = X + 4;
             int footerW = Width - 8;
 
-            canvas.DrawFilledRectangle(Color.FromArgb(24, 29, 35), footerX, footerY, footerW, FileManagerApp.FooterHeight);
-            canvas.DrawLine(Color.FromArgb(72, 84, 96), footerX, footerY, footerX + footerW, footerY);
+            canvas.DrawFilledRectangle(SystemTheme.SurfaceElevated, footerX, footerY, footerW, FileManagerApp.FooterHeight);
+            canvas.DrawLine(SystemTheme.Border, footerX, footerY, footerX + footerW, footerY);
 
             string hint = Width >= 760
                 ? "CTRL+C COPY   CTRL+X CUT   CTRL+V PASTE   F5 REFRESH"
@@ -3207,10 +3207,8 @@ namespace ZonderqOS.GUI.Apps
 
                 if (index == app.SelectedIndex)
                 {
-                    canvas.DrawFilledRectangle(Color.FromArgb(41, 66, 87), tileX, tileY,
-                        tileWidth, visibleTileHeight);
-                    canvas.DrawRectangle(Accent, tileX, tileY,
-                        tileWidth, visibleTileHeight);
+                    UiPainter.RoundedPanel(canvas, tileX, tileY, tileWidth, visibleTileHeight,
+                        UiMetrics.TileRadius, SystemTheme.SurfaceSelected, SystemTheme.AccentBorder);
                     canvas.DrawFilledRectangle(Accent, tileX, tileY, Math.Min(3, tileWidth), visibleTileHeight);
                 }
 
@@ -3232,7 +3230,8 @@ namespace ZonderqOS.GUI.Apps
                 else
                 {
                     int iconX = tileX + (tileWidth - iconSize) / 2;
-                    canvas.DrawFilledRectangle(Color.FromArgb(34, 40, 47), iconX - 5, tileY + 3, iconSize + 10, iconSize + 8);
+                    UiPainter.RoundedFill(canvas, iconX - 5, tileY + 3, iconSize + 10,
+                        iconSize + 8, UiMetrics.TileRadius, SystemTheme.IconPlate);
                     IconManager.DrawScaled(canvas, ResolveEntryIcon(entry),
                         iconX, tileY + 7, iconSize, iconSize);
 
@@ -3324,7 +3323,7 @@ namespace ZonderqOS.GUI.Apps
             DrawMenuItem(canvas, "Copy", "Ctrl+C", x, y + 0 * rowHeight, selected, 0);
             DrawMenuItem(canvas, "Cut", "Ctrl+X", x, y + 1 * rowHeight, selected, 1);
             DrawMenuItem(canvas, "Paste", "Ctrl+V", x, y + 2 * rowHeight, canEdit && FileClipboard.HasItem, 2);
-            canvas.DrawLine(Color.FromArgb(63, 73, 84), x + 8, y + 3 * rowHeight,
+            canvas.DrawLine(SystemTheme.Border, x + 8, y + 3 * rowHeight,
                 x + menuWidth - 8, y + 3 * rowHeight);
             DrawMenuItem(canvas, "New file", "", x, y + 3 * rowHeight, canEdit, 3);
             DrawMenuItem(canvas, "New folder", "", x, y + 4 * rowHeight, canEdit, 4);
@@ -3335,10 +3334,11 @@ namespace ZonderqOS.GUI.Apps
         private void DrawMenuItem(Canvas canvas, string text, string shortcut, int x, int y, bool enabled, int index)
         {
             if (enabled && app.ContextMenuSelection == index)
-                canvas.DrawFilledRectangle(Color.FromArgb(53, 78, 99),
-                    x + 4, y + 1, Math.Max(1, app.ContextMenuWidthForView - 8),
-                    Math.Max(1, app.ContextMenuItemHeightForView - 2));
-            Color color = enabled ? MainText : Color.FromArgb(91, 103, 114);
+                UiPainter.RoundedFill(canvas, x + 4, y + 1,
+                    Math.Max(1, app.ContextMenuWidthForView - 8),
+                    Math.Max(1, app.ContextMenuItemHeightForView - 2),
+                    UiMetrics.TileRadius, SystemTheme.SurfaceHover);
+            Color color = enabled ? MainText : UiPalette.DisabledText;
             int menuWidth = app.ContextMenuWidthForView;
             int textOffset = Math.Max(0, (app.ContextMenuItemHeightForView - 9) / 2);
             // At 24-159px there is no room for shortcut labels. Clip the
@@ -3354,7 +3354,7 @@ namespace ZonderqOS.GUI.Apps
             if (showShortcut)
                 SmallTextRenderer.Draw(canvas, shortcut,
                     x + menuWidth - shortcutWidth - 10, y + textOffset,
-                    enabled ? SecondaryText : Color.FromArgb(75, 86, 96));
+                    enabled ? SecondaryText : UiPalette.DisabledText);
         }
 
         private void Dialog(Canvas canvas)
@@ -3375,13 +3375,13 @@ namespace ZonderqOS.GUI.Apps
             int x = X + (Width - width) / 2;
             int y = Y + (Height - height) / 2;
 
-            canvas.DrawFilledRectangle(Color.FromArgb(20, 24, 29), x + 4, y + 4, width, height);
-            canvas.DrawFilledRectangle(Color.FromArgb(38, 44, 51), x, y, width, height);
-            canvas.DrawRectangle(Accent, x, y, width, height);
+            UiPainter.Shadow(canvas, x, y, width, height, UiMetrics.MenuRadius);
+            UiPainter.RoundedPanel(canvas, x, y, width, height, UiMetrics.MenuRadius,
+                SystemTheme.SurfaceElevated, Accent);
 
             string title = app.DialogMode == 1 ? "New file" : (app.DialogMode == 2 ? "New folder" : "Rename item");
             SmallTextRenderer.DrawClipped(canvas, title, x + 12, y + 12,
-                width - 24, Color.FromArgb(235, 239, 243));
+                width - 24, MainText);
 
             // Compact the input field vertically; omit it rather than draw
             // beyond the client when the framebuffer is extremely short.
@@ -3389,15 +3389,12 @@ namespace ZonderqOS.GUI.Apps
             int fieldHeight = Math.Min(30, Math.Max(0, height - (fieldY - y) - 8));
             if (width >= 48 && fieldHeight >= 18)
             {
-                canvas.DrawFilledRectangle(Color.FromArgb(26, 31, 37),
-                    x + 12, fieldY, width - 24, fieldHeight);
-                canvas.DrawRectangle(Color.FromArgb(83, 96, 110),
-                    x + 12, fieldY, width - 24, fieldHeight);
+                UiPainter.Input(canvas, x + 12, fieldY, width - 24, fieldHeight, true);
                 string dialogName = app.DialogName ?? string.Empty;
                 int textX = x + 18;
                 int textY = fieldY + Math.Min(12, fieldHeight - 9);
                 int maxTextWidth = width - 36;
-                Color textColor = Color.FromArgb(226, 232, 238);
+                Color textColor = MainText;
                 SmallTextRenderer.DrawClipped(canvas, dialogName,
                     textX, textY, maxTextWidth, textColor);
                 int caretX = textX + (dialogName.Length > 0 ? SmallTextRenderer.Width(dialogName) + 1 : 0);
@@ -3437,10 +3434,10 @@ namespace ZonderqOS.GUI.Apps
 
         private static void DrawChip(Canvas canvas, int x, int y, int w, int h, string text, bool enabled)
         {
-            Color bg = enabled ? Color.FromArgb(38, 52, 66) : Color.FromArgb(26, 31, 38);
-            Color fg = enabled ? Color.WhiteSmoke : Color.FromArgb(95, 108, 120);
-            canvas.DrawFilledRectangle(bg, x, y, w, h);
-            canvas.DrawRectangle(enabled ? SystemTheme.AccentBorder : Color.FromArgb(52, 62, 72), x, y, w, h);
+            Color bg = enabled ? SystemTheme.ButtonBackground : UiPalette.DisabledSurface;
+            Color fg = enabled ? SystemTheme.PrimaryText : UiPalette.DisabledText;
+            UiPainter.RoundedPanel(canvas, x, y, w, h, UiMetrics.TileRadius, bg,
+                enabled ? SystemTheme.AccentBorder : SystemTheme.Border);
             SmallTextRenderer.DrawCentered(canvas, text, x + 2, y + 6, w - 4, fg);
         }
 
@@ -3475,7 +3472,7 @@ namespace ZonderqOS.GUI.Apps
                 bool selected = index == app.SelectedIndex;
                 if (selected)
                 {
-                    canvas.DrawFilledRectangle(Color.FromArgb(41, 66, 87), x + 2, ry + 1, Math.Max(1, width - 4), rowH - 2);
+                    canvas.DrawFilledRectangle(SystemTheme.SurfaceSelected, x + 2, ry + 1, Math.Max(1, width - 4), rowH - 2);
                     canvas.DrawFilledRectangle(Accent, x + 2, ry + 1, 3, rowH - 2);
                 }
 
@@ -3498,10 +3495,10 @@ namespace ZonderqOS.GUI.Apps
             int y = Y + (Height - height) / 2;
 
             bool isDelete = app.DialogMode == 4;
-            Color borderColor = isDelete ? Color.FromArgb(215, 86, 91) : Accent;
-            canvas.DrawFilledRectangle(Color.FromArgb(18, 22, 27), x + 4, y + 4, width, height);
-            canvas.DrawFilledRectangle(Color.FromArgb(34, 40, 48), x, y, width, height);
-            canvas.DrawRectangle(borderColor, x, y, width, height);
+            Color borderColor = isDelete ? SystemTheme.Error : Accent;
+            UiPainter.Shadow(canvas, x, y, width, height, UiMetrics.MenuRadius);
+            UiPainter.RoundedPanel(canvas, x, y, width, height, UiMetrics.MenuRadius,
+                SystemTheme.SurfaceElevated, borderColor);
             canvas.DrawFilledRectangle(borderColor, x, y, width, 28);
 
             if (isDelete)
@@ -3511,7 +3508,7 @@ namespace ZonderqOS.GUI.Apps
                 SmallTextRenderer.DrawClipped(canvas, "CONFIRM PERMANENT DELETE", x + 12, y + 9, width - 24, Color.WhiteSmoke);
                 SmallTextRenderer.DrawClipped(canvas, "Delete " + itemLabel + "?", x + 14, y + 44, width - 28, MainText);
                 SmallTextRenderer.DrawClipped(canvas, "Path: " + (t?.FullPath ?? ""), x + 14, y + 68, width - 28, SecondaryText);
-                SmallTextRenderer.DrawClipped(canvas, "This action cannot be undone on FAT32.", x + 14, y + 94, width - 28, Color.FromArgb(224, 174, 76));
+                SmallTextRenderer.DrawClipped(canvas, "This action cannot be undone on FAT32.", x + 14, y + 94, width - 28, SystemTheme.Warning);
                 SmallTextRenderer.DrawClipped(canvas, "ENTER CONFIRM DELETE   ESC CANCEL", x + 14, y + height - 26, width - 28, Color.WhiteSmoke);
             }
             else
@@ -3520,7 +3517,7 @@ namespace ZonderqOS.GUI.Apps
                 SmallTextRenderer.DrawClipped(canvas, app.PropertiesLine1, x + 14, y + 44, width - 28, MainText);
                 SmallTextRenderer.DrawClipped(canvas, app.PropertiesLine2, x + 14, y + 68, width - 28, SecondaryText);
                 SmallTextRenderer.DrawClipped(canvas, app.PropertiesLine3, x + 14, y + 92, width - 28, SecondaryText);
-                SmallTextRenderer.DrawClipped(canvas, app.PropertiesLine4, x + 14, y + 116, width - 28, Color.FromArgb(143, 190, 226));
+                SmallTextRenderer.DrawClipped(canvas, app.PropertiesLine4, x + 14, y + 116, width - 28, SystemTheme.AccentHover);
                 SmallTextRenderer.DrawClipped(canvas, "ENTER / ESC CLOSE", x + 14, y + height - 26, width - 28, SecondaryText);
             }
         }
