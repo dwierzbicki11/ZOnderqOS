@@ -874,8 +874,8 @@ namespace ZonderqOS.GUI
                 StartMenuPlacement.Tool, 5, 6, true));
 
             appRegistry.Register(new AppDescriptor(
-                AppIds.DiskManager, "Disk Manager", "Disks", "Disks",
-                "Disks, partitions and VFS mount points",
+                AppIds.DiskManager, "Disk Manager", "Disk Manager", "Disk Manager",
+                "Disks, partitions, USB storage and VFS mount points",
                 AppCategory.System, IconType.DiskManager, () => LaunchDiskManager(135, 78),
                 StartMenuPlacement.Tool, 4, 7, true));
 

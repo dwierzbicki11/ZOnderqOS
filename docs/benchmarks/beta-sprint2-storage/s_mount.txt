@@ -1,0 +1,1 @@
+[VFS] [OK] Mounted partition [1] at /mnt/usb0

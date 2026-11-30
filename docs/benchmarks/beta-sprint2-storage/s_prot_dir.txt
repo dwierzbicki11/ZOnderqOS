@@ -1,0 +1,1 @@
+[SEC] [ERROR] Protected system path (rmdir blocked): Protected critical system directory: /boot

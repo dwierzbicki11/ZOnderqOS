@@ -14,6 +14,18 @@ namespace ZonderqOS.GUI
         private static bool sourceIsDirectory;
         private static bool cutMode;
 
+        public const int CopyChunkBytes = 16384;
+        public static long LastCopyBytesCompleted { get; private set; }
+        public static long LastCopyTotalBytes { get; private set; }
+        public static int LastCopyProgressPercent { get; private set; }
+        public static bool IsCopyInProgress { get; private set; }
+        public static bool CancelRequested { get; set; }
+        public static Action<long, long, int> ProgressCallback { get; set; }
+        public static Func<string, long> FreeSpaceBytesResolver { get; set; }
+        public static Func<string, bool> ReadOnlyMountChecker { get; set; }
+        public static Action<string> WriteScopeEnter { get; set; }
+        public static Action<string> WriteScopeExit { get; set; }
+
         public static bool HasItem
         {
             get { return !string.IsNullOrEmpty(sourcePath) &&
@@ -119,6 +131,13 @@ namespace ZonderqOS.GUI
                 return false;
             }
 
+            if (ReadOnlyMountChecker != null &&
+                (ReadOnlyMountChecker(destinationRoot) || (cutMode && ReadOnlyMountChecker(source))))
+            {
+                error = "Read-only storage media: write access denied";
+                return false;
+            }
+
             if (!Directory.Exists(destinationRoot))
             {
                 error = "Destination does not exist";
@@ -218,21 +237,54 @@ namespace ZonderqOS.GUI
             // A successful rename also commits the destination before
             // permission metadata is updated.
             bool preserveDestination = false;
+            long totalBytes = CalculateTotalBytes(source, sourceIsDirectory);
+            if (FreeSpaceBytesResolver != null && totalBytes > 0)
+            {
+                long freeBytes = FreeSpaceBytesResolver(destinationRoot);
+                if (freeBytes >= 0 && freeBytes < totalBytes)
+                {
+                    destinationPath = null;
+                    error = "Insufficient disk space on destination volume (required " +
+                        totalBytes + " B, available " + freeBytes + " B)";
+                    return false;
+                }
+            }
+
+            CancelRequested = false;
+            LastCopyBytesCompleted = 0;
+            LastCopyTotalBytes = totalBytes;
+            LastCopyProgressPercent = totalBytes == 0 ? 100 : 0;
+            IsCopyInProgress = true;
+            WriteScopeEnter?.Invoke(destinationRoot);
+            if (cutMode)
+                WriteScopeEnter?.Invoke(source);
+
             try
             {
                 if (cutMode)
                 {
-                    MoveItem(source, destinationPath, sourceIsDirectory, ref preserveDestination);
+                    MoveItem(source, destinationPath, sourceIsDirectory, totalBytes, ref preserveDestination);
                     PermissionManager.MovePermissionsUnder(source, destinationPath);
                     Clear();
                 }
                 else
                 {
-                    CopyItem(source, destinationPath, sourceIsDirectory);
+                    long copied = 0;
+                    CopyItem(source, destinationPath, sourceIsDirectory, totalBytes, ref copied);
+                    LastCopyBytesCompleted = totalBytes;
+                    LastCopyProgressPercent = 100;
+                    ProgressCallback?.Invoke(totalBytes, totalBytes, 100);
                     PermissionManager.CopyPermissionsUnder(source, destinationPath, user);
                 }
 
                 return true;
+            }
+            catch (OperationCanceledException)
+            {
+                TryRemoveDestination(destinationPath, sourceIsDirectory);
+                destinationPath = null;
+                error = "Copy cancelled by user; partial destination removed";
+                return false;
             }
             catch (Exception ex)
             {
@@ -254,6 +306,14 @@ namespace ZonderqOS.GUI
                     error = ex.Message;
                 }
                 return false;
+            }
+            finally
+            {
+                IsCopyInProgress = false;
+                CancelRequested = false;
+                WriteScopeExit?.Invoke(destinationRoot);
+                if (cutMode)
+                    WriteScopeExit?.Invoke(source);
             }
         }
 
@@ -312,19 +372,75 @@ namespace ZonderqOS.GUI
             }
         }
 
-        private static void CopyItem(string source, string destination, bool directory)
+        private static long CalculateTotalBytes(string path, bool directory)
         {
             if (!directory)
             {
-                File.Copy(source, destination);
+                try { return new FileInfo(path).Length; }
+                catch { return 0; }
+            }
+
+            long total = 0;
+            try
+            {
+                string[] files = Directory.GetFiles(path);
+                for (int i = 0; i < files.Length; i++)
+                {
+                    try { total += Math.Max(0L, new FileInfo(files[i]).Length); } catch { }
+                }
+
+                string[] dirs = Directory.GetDirectories(path);
+                for (int i = 0; i < dirs.Length; i++)
+                    total += CalculateTotalBytes(dirs[i], true);
+            }
+            catch { }
+            return total;
+        }
+
+        private static void CopyItem(string source, string destination, bool directory, long totalBytes, ref long copiedBytes)
+        {
+            if (!directory)
+            {
+                CopyFileChunked(source, destination, totalBytes, ref copiedBytes);
                 return;
             }
 
-            CopyDirectory(source, destination);
+            CopyDirectory(source, destination, totalBytes, ref copiedBytes);
+        }
+
+        private static void CopyFileChunked(string source, string destination, long totalBytes, ref long copiedBytes)
+        {
+            if (CancelRequested)
+                throw new OperationCanceledException("Copy cancelled by user");
+
+            byte[] buffer = new byte[CopyChunkBytes];
+            using (FileStream src = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read))
+            using (FileStream dst = new FileStream(destination, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                int read;
+                while ((read = src.Read(buffer, 0, buffer.Length)) > 0)
+                {
+                    if (CancelRequested)
+                        throw new OperationCanceledException("Copy cancelled by user");
+
+                    dst.Write(buffer, 0, read);
+                    copiedBytes += read;
+                    LastCopyBytesCompleted = copiedBytes;
+                    int pct = totalBytes > 0
+                        ? (int)Math.Min(100L, (copiedBytes * 100L) / totalBytes)
+                        : 100;
+                    LastCopyProgressPercent = pct;
+                    ProgressCallback?.Invoke(copiedBytes, totalBytes, pct);
+
+                    if (CancelRequested)
+                        throw new OperationCanceledException("Copy cancelled by user");
+                }
+                dst.Flush();
+            }
         }
 
         private static void MoveItem(string source, string destination, bool directory,
-            ref bool preserveDestination)
+            long totalBytes, ref bool preserveDestination)
         {
             try
             {
@@ -335,6 +451,9 @@ namespace ZonderqOS.GUI
                 // A successful rename cannot be rolled back by deleting the
                 // target if the later permission metadata update fails.
                 preserveDestination = true;
+                LastCopyBytesCompleted = totalBytes;
+                LastCopyProgressPercent = 100;
+                ProgressCallback?.Invoke(totalBytes, totalBytes, 100);
                 return;
             }
             catch
@@ -343,7 +462,8 @@ namespace ZonderqOS.GUI
                 // Fall back to copy + delete while keeping the source until copy succeeds.
             }
 
-            CopyItem(source, destination, directory);
+            long copied = 0;
+            CopyItem(source, destination, directory, totalBytes, ref copied);
             // The destination is now a complete recovery copy. Source deletion
             // can fail partway through a directory; NEVER delete both copies.
             preserveDestination = true;
@@ -353,8 +473,11 @@ namespace ZonderqOS.GUI
                 File.Delete(source);
         }
 
-        private static void CopyDirectory(string source, string destination)
+        private static void CopyDirectory(string source, string destination, long totalBytes, ref long copiedBytes)
         {
+            if (CancelRequested)
+                throw new OperationCanceledException("Copy cancelled by user");
+
             Directory.CreateDirectory(destination);
 
             string[] files = Directory.GetFiles(source);
@@ -362,7 +485,7 @@ namespace ZonderqOS.GUI
             {
                 string file = files[i];
                 string target = Path.Combine(destination, Path.GetFileName(file));
-                File.Copy(file, target);
+                CopyFileChunked(file, target, totalBytes, ref copiedBytes);
             }
 
             string[] directories = Directory.GetDirectories(source);
@@ -370,13 +493,43 @@ namespace ZonderqOS.GUI
             {
                 string directory = directories[i];
                 string target = Path.Combine(destination, Path.GetFileName(directory.TrimEnd('/', '\\')));
-                CopyDirectory(directory, target);
+                CopyDirectory(directory, target, totalBytes, ref copiedBytes);
             }
+        }
+
+        private static bool ExistsCaseInsensitiveInParent(string candidatePath)
+        {
+            if (Exists(candidatePath))
+                return true;
+
+            try
+            {
+                string parent = Path.GetDirectoryName(candidatePath);
+                string fileName = Path.GetFileName(candidatePath.TrimEnd('/', '\\'));
+                if (string.IsNullOrEmpty(parent) || string.IsNullOrEmpty(fileName) || !Directory.Exists(parent))
+                    return false;
+
+                string[] files = Directory.GetFiles(parent);
+                for (int i = 0; i < files.Length; i++)
+                {
+                    if (string.Equals(Path.GetFileName(files[i]), fileName, StringComparison.OrdinalIgnoreCase))
+                        return true;
+                }
+                string[] dirs = Directory.GetDirectories(parent);
+                for (int i = 0; i < dirs.Length; i++)
+                {
+                    if (string.Equals(Path.GetFileName(dirs[i].TrimEnd('/', '\\')), fileName, StringComparison.OrdinalIgnoreCase))
+                        return true;
+                }
+            }
+            catch { }
+
+            return false;
         }
 
         private static string FindFreeDestination(string requestedPath, bool directory)
         {
-            if (!Exists(requestedPath))
+            if (!ExistsCaseInsensitiveInParent(requestedPath))
                 return requestedPath;
 
             string parent = Path.GetDirectoryName(requestedPath);
@@ -398,7 +551,7 @@ namespace ZonderqOS.GUI
             {
                 string suffix = i == 1 ? " - Copy" : " - Copy " + i;
                 string candidate = Normalize(Path.Combine(parent, baseName + suffix + extension));
-                if (!Exists(candidate))
+                if (!ExistsCaseInsensitiveInParent(candidate))
                     return candidate;
             }
 

@@ -6,7 +6,9 @@
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../../source/GUI/FileManagerNamePolicy.cs" Link="FileManagerNamePolicy.cs" />
     <Compile Include="../../source/GUI/FileClipboard.cs" Link="FileClipboard.cs" />
+    <Compile Include="../../source/Storage/FileStoragePolicy.cs" Link="FileStoragePolicy.cs" />
     <Compile Include="Program.cs" />
   </ItemGroup>
 </Project>

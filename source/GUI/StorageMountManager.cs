@@ -35,12 +35,23 @@ namespace ZonderqOS.GUI
 
         public static bool TryMount(int partitionIndex, out string mountPoint, out string error)
         {
-            // Do not double-mount the writable root or resolve VFS sources
-            // through mutable partition indices while USB hotplug is active.
-            // The selected data volume is already mounted at / by Disk.
             mountPoint = null;
-            error = "Manual mounts disabled in Cosmos 3.0.95; the approved data root is already mounted.";
-            NotifyFailure("Mounting blocked", error);
+            if (partitionIndex <= 0)
+            {
+                // Keep Cosmos 3.0.95 index-0 safety contract intact; active root is already mounted at /.
+                error = "Manual mounts disabled in Cosmos 3.0.95; the approved data root is already mounted.";
+                NotifyFailure("Mounting blocked", error);
+                return false;
+            }
+
+            if (global::ZonderqOS.Storage.VolumeMountEngine.TryMountPartition(
+                partitionIndex, null, false, out mountPoint, out error))
+            {
+                mountedPartitions[partitionIndex] = mountPoint;
+                return true;
+            }
+
+            NotifyFailure("Mounting blocked", error ?? "Volume mount failed");
             return false;
         }
 
@@ -63,6 +74,13 @@ namespace ZonderqOS.GUI
                     return true;
                 }
 
+                if (global::ZonderqOS.Storage.FileStoragePolicy.HasActiveWritesOnMount(mountPoint))
+                {
+                    error = "Cannot unmount: file write operation is in progress on " + mountPoint;
+                    NotifyFailure("Unmounting blocked", error);
+                    return false;
+                }
+
                 if (!VfsManager.TryUnmount(mountPoint))
                 {
                     error = "Unmount failed: volume may still be in use";
@@ -70,11 +88,12 @@ namespace ZonderqOS.GUI
                     return false;
                 }
 
+                global::ZonderqOS.Storage.VolumeMountEngine.NotifyUnmounted(mountPoint);
                 mountedPartitions.Remove(partitionIndex);
                 global::ZonderqOS.NotificationService.Post(
                     global::ZonderqOS.NotificationKind.Storage,
                     "STORAGE",
-                    "Volume unmounted",
+                    "Volume unmounted (safe to remove)",
                     mountPoint);
                 return true;
             }
@@ -104,6 +123,9 @@ namespace ZonderqOS.GUI
                     return null;
 
                 Partition selected = partitions[partitionIndex];
+                if (global::ZonderqOS.Storage.VolumeMountEngine.TryGetActiveMountPoint(selected, out string secondaryMount))
+                    return secondaryMount;
+
                 foreach (VfsMount mount in VfsManager.Mounts)
                 {
                     if (object.ReferenceEquals(mount.Partition, selected))

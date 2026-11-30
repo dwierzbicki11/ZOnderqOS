@@ -1,0 +1,1 @@
+[FS] [OK] Copied file from /root/s2dir/renamed.txt to /mnt/usb0/from_zonderq.txt

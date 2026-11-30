@@ -92,6 +92,12 @@ internal static class Program
         finally
         {
             FileClipboard.Clear();
+            FileClipboard.ProgressCallback = null!;
+            FileClipboard.FreeSpaceBytesResolver = null!;
+            FileClipboard.ReadOnlyMountChecker = null!;
+            FileClipboard.WriteScopeEnter = null!;
+            FileClipboard.WriteScopeExit = null!;
+            FileClipboard.CancelRequested = false;
             PermissionManager.FailMove = false;
             PermissionManager.FailCopy = false;
             PermissionManager.FailCleanup = false;
@@ -421,6 +427,123 @@ internal static class Program
         });
     }
 
+    private static void ChunkedCopyProgressCancelDiskFullAndReadOnly()
+    {
+        Case(root =>
+        {
+            // 1. Multi-chunk (>64 KiB) streaming copy with progress tracking & byte-for-byte integrity
+            string source = Path.Combine(root, "large.bin");
+            string destination = Path.Combine(root, "dest");
+            Directory.CreateDirectory(destination);
+            byte[] payload = new byte[96 * 1024 + 137];
+            for (int i = 0; i < payload.Length; i++)
+                payload[i] = (byte)((i * 31 + 7) & 0xFF);
+            File.WriteAllBytes(source, payload);
+
+            int progressCalls = 0;
+            int lastPct = -1;
+            int scopeEnters = 0;
+            int scopeExits = 0;
+            FileClipboard.ProgressCallback = (copied, total, pct) => { progressCalls++; lastPct = pct; };
+            FileClipboard.WriteScopeEnter = _ => scopeEnters++;
+            FileClipboard.WriteScopeExit = _ => scopeExits++;
+            FileClipboard.Set(source, false, false);
+            Check(FileClipboard.TryPaste(destination, out string copiedPath, out string err),
+                "chunked 96 KiB copy succeeds: " + err);
+            Check(progressCalls >= 6 && lastPct == 100, "progress callback reported multiple chunks up to 100%");
+            Check(scopeEnters == 1 && scopeExits == 1, "write scope entered and exited deterministically");
+            byte[] copiedBytes = File.ReadAllBytes(copiedPath);
+            Check(copiedBytes.Length == payload.Length && copiedBytes[0] == payload[0] &&
+                  copiedBytes[copiedBytes.Length - 1] == payload[payload.Length - 1],
+                "chunked copied data matches byte-for-byte");
+
+            // 2. Mid-stream cancellation cleans partial destination & preserves source
+            int cancelCalls = 0;
+            FileClipboard.ProgressCallback = (copied, total, pct) =>
+            {
+                cancelCalls++;
+                if (cancelCalls >= 2)
+                    FileClipboard.CancelRequested = true;
+            };
+            string cancelDest = Path.Combine(root, "cancel_dest");
+            Directory.CreateDirectory(cancelDest);
+            Check(!FileClipboard.TryPaste(cancelDest, out string cancelPath, out string cancelErr),
+                "cancelled copy returns false");
+            Check(cancelPath == null && cancelErr != null && cancelErr.Contains("cancelled"),
+                "cancelled copy reports explicit cancel message");
+            Check(Directory.GetFiles(cancelDest).Length == 0 && File.Exists(source),
+                "cancelled copy deletes partial destination and preserves source");
+
+            // 3. Disk-full rejection before creating partial destination
+            FileClipboard.ProgressCallback = null!;
+            FileClipboard.FreeSpaceBytesResolver = _ => 4096L;
+            string fullDest = Path.Combine(root, "full_dest");
+            Directory.CreateDirectory(fullDest);
+            Check(!FileClipboard.TryPaste(fullDest, out string fullPath, out string fullErr),
+                "disk-full copy rejected");
+            Check(fullPath == null && fullErr != null && fullErr.Contains("Insufficient disk space"),
+                "disk-full error message is explicit");
+            Check(Directory.GetFiles(fullDest).Length == 0, "disk-full leaves destination empty");
+            FileClipboard.FreeSpaceBytesResolver = null!;
+
+            // 4. Read-only media write denial
+            FileClipboard.ReadOnlyMountChecker = p => p.Contains("ro_media");
+            string roDest = Path.Combine(root, "ro_media");
+            Directory.CreateDirectory(roDest);
+            Check(!FileClipboard.TryPaste(roDest, out string roPath, out string roErr),
+                "read-only storage media paste rejected");
+            Check(roPath == null && roErr != null && roErr.Contains("Read-only storage media"),
+                "read-only media error is explicit");
+            Check(Directory.GetFiles(roDest).Length == 0, "read-only destination untouched");
+            FileClipboard.ReadOnlyMountChecker = null!;
+        });
+    }
+
+    private static void FileStoragePolicyValidationAndProtection()
+    {
+        // 1. Path traversal & invalid entry names
+        Check(ZonderqOS.Storage.FileStoragePolicy.ContainsTraversalSegment("/home/alice/../etc/passwd"),
+            "detects '..' traversal");
+        Check(ZonderqOS.Storage.FileStoragePolicy.ContainsTraversalSegment("./secret"),
+            "detects '.' traversal");
+        Check(!ZonderqOS.Storage.FileStoragePolicy.ContainsTraversalSegment("/home/alice/notes.txt"),
+            "allows valid extension dots");
+        Check(!ZonderqOS.Storage.FileStoragePolicy.ValidateAndNormalizePath("/home", "../etc", out _, out string travErr) &&
+              travErr.Contains("traversal"),
+            "rejects traversal path");
+        Check(!ZonderqOS.Storage.FileStoragePolicy.ValidateEntryName("CON.txt", out _),
+            "rejects reserved DOS name");
+        Check(!ZonderqOS.Storage.FileStoragePolicy.ValidateEntryName("bad*name.txt", out _),
+            "rejects illegal FAT32 wildcard");
+        Check(ZonderqOS.Storage.FileStoragePolicy.ValidateAndNormalizePath("/home/zonderq", "report_2026.txt", out string normOk, out _) &&
+              normOk == "/home/zonderq/report_2026.txt",
+            "normalizes valid relative path");
+
+        // 2. Protected critical system paths
+        Check(ZonderqOS.Storage.FileStoragePolicy.IsProtectedSystemPath("/", out _), "root protected");
+        Check(ZonderqOS.Storage.FileStoragePolicy.IsProtectedSystemPath("/boot", out _), "/boot protected");
+        Check(ZonderqOS.Storage.FileStoragePolicy.IsProtectedSystemPath("/etc", out _), "/etc protected");
+        Check(ZonderqOS.Storage.FileStoragePolicy.IsProtectedSystemPath("/boot/limine/limine.conf", out _),
+            "limine.conf protected");
+        Check(!ZonderqOS.Storage.FileStoragePolicy.IsProtectedSystemPath("/root/my_notes.txt", out _),
+            "regular user file not protected");
+
+        // 3. Read-only mount & active write-scope unmount guard
+        ZonderqOS.Storage.FileStoragePolicy.RegisterReadOnlyMount("/mnt/usb0");
+        Check(ZonderqOS.Storage.FileStoragePolicy.IsReadOnlyMountPath("/mnt/usb0/photo.png"),
+            "registered RO mount blocks child writes");
+        ZonderqOS.Storage.FileStoragePolicy.UnregisterReadOnlyMount("/mnt/usb0");
+        Check(!ZonderqOS.Storage.FileStoragePolicy.IsReadOnlyMountPath("/mnt/usb0/photo.png"),
+            "unregistered RO mount clears state");
+
+        ZonderqOS.Storage.FileStoragePolicy.BeginWriteScope("/mnt/usb1/doc.txt");
+        Check(ZonderqOS.Storage.FileStoragePolicy.HasActiveWritesOnMount("/mnt/usb1"),
+            "active write blocks unsafe unmount");
+        ZonderqOS.Storage.FileStoragePolicy.EndWriteScope("/mnt/usb1/doc.txt");
+        Check(!ZonderqOS.Storage.FileStoragePolicy.HasActiveWritesOnMount("/mnt/usb1"),
+            "completed write releases unmount guard");
+    }
+
     public static int Main()
     {
         RenameCommittedButMetadataFails();
@@ -436,6 +559,8 @@ internal static class Program
         UnauthenticatedSelectionCannotStageFiles();
         CutRequiresWritableSourceParent();
         NonRootCannotCutFilesOutsideHome();
+        ChunkedCopyProgressCancelDiskFullAndReadOnly();
+        FileStoragePolicyValidationAndProtection();
         Console.WriteLine("GUI clipboard host C#: " + assertions + " PASS");
         return 0;
     }

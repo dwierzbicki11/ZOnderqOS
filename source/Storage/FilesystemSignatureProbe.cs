@@ -197,9 +197,160 @@ namespace ZonderqOS.Storage
             return true;
         }
 
+        public static bool TryReadFat32FreeMegabytesFromBuffers(
+            byte[] sector0,
+            byte[] fsInfoSector,
+            out ulong freeMegabytes)
+        {
+            freeMegabytes = 0;
+            if (sector0 == null || sector0.Length < 512 || fsInfoSector == null || fsInfoSector.Length < 512)
+                return false;
+
+            ushort bytesPerSector = BitConverter.ToUInt16(sector0, 11);
+            byte sectorsPerCluster = sector0[13];
+            if (bytesPerSector < 512 || bytesPerSector > 4096 || sectorsPerCluster == 0)
+                return false;
+
+            // Verify FAT32 FSInfo lead (0x41615252 "RRaA") and struct (0x61417272 "rrAa") signatures.
+            uint leadSig = BitConverter.ToUInt32(fsInfoSector, 0);
+            uint structSig = BitConverter.ToUInt32(fsInfoSector, 484);
+            if (leadSig != 0x41615252U || structSig != 0x61417272U)
+                return false;
+
+            uint freeClusters = BitConverter.ToUInt32(fsInfoSector, 488);
+            if (freeClusters == 0xFFFFFFFFU)
+                return false;
+
+            ulong clusterBytes = (ulong)bytesPerSector * (ulong)sectorsPerCluster;
+            ulong freeBytes = freeClusters > (ulong.MaxValue / clusterBytes)
+                ? ulong.MaxValue
+                : (ulong)freeClusters * clusterBytes;
+            freeMegabytes = freeBytes / (1024UL * 1024UL);
+            return true;
+        }
+
+        public static bool TryReadFat32FreeMegabytes(
+            Partition partition,
+            byte[] sector0,
+            out ulong freeMegabytes)
+        {
+            freeMegabytes = 0;
+            if (partition == null || sector0 == null || sector0.Length < 512)
+                return false;
+
+            try
+            {
+                ushort bytesPerSector = BitConverter.ToUInt16(sector0, 11);
+                byte sectorsPerCluster = sector0[13];
+                ushort reservedSectors = BitConverter.ToUInt16(sector0, 14);
+                byte numFats = sector0[16];
+                uint totalSectors32 = BitConverter.ToUInt32(sector0, 32);
+                uint fatSize32 = BitConverter.ToUInt32(sector0, 36);
+                ushort fsInfoLba = BitConverter.ToUInt16(sector0, 48);
+
+                if (bytesPerSector < 512 || bytesPerSector > 4096 || sectorsPerCluster == 0)
+                    return false;
+
+                if (fsInfoLba > 0 && (ulong)fsInfoLba < partition.BlockCount)
+                {
+                    byte[] fsInfo = new byte[(int)partition.BlockSize];
+                    partition.ReadBlock((ulong)fsInfoLba, 1UL, fsInfo);
+                    if (TryReadFat32FreeMegabytesFromBuffers(sector0, fsInfo, out freeMegabytes))
+                        return true;
+                }
+
+                // Fallback for small FAT32 volumes where FSInfo FSI_Free_Count is 0xFFFFFFFF:
+                // scan the first FAT table directly when <= 128 sectors (fast, read-only).
+                if (fatSize32 > 0 && fatSize32 <= 128U && numFats > 0 &&
+                    (ulong)reservedSectors + (ulong)fatSize32 <= partition.BlockCount)
+                {
+                    ulong dataSectors = totalSectors32 > (uint)(reservedSectors + numFats * fatSize32)
+                        ? (ulong)(totalSectors32 - reservedSectors - numFats * fatSize32)
+                        : 0UL;
+                    ulong totalClusters = dataSectors / sectorsPerCluster;
+                    ulong freeClusters = 0;
+                    ulong clusterIdx = 0;
+                    byte[] fatSec = new byte[(int)partition.BlockSize];
+                    int entriesPerSec = (int)partition.BlockSize / 4;
+
+                    for (uint s = 0; s < fatSize32 && clusterIdx < totalClusters + 2UL; s++)
+                    {
+                        partition.ReadBlock((ulong)reservedSectors + s, 1UL, fatSec);
+                        for (int e = 0; e < entriesPerSec && clusterIdx < totalClusters + 2UL; e++, clusterIdx++)
+                        {
+                            if (clusterIdx < 2UL)
+                                continue;
+                            uint val = BitConverter.ToUInt32(fatSec, e * 4) & 0x0FFFFFFFU;
+                            if (val == 0U)
+                                freeClusters++;
+                        }
+                    }
+
+                    ulong clusterBytes = (ulong)bytesPerSector * (ulong)sectorsPerCluster;
+                    freeMegabytes = (freeClusters * clusterBytes) / (1024UL * 1024UL);
+                    return true;
+                }
+            }
+            catch
+            {
+            }
+
+            return false;
+        }
+
+        public static string ExtractVolumeUuid(byte[] sector0, byte[] extSuperblock, string fs)
+        {
+            try
+            {
+                if (string.Equals(fs, "FAT32", StringComparison.OrdinalIgnoreCase) &&
+                    sector0 != null && sector0.Length >= 71)
+                {
+                    uint serial = BitConverter.ToUInt32(sector0, 67);
+                    if (serial != 0)
+                        return ((serial >> 16) & 0xFFFFU).ToString("X4") + "-" + (serial & 0xFFFFU).ToString("X4");
+                }
+                else if ((string.Equals(fs, "FAT16", StringComparison.OrdinalIgnoreCase) ||
+                          string.Equals(fs, "FAT12", StringComparison.OrdinalIgnoreCase)) &&
+                         sector0 != null && sector0.Length >= 43)
+                {
+                    uint serial = BitConverter.ToUInt32(sector0, 39);
+                    if (serial != 0)
+                        return ((serial >> 16) & 0xFFFFU).ToString("X4") + "-" + (serial & 0xFFFFU).ToString("X4");
+                }
+                else if (string.Equals(fs, "EXT2/3/4", StringComparison.OrdinalIgnoreCase) &&
+                         extSuperblock != null && extSuperblock.Length >= 120)
+                {
+                    bool anyNonZero = false;
+                    for (int i = 104; i < 120; i++)
+                    {
+                        if (extSuperblock[i] != 0) { anyNonZero = true; break; }
+                    }
+                    if (anyNonZero)
+                    {
+                        return
+                            HexByte(extSuperblock[104]) + HexByte(extSuperblock[105]) + HexByte(extSuperblock[106]) + HexByte(extSuperblock[107]) + "-" +
+                            HexByte(extSuperblock[108]) + HexByte(extSuperblock[109]) + "-" +
+                            HexByte(extSuperblock[110]) + HexByte(extSuperblock[111]) + "-" +
+                            HexByte(extSuperblock[112]) + HexByte(extSuperblock[113]) + "-" +
+                            HexByte(extSuperblock[114]) + HexByte(extSuperblock[115]) + HexByte(extSuperblock[116]) + HexByte(extSuperblock[117]) + HexByte(extSuperblock[118]) + HexByte(extSuperblock[119]);
+                    }
+                }
+            }
+            catch
+            {
+            }
+
+            return string.Empty;
+        }
+
+        private static string HexByte(byte b)
+        {
+            return b.ToString("x2");
+        }
+
         public static string ProbePartitionFilesystem(Partition partition, out string volumeLabel)
         {
-            return ProbePartitionFilesystem(partition, out volumeLabel, out _, out _);
+            return ProbePartitionFilesystem(partition, out volumeLabel, out _, out _, out _);
         }
 
         public static string ProbePartitionFilesystem(
@@ -208,9 +359,20 @@ namespace ZonderqOS.Storage
             out bool hasFreeSpaceInfo,
             out ulong freeMegabytes)
         {
+            return ProbePartitionFilesystem(partition, out volumeLabel, out hasFreeSpaceInfo, out freeMegabytes, out _);
+        }
+
+        public static string ProbePartitionFilesystem(
+            Partition partition,
+            out string volumeLabel,
+            out bool hasFreeSpaceInfo,
+            out ulong freeMegabytes,
+            out string volumeUuid)
+        {
             volumeLabel = string.Empty;
             hasFreeSpaceInfo = false;
             freeMegabytes = 0;
+            volumeUuid = string.Empty;
             if (partition == null || partition.BlockCount == 0 || partition.BlockSize < 512 || partition.BlockSize > 4096)
                 return "Unknown";
 
@@ -239,9 +401,16 @@ namespace ZonderqOS.Storage
                 if (fs == "FAT32" || fs == "FAT16" || fs == "FAT12")
                 {
                     volumeLabel = ExtractFatVolumeLabel(sector0);
+                    volumeUuid = ExtractVolumeUuid(sector0, null, fs);
+                    if (fs == "FAT32" && TryReadFat32FreeMegabytes(partition, sector0, out ulong fatFreeMb))
+                    {
+                        hasFreeSpaceInfo = true;
+                        freeMegabytes = fatFreeMb;
+                    }
                 }
                 else if (fs == "EXT2/3/4" && extSb != null)
                 {
+                    volumeUuid = ExtractVolumeUuid(null, extSb, fs);
                     if (TryReadExt4FreeMegabytes(extSb, out ulong extFreeMb))
                     {
                         hasFreeSpaceInfo = true;

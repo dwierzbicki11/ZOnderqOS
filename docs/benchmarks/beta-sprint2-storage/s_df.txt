@@ -1,0 +1,2 @@
+Filesystem   Size       Used       Avail      Use%  Mounted on
+rootfat     255.0M     50.2M      204.8M     19%   /

@@ -21,10 +21,15 @@ namespace ZonderqOS.Storage
         public string PartitionType { get; set; } = "Unknown";
         public string Filesystem { get; set; } = "Unknown";
         public string VolumeLabel { get; set; } = string.Empty;
+        public string VolumeUuid { get; set; } = string.Empty;
         public string MountPoint { get; set; } = string.Empty;
+        public string RoleDescription { get; set; } = "Data Partition";
+        public bool IsEfiPartition { get; set; }
+        public bool IsForeignOsPartition { get; set; }
         public bool IsProtectedSystemPartition { get; set; }
         public bool HasFreeSpaceInfo { get; set; }
         public ulong FreeMegabytes { get; set; }
+        public ulong UsedMegabytes { get; set; }
     }
 
     public sealed class DiskCatalogEntry
@@ -35,6 +40,8 @@ namespace ZonderqOS.Storage
         public string DeviceName { get; set; } = "Unknown";
         public string Model { get; set; } = "Unknown";
         public string InterfaceType { get; set; } = "Unknown";
+        public bool IsUsbStorage { get; set; }
+        public string SmartStatus { get; set; } = "Unavailable (No ATA/NVMe SMART passthrough in stock Cosmos 3.0.99)";
         public ulong BlockCount { get; set; }
         public ulong BlockSize { get; set; }
         public ulong TotalBytes { get; set; }
@@ -129,6 +136,8 @@ namespace ZonderqOS.Storage
             ResolveHardwareMetadata(device, out string model, out string interfaceType);
             entry.Model = model;
             entry.InterfaceType = interfaceType;
+            entry.IsUsbStorage = interfaceType.IndexOf("USB", StringComparison.OrdinalIgnoreCase) >= 0;
+            entry.SmartStatus = "Unavailable (No ATA/NVMe SMART passthrough in stock Cosmos 3.0.99)";
 
 #pragma warning disable COSMOS0003
             if (device is IRemovableMedia removable && removable.IsReadOnly)
@@ -365,17 +374,40 @@ namespace ZonderqOS.Storage
                             continue;
 
                         ulong sizeMb = SaturatingMultiply(p.BlockCount, p.BlockSize) / (1024UL * 1024UL);
-                        string fs = FilesystemSignatureProbe.ProbePartitionFilesystem(p, out string label, out bool hasFreeInfo, out ulong freeMb);
-                        string partType = ResolvePartitionTypeDescription(device, p, isGpt, isMbr);
+                        string fs = FilesystemSignatureProbe.ProbePartitionFilesystem(
+                            p, out string label, out bool hasFreeInfo, out ulong freeMb, out string volUuid);
+                        string partType = ResolvePartitionTypeDescription(device, p, isGpt, isMbr, out string gptPartUuid);
                         if ((fs == "Unknown" || fs == "Unformatted") &&
                             partType.IndexOf("Swap", StringComparison.OrdinalIgnoreCase) >= 0)
                         {
                             fs = "Linux Swap";
                         }
                         string mountPoint = ZonderqOS.GUI.StorageMountManager.GetMountPoint(i) ?? string.Empty;
-                        bool isProtected = mountPoint == "/" ||
-                                           string.Equals(label, DataVolumePolicy.RequiredLabel, StringComparison.OrdinalIgnoreCase) &&
-                                           entry.IsActiveSystemDisk;
+                        bool isEsp = partType.IndexOf("EFI", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                     string.Equals((label ?? string.Empty).Trim(), "ZONDERQEFI", StringComparison.OrdinalIgnoreCase);
+                        bool isSwap = partType.IndexOf("Swap", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                      string.Equals(fs, "Linux Swap", StringComparison.OrdinalIgnoreCase);
+                        bool isForeignOs = !isEsp && !isSwap && (
+                            (fs ?? string.Empty).StartsWith("EXT", StringComparison.OrdinalIgnoreCase) ||
+                            string.Equals(fs, "NTFS", StringComparison.OrdinalIgnoreCase) ||
+                            string.Equals(fs, "exFAT", StringComparison.OrdinalIgnoreCase) ||
+                            partType.IndexOf("Linux", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            partType.IndexOf("NTFS", StringComparison.OrdinalIgnoreCase) >= 0);
+                        bool isZonderqSys = mountPoint == "/" ||
+                            string.Equals((label ?? string.Empty).Trim(), DataVolumePolicy.RequiredLabel, StringComparison.OrdinalIgnoreCase);
+                        bool isProtected = isEsp || isForeignOs || isZonderqSys || mountPoint == "/";
+
+                        string roleDesc = isEsp ? "EFI System Partition (ESP)"
+                            : (mountPoint == "/" ? "ZonderqOS System Root (/)"
+                            : (isZonderqSys ? "ZonderqOS Data/System Volume"
+                            : (isForeignOs ? "Foreign OS (" + fs + ", Protected)"
+                            : (isSwap ? "Linux Swap"
+                            : (entry.IsUsbStorage ? "Removable USB Data Volume" : "Data Partition")))));
+
+                        ulong usedMb = hasFreeInfo && sizeMb >= freeMb ? (sizeMb - freeMb) : 0UL;
+                        string resolvedUuid = !string.IsNullOrEmpty(volUuid)
+                            ? volUuid
+                            : (!string.IsNullOrEmpty(gptPartUuid) ? gptPartUuid : "--");
 
                         var summary = new DiskPartitionSummary
                         {
@@ -389,10 +421,15 @@ namespace ZonderqOS.Storage
                             PartitionType = partType,
                             Filesystem = fs,
                             VolumeLabel = label,
+                            VolumeUuid = resolvedUuid,
                             MountPoint = mountPoint,
+                            RoleDescription = roleDesc,
+                            IsEfiPartition = isEsp,
+                            IsForeignOsPartition = isForeignOs,
                             IsProtectedSystemPartition = isProtected,
                             HasFreeSpaceInfo = hasFreeInfo,
-                            FreeMegabytes = freeMb
+                            FreeMegabytes = freeMb,
+                            UsedMegabytes = usedMb
                         };
                         partSummaries.Add(summary);
 
@@ -439,8 +476,14 @@ namespace ZonderqOS.Storage
             }
         }
 
-        private static string ResolvePartitionTypeDescription(IBlockDevice device, Partition p, bool isGpt, bool isMbr)
+        private static string ResolvePartitionTypeDescription(
+            IBlockDevice device,
+            Partition p,
+            bool isGpt,
+            bool isMbr,
+            out string gptPartUuid)
         {
+            gptPartUuid = string.Empty;
             try
             {
                 if (isGpt)
@@ -450,6 +493,9 @@ namespace ZonderqOS.Storage
                     {
                         if (entries[i].StartSector == p.StartSector)
                         {
+                            if (DualBootManager.TryGetGptPartitionUniqueGuid(device, p.StartSector, out Guid uniqueGuid) &&
+                                uniqueGuid != Guid.Empty)
+                                gptPartUuid = uniqueGuid.ToString();
                             if (entries[i].PartitionType == GptEfiSystemPartitionGuid)
                                 return "EFI System (ESP)";
                             if (entries[i].PartitionType == GptLinuxSwapGuid)

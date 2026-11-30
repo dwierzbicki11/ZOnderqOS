@@ -41,6 +41,22 @@ namespace ZonderqOS.GUI.Apps
         private int dialogMode;
         private string dialogName = "";
 
+        // Extended Beta Sprint 2 state: list/grid view, sorting, Back/Forward history,
+        // rename/delete/properties target metadata.
+        private bool listViewMode;
+        private int sortMode; // 0 = Name, 1 = Size, 2 = Type
+        private readonly List<string> backHistory = new List<string>(32);
+        private readonly List<string> forwardHistory = new List<string>(32);
+        private bool suppressHistoryPush;
+        private FileEntry modalTargetEntry;
+        private string propertiesSummaryLine1 = "";
+        private string propertiesSummaryLine2 = "";
+        private string propertiesSummaryLine3 = "";
+        private string propertiesSummaryLine4 = "";
+
+        internal const int ListHeaderHeight = 24;
+        internal const int ListRowHeight = 26;
+
         internal const int ToolbarTop = 4;
         internal const int ToolbarHeight = 40;
         internal const int ContentTop = 50;
@@ -130,6 +146,7 @@ namespace ZonderqOS.GUI.Apps
         public FileManagerApp(int x, int y, Action<string> openFile) : base("File Manager")
         {
             nanoLauncher = openFile;
+            ZonderqOS.Storage.VolumeMountEngine.EnsureClipboardHooksBound();
             currentPath = ResolveSessionHome();
             Window = new Window(x, y, 820, 520, "ZonderqOS File Manager");
             Window.CloseAction = Close;
@@ -141,6 +158,16 @@ namespace ZonderqOS.GUI.Apps
             Window.AddChild(view);
             RebuildSidebar();
             Refresh();
+        }
+
+        public FileManagerApp(int x, int y, Action<string> openFile, string initialPath) : this(x, y, openFile)
+        {
+            if (!string.IsNullOrWhiteSpace(initialPath) &&
+                FileClipboard.IsSafeAbsolutePath(initialPath) &&
+                OptionalDirectoryExists(initialPath))
+            {
+                NavigateTo(initialPath);
+            }
         }
 
         public override void Close()
@@ -474,6 +501,17 @@ namespace ZonderqOS.GUI.Apps
             if (relativeX < 0 || relativeX >= GridWidthForView ||
                 relativeY < 0 || relativeY >= GridHeightForView)
                 return -1;
+            if (listViewMode)
+            {
+                if (relativeY < ListHeaderHeight)
+                    return -1;
+                int listRow = (relativeY - ListHeaderHeight) / ListRowHeight;
+                int maxListRows = Math.Max(1, (GridHeightForView - ListHeaderHeight) / ListRowHeight);
+                if (listRow < 0 || listRow >= maxListRows)
+                    return -1;
+                long listIndex = (long)scrollIndex + listRow;
+                return listIndex >= 0 && listIndex < entries.Count ? (int)listIndex : -1;
+            }
             int col = relativeX / strideX;
             int row = relativeY / strideY;
             // Grid() paints only rows that have >=40px of space. Any
@@ -557,7 +595,11 @@ namespace ZonderqOS.GUI.Apps
             int offset = x - 8;
             int button = offset / 42;
             if (button >= ToolbarButtonCountForView || offset % 42 >= 36)
+            {
+                if (x >= 180)
+                    HandleToolbarPathBarChips(x);
                 return;
+            }
 
             if (button == 0)
                 GoUp();
@@ -837,6 +879,10 @@ namespace ZonderqOS.GUI.Apps
                     currentPath = previousPath;
                     searchText = previousSearch;
                 }
+                else
+                {
+                    RecordNavigationHistory(previousPath, currentPath);
+                }
             }
             catch (Exception ex)
             {
@@ -872,9 +918,17 @@ namespace ZonderqOS.GUI.Apps
                 if ((key.Key == ConsoleKeyEx.Enter || key.Key == ConsoleKeyEx.NumEnter) &&
                     key.Modifiers == 0)
                 {
+                    if (dialogMode >= 3)
+                    {
+                        FinishExtendedDialog();
+                        return;
+                    }
                     FinishCreate();
                     return;
                 }
+
+                if (dialogMode >= 4)
+                    return;
 
                 if (key.Key == ConsoleKeyEx.Backspace)
                 {
@@ -960,7 +1014,45 @@ namespace ZonderqOS.GUI.Apps
                     PasteClipboard();
                     return;
                 }
+                if (key.Key == ConsoleKeyEx.L)
+                {
+                    ToggleViewMode();
+                    return;
+                }
+                if (key.Key == ConsoleKeyEx.S)
+                {
+                    CycleSortMode();
+                    return;
+                }
+                if (key.Key == ConsoleKeyEx.R)
+                {
+                    BeginRenameSelected();
+                    return;
+                }
+                if (key.Key == ConsoleKeyEx.D)
+                {
+                    BeginDeleteSelected();
+                    return;
+                }
+                if (key.Key == ConsoleKeyEx.I)
+                {
+                    ShowSelectedProperties();
+                    return;
+                }
+                if (key.Key == ConsoleKeyEx.B)
+                {
+                    GoBack();
+                    return;
+                }
+                if (key.Key == ConsoleKeyEx.N)
+                {
+                    GoForward();
+                    return;
+                }
             }
+
+            if (HandleAltNavigationShortcut(key))
+                return;
 
             if (modified)
                 return;
@@ -1021,13 +1113,13 @@ namespace ZonderqOS.GUI.Apps
 
             if (key.Key == ConsoleKeyEx.UpArrow)
             {
-                Select(-Columns());
+                Select(listViewMode ? -1 : -Columns());
                 return;
             }
 
             if (key.Key == ConsoleKeyEx.DownArrow)
             {
-                Select(Columns());
+                Select(listViewMode ? 1 : Columns());
                 return;
             }
 
@@ -1067,6 +1159,36 @@ namespace ZonderqOS.GUI.Apps
             if (key.Key == ConsoleKeyEx.F5)
             {
                 RefreshAll();
+                return;
+            }
+
+            if (key.Key == ConsoleKeyEx.F2)
+            {
+                BeginRenameSelected();
+                return;
+            }
+
+            if (key.Key == ConsoleKeyEx.F3)
+            {
+                ToggleViewMode();
+                return;
+            }
+
+            if (key.Key == ConsoleKeyEx.F4)
+            {
+                ShowSelectedProperties();
+                return;
+            }
+
+            if (key.Key == ConsoleKeyEx.F6)
+            {
+                CycleSortMode();
+                return;
+            }
+
+            if (key.Key == ConsoleKeyEx.Delete)
+            {
+                BeginDeleteSelected();
                 return;
             }
 
@@ -1164,6 +1286,10 @@ namespace ZonderqOS.GUI.Apps
                 return;
             }
             string destinationPath = null;
+            FileClipboard.ProgressCallback = (copied, total, pct) =>
+            {
+                status = "Copying: " + pct + "% (" + FormatFileBytes(copied) + " / " + FormatFileBytes(total) + ")";
+            };
             try
             {
                 string error;
@@ -1197,6 +1323,10 @@ namespace ZonderqOS.GUI.Apps
                 status = "Paste error: " + ex.Message;
                 if (!string.IsNullOrEmpty(destinationPath))
                     RefreshKeepStatus();
+            }
+            finally
+            {
+                FileClipboard.ProgressCallback = null;
             }
 
         }
@@ -1573,6 +1703,7 @@ namespace ZonderqOS.GUI.Apps
 
         private void RefreshAll()
         {
+            ZonderqOS.Storage.VolumeMountEngine.RescanStorageAndPruneDetached(out _, out _, out _);
             RebuildSidebar();
             Refresh();
         }
@@ -1994,6 +2125,8 @@ namespace ZonderqOS.GUI.Apps
                 sidebarEntries.Add(SidebarEntry.Location("Users", "/home", IconType.Folder, "/HOME"));
             if (OptionalDirectoryExists("/mnt"))
                 sidebarEntries.Add(SidebarEntry.Location("Mounts", "/mnt", IconType.Folder, "/MNT"));
+            if (OptionalDirectoryExists("/media"))
+                sidebarEntries.Add(SidebarEntry.Location("Media", "/media", IconType.Folder, "/MEDIA"));
 
             sidebarEntries.Add(SidebarEntry.Section("VOLUMES"));
 
@@ -2229,6 +2362,15 @@ namespace ZonderqOS.GUI.Apps
             if (a.IsDirectory != b.IsDirectory)
                 return a.IsDirectory ? -1 : 1;
 
+            int cmp = 0;
+            if (sortMode == 1 && !a.IsDirectory)
+                cmp = a.GetSizeBytes().CompareTo(b.GetSizeBytes());
+            else if (sortMode == 2 && !a.IsDirectory)
+                cmp = string.Compare(a.FileTypeLabel, b.FileTypeLabel, StringComparison.OrdinalIgnoreCase);
+
+            if (cmp != 0)
+                return cmp;
+
             return string.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase);
         }
 
@@ -2261,6 +2403,441 @@ namespace ZonderqOS.GUI.Apps
         public int ContextMenuY { get { return contextMenuY; } }
         public int DialogMode { get { return dialogMode; } }
         public string DialogName { get { return dialogName; } }
+        public bool IsListViewMode { get { return listViewMode; } }
+        public int SortMode { get { return sortMode; } }
+        public string SortModeLabel { get { return sortMode == 1 ? "SIZE" : (sortMode == 2 ? "TYPE" : "NAME"); } }
+        public bool CanGoBack { get { return backHistory.Count > 0; } }
+        public bool CanGoForward { get { return forwardHistory.Count > 0; } }
+        public FileEntry ModalTargetEntry { get { return modalTargetEntry; } }
+        public string PropertiesLine1 { get { return propertiesSummaryLine1; } }
+        public string PropertiesLine2 { get { return propertiesSummaryLine2; } }
+        public string PropertiesLine3 { get { return propertiesSummaryLine3; } }
+        public string PropertiesLine4 { get { return propertiesSummaryLine4; } }
+
+        public void ToggleViewMode()
+        {
+            listViewMode = !listViewMode;
+            scrollIndex = 0;
+            EnsureSelectionVisible();
+            status = listViewMode ? "View: List" : "View: Grid";
+        }
+
+        public void CycleSortMode()
+        {
+            sortMode = (sortMode + 1) % 3;
+            Sort(cachedEntries);
+            ApplySearchFilter();
+            status = "Sorted by: " + SortModeLabel;
+        }
+
+        private void RecordNavigationHistory(string previousPath, string newPath)
+        {
+            if (suppressHistoryPush)
+                return;
+            if (string.IsNullOrEmpty(previousPath) ||
+                string.Equals(previousPath, newPath, StringComparison.Ordinal))
+                return;
+
+            if (backHistory.Count >= 32)
+                backHistory.RemoveAt(0);
+            backHistory.Add(previousPath);
+            forwardHistory.Clear();
+        }
+
+        public void GoBack()
+        {
+            if (backHistory.Count == 0)
+            {
+                status = "No previous folder in history";
+                return;
+            }
+
+            string target = backHistory[backHistory.Count - 1];
+            backHistory.RemoveAt(backHistory.Count - 1);
+            string origin = currentPath;
+            suppressHistoryPush = true;
+            try
+            {
+                NavigateTo(target);
+                if (!string.Equals(currentPath, origin, StringComparison.Ordinal))
+                {
+                    if (forwardHistory.Count >= 32)
+                        forwardHistory.RemoveAt(0);
+                    forwardHistory.Add(origin);
+                }
+            }
+            finally
+            {
+                suppressHistoryPush = false;
+            }
+        }
+
+        public void GoForward()
+        {
+            if (forwardHistory.Count == 0)
+            {
+                status = "No forward folder in history";
+                return;
+            }
+
+            string target = forwardHistory[forwardHistory.Count - 1];
+            forwardHistory.RemoveAt(forwardHistory.Count - 1);
+            string origin = currentPath;
+            suppressHistoryPush = true;
+            try
+            {
+                NavigateTo(target);
+                if (!string.Equals(currentPath, origin, StringComparison.Ordinal))
+                {
+                    if (backHistory.Count >= 32)
+                        backHistory.RemoveAt(0);
+                    backHistory.Add(origin);
+                }
+            }
+            finally
+            {
+                suppressHistoryPush = false;
+            }
+        }
+
+        private bool HandleAltNavigationShortcut(KeyEvent key)
+        {
+            if ((key.Modifiers & ConsoleModifiers.Alt) == 0 ||
+                (key.Modifiers & ConsoleModifiers.Control) != 0)
+                return false;
+
+            if (key.Key == ConsoleKeyEx.LeftArrow)
+            {
+                GoBack();
+                return true;
+            }
+            if (key.Key == ConsoleKeyEx.RightArrow)
+            {
+                GoForward();
+                return true;
+            }
+            return false;
+        }
+
+        private void BeginRenameSelected()
+        {
+            if (GridRowsForView == 0 || selectedIndex < 0 || selectedIndex >= entries.Count)
+            {
+                status = "Select a file or folder to rename";
+                return;
+            }
+
+            FileEntry entry = entries[selectedIndex];
+            if (ZonderqOS.Storage.FileStoragePolicy.IsProtectedSystemPath(entry.FullPath, out string protReason))
+            {
+                status = "Blocked: " + protReason;
+                return;
+            }
+            if (ZonderqOS.Storage.FileStoragePolicy.IsReadOnlyMountPath(entry.FullPath))
+            {
+                status = "Read-only storage media: cannot rename";
+                return;
+            }
+
+            modalTargetEntry = entry;
+            dialogMode = 3;
+            dialogName = entry.Name ?? "";
+            status = "Rename '" + entry.Name + "': type new name and press Enter";
+        }
+
+        private void BeginDeleteSelected()
+        {
+            if (GridRowsForView == 0 || selectedIndex < 0 || selectedIndex >= entries.Count)
+            {
+                status = "Select a file or folder to delete";
+                return;
+            }
+
+            FileEntry entry = entries[selectedIndex];
+            if (ZonderqOS.Storage.FileStoragePolicy.IsProtectedSystemPath(entry.FullPath, out string protReason))
+            {
+                status = "Blocked: " + protReason;
+                return;
+            }
+            if (ZonderqOS.Storage.FileStoragePolicy.IsReadOnlyMountPath(entry.FullPath))
+            {
+                status = "Read-only storage media: cannot delete";
+                return;
+            }
+
+            modalTargetEntry = entry;
+            dialogMode = 4;
+            dialogName = entry.Name ?? "";
+            status = "Confirm delete '" + entry.Name + "' (ENTER confirm, ESC cancel)";
+        }
+
+        private void ShowSelectedProperties()
+        {
+            if (GridRowsForView == 0 || selectedIndex < 0 || selectedIndex >= entries.Count)
+            {
+                status = "Select an item to view properties";
+                return;
+            }
+
+            FileEntry entry = entries[selectedIndex];
+            modalTargetEntry = entry;
+            string sizeDesc;
+            if (entry.IsDirectory)
+            {
+                int childCount = 0;
+                try
+                {
+                    string[] subDirs = Directory.GetDirectories(entry.FullPath);
+                    string[] subFiles = Directory.GetFiles(entry.FullPath);
+                    childCount = (subDirs != null ? subDirs.Length : 0) + (subFiles != null ? subFiles.Length : 0);
+                }
+                catch { }
+                sizeDesc = childCount + " item(s)";
+            }
+            else
+            {
+                long bytes = entry.GetSizeBytes();
+                sizeDesc = entry.GetFormattedSize() + " (" + bytes + " bytes)";
+            }
+
+            var acl = PermissionManager.GetPermission(entry.FullPath);
+            bool ro = ZonderqOS.Storage.FileStoragePolicy.IsReadOnlyMountPath(entry.FullPath);
+            bool prot = ZonderqOS.Storage.FileStoragePolicy.IsProtectedSystemPath(entry.FullPath, out _);
+            string fsKind = VirtualFs.IsVirtualPath(entry.FullPath) ? "VirtualFS" : "FAT32";
+
+            propertiesSummaryLine1 = "Type: " + entry.FileTypeLabel + "   |   Size: " + sizeDesc;
+            propertiesSummaryLine2 = "Path: " + entry.FullPath;
+            propertiesSummaryLine3 = "Owner: " + acl.Owner + " (mode " + acl.Perms + ")   |   FS: " + fsKind;
+            propertiesSummaryLine4 = "Access: " + (ro ? "Read-Only" : "Read/Write") + (prot ? "  [PROTECTED SYSTEM]" : "");
+
+            dialogMode = 5;
+            dialogName = entry.Name ?? "";
+            status = "Properties: " + entry.Name;
+        }
+
+        private void FinishExtendedDialog()
+        {
+            if (dialogMode == 3)
+                FinishRename();
+            else if (dialogMode == 4)
+                FinishDeleteConfirmed();
+            else
+            {
+                dialogMode = 0;
+                dialogName = "";
+                modalTargetEntry = null;
+            }
+        }
+
+        private void FinishRename()
+        {
+            FileEntry target = modalTargetEntry;
+            string newName = dialogName ?? "";
+            if (target == null)
+            {
+                dialogMode = 0;
+                dialogName = "";
+                return;
+            }
+
+            if (!ZonderqOS.Storage.FileStoragePolicy.ValidateEntryName(newName, out string nameErr))
+            {
+                status = "Rename error: " + nameErr;
+                return;
+            }
+
+            if (string.Equals(newName, target.Name, StringComparison.Ordinal))
+            {
+                dialogMode = 0;
+                dialogName = "";
+                modalTargetEntry = null;
+                status = "Name unchanged";
+                return;
+            }
+
+            if (!SecurityContext.IsAuthenticated || string.IsNullOrEmpty(SecurityContext.CurrentUser))
+            {
+                status = "Authentication required to rename";
+                dialogMode = 0;
+                dialogName = "";
+                return;
+            }
+
+            string user = SecurityContext.CurrentUser;
+            string sourcePath = target.FullPath;
+            string destPath = Path.Combine(currentPath, newName).Replace('\\', '/');
+
+            try
+            {
+                if (ZonderqOS.Storage.FileStoragePolicy.IsProtectedSystemPath(sourcePath, out string protErr))
+                {
+                    status = "Blocked: " + protErr;
+                    dialogMode = 0;
+                    return;
+                }
+                if (ZonderqOS.Storage.FileStoragePolicy.IsReadOnlyMountPath(sourcePath) ||
+                    ZonderqOS.Storage.FileStoragePolicy.IsReadOnlyMountPath(destPath))
+                {
+                    status = "Read-only storage media: rename denied";
+                    dialogMode = 0;
+                    return;
+                }
+                if (!PermissionManager.CanWrite(sourcePath, user) ||
+                    !PermissionManager.CanWrite(currentPath, user))
+                {
+                    status = "Permission denied: cannot rename item";
+                    dialogMode = 0;
+                    return;
+                }
+
+                bool caseOnlyRename = string.Equals(newName, target.Name, StringComparison.OrdinalIgnoreCase);
+                if (!caseOnlyRename)
+                {
+                    string[] existingFiles = Directory.GetFiles(currentPath);
+                    string[] existingDirs = Directory.GetDirectories(currentPath);
+                    if (existingFiles == null || existingDirs == null)
+                    {
+                        status = "Cannot verify FAT32 names; rename cancelled";
+                        return;
+                    }
+                    if (FileManagerNamePolicy.HasCaseInsensitiveCollision(newName, existingFiles, existingDirs))
+                    {
+                        status = "Target name already exists (FAT32 collision)";
+                        return;
+                    }
+                }
+
+                ZonderqOS.Storage.FileStoragePolicy.BeginWriteScope(currentPath);
+                try
+                {
+                    if (target.IsDirectory)
+                        Directory.Move(sourcePath, destPath);
+                    else
+                        File.Move(sourcePath, destPath);
+                    PermissionManager.MovePermissionsUnder(sourcePath, destPath);
+                }
+                finally
+                {
+                    ZonderqOS.Storage.FileStoragePolicy.EndWriteScope(currentPath);
+                }
+
+                status = "Renamed '" + target.Name + "' to '" + newName + "'";
+                dialogMode = 0;
+                dialogName = "";
+                modalTargetEntry = null;
+                RefreshKeepStatus();
+            }
+            catch (Exception ex)
+            {
+                status = "Rename error: " + ex.Message;
+                dialogMode = 0;
+                dialogName = "";
+                modalTargetEntry = null;
+            }
+        }
+
+        private void FinishDeleteConfirmed()
+        {
+            FileEntry target = modalTargetEntry;
+            dialogMode = 0;
+            dialogName = "";
+            modalTargetEntry = null;
+            if (target == null)
+                return;
+
+            if (!SecurityContext.IsAuthenticated || string.IsNullOrEmpty(SecurityContext.CurrentUser))
+            {
+                status = "Authentication required to delete";
+                return;
+            }
+
+            string user = SecurityContext.CurrentUser;
+            string targetPath = target.FullPath;
+
+            try
+            {
+                if (ZonderqOS.Storage.FileStoragePolicy.IsProtectedSystemPath(targetPath, out string protErr))
+                {
+                    status = "Blocked: " + protErr;
+                    return;
+                }
+                if (ZonderqOS.Storage.FileStoragePolicy.IsReadOnlyMountPath(targetPath))
+                {
+                    status = "Read-only storage media: delete denied";
+                    return;
+                }
+                bool allowed = target.IsDirectory
+                    ? PermissionManager.CanDeleteRecursive(targetPath, user)
+                    : PermissionManager.CanWrite(targetPath, user);
+                if (!allowed || !PermissionManager.CanWrite(currentPath, user))
+                {
+                    status = "Permission denied: cannot delete '" + target.Name + "'";
+                    return;
+                }
+
+                ZonderqOS.Storage.FileStoragePolicy.BeginWriteScope(currentPath);
+                try
+                {
+                    if (target.IsDirectory)
+                    {
+                        Directory.Delete(targetPath, true);
+                        PermissionManager.RemovePermissionsUnder(targetPath);
+                    }
+                    else
+                    {
+                        File.Delete(targetPath);
+                        PermissionManager.RemovePermission(targetPath);
+                    }
+                }
+                finally
+                {
+                    ZonderqOS.Storage.FileStoragePolicy.EndWriteScope(currentPath);
+                }
+
+                status = "Deleted: " + target.Name;
+                RefreshKeepStatus();
+            }
+            catch (Exception ex)
+            {
+                status = "Delete error: " + ex.Message;
+            }
+        }
+
+        internal bool HandleToolbarPathBarChips(int x)
+        {
+            if (view.Width < 560)
+                return false;
+
+            int rightEdge = view.Width - 12;
+            // Right-to-left chips inside the path bar:
+            // [PROP:44] [DEL:36] [REN:36] [SORT:68] [VIEW:44] [>:24] [<:24]
+            int propX = rightEdge - 44;
+            int delX = propX - 40;
+            int renX = delX - 40;
+            int sortX = renX - 72;
+            int viewX = sortX - 48;
+            int fwdX = viewX - 28;
+            int backX = fwdX - 28;
+
+            if (x >= propX && x < propX + 44) { ShowSelectedProperties(); return true; }
+            if (x >= delX && x < delX + 36) { BeginDeleteSelected(); return true; }
+            if (x >= renX && x < renX + 36) { BeginRenameSelected(); return true; }
+            if (x >= sortX && x < sortX + 68) { CycleSortMode(); return true; }
+            if (x >= viewX && x < viewX + 44) { ToggleViewMode(); return true; }
+            if (x >= fwdX && x < fwdX + 24) { GoForward(); return true; }
+            if (x >= backX && x < backX + 24) { GoBack(); return true; }
+            return false;
+        }
+
+        internal static string FormatFileBytes(long bytes)
+        {
+            if (bytes < 0) return "--";
+            if (bytes < 1024L) return bytes + " B";
+            if (bytes < 1024L * 1024L) return (bytes / 1024L) + " KB";
+            long wholeMb = bytes / (1024L * 1024L);
+            long tenths = ((bytes % (1024L * 1024L)) * 10L) / (1024L * 1024L);
+            return wholeMb + "." + tenths + " MB";
+        }
     }
 
     public sealed class FileEntry
@@ -2269,6 +2846,9 @@ namespace ZonderqOS.GUI.Apps
         public readonly string FullPath;
         public readonly bool IsDirectory;
         public readonly IconType Icon;
+        public readonly string Extension;
+        public readonly string FileTypeLabel;
+        private long cachedSizeBytes = -2;
 
         public FileEntry(string name, string fullPath, bool isDirectory)
         {
@@ -2276,6 +2856,59 @@ namespace ZonderqOS.GUI.Apps
             FullPath = fullPath;
             IsDirectory = isDirectory;
             Icon = FileEntryIconResolver.Resolve(name, isDirectory);
+            Extension = isDirectory ? "" : (Path.GetExtension(name ?? "") ?? "").ToLowerInvariant();
+            FileTypeLabel = ResolveTypeLabel(Extension, isDirectory);
+        }
+
+        public long GetSizeBytes()
+        {
+            if (IsDirectory)
+                return 0;
+            if (cachedSizeBytes >= 0)
+                return cachedSizeBytes;
+            try
+            {
+                long len = new FileInfo(FullPath).Length;
+                cachedSizeBytes = len >= 0 ? len : 0;
+            }
+            catch
+            {
+                cachedSizeBytes = 0;
+            }
+            return cachedSizeBytes;
+        }
+
+        public string GetFormattedSize()
+        {
+            if (IsDirectory)
+                return "<DIR>";
+            return FileManagerApp.FormatFileBytes(GetSizeBytes());
+        }
+
+        private static string ResolveTypeLabel(string ext, bool isDirectory)
+        {
+            if (isDirectory) return "Folder";
+            switch (ext)
+            {
+                case ".txt": return "Text Document";
+                case ".md": return "Markdown";
+                case ".conf":
+                case ".cfg":
+                case ".ini": return "Configuration";
+                case ".log": return "Log File";
+                case ".sh": return "Shell Script";
+                case ".bas": return "BASIC Source";
+                case ".cs": return "C# Source";
+                case ".elf":
+                case ".efi": return "Executable";
+                case ".png": return "PNG Image";
+                case ".bmp": return "BMP Image";
+                case ".jpg":
+                case ".jpeg": return "JPEG Image";
+                case ".zpkg":
+                case ".zip": return "Package";
+                default: return string.IsNullOrEmpty(ext) ? "File" : (ext.Substring(1).ToUpperInvariant() + " File");
+            }
         }
     }
 
@@ -2417,9 +3050,13 @@ namespace ZonderqOS.GUI.Apps
                     UiMetrics.ButtonRadius, SystemTheme.InputBackground, UiPalette.AccentBorder);
 
                 ModernFontAtlas.DrawTextClipped(canvas, app.CurrentPath, pathX + 10, Y + 16,
-                    Math.Max(20, pathW - 20), ModernFontSize.Body, MainText, SystemTheme.InputBackground);
+                    Math.Max(20, pathW - (Width >= 560 ? 316 : 20)), ModernFontSize.Body, MainText, SystemTheme.InputBackground);
 
-                if (!string.IsNullOrEmpty(app.SearchText) && pathW >= 250)
+                if (Width >= 560)
+                {
+                    RenderToolbarActionChips(canvas);
+                }
+                else if (!string.IsNullOrEmpty(app.SearchText) && pathW >= 250)
                 {
                     int searchWidth = Math.Min(170, pathW / 3);
                     int searchX = pathX + pathW - searchWidth - 8;
@@ -2539,6 +3176,11 @@ namespace ZonderqOS.GUI.Apps
             // the compact 40px tile; keep it noninteractive and unpainted.
             if (height < FileManagerApp.MinPartialTileHeight)
                 return;
+            if (app.IsListViewMode)
+            {
+                RenderListView(canvas, x, y, width, height);
+                return;
+            }
             int iconSize = 42;
             int tileWidth = Math.Min(FileManagerApp.TileWidth, width);
             int labelWidth = Math.Min(88, Math.Max(1, tileWidth - 12));
@@ -2717,6 +3359,12 @@ namespace ZonderqOS.GUI.Apps
 
         private void Dialog(Canvas canvas)
         {
+            if (app.DialogMode >= 4)
+            {
+                RenderExtendedDialog(canvas);
+                return;
+            }
+
             // The old 280x126 minimum escaped the client on 240px displays
             // and when an existing window was shrunk after a mode change.
             // Keep even the 4px shadow inside the actual view.
@@ -2731,7 +3379,7 @@ namespace ZonderqOS.GUI.Apps
             canvas.DrawFilledRectangle(Color.FromArgb(38, 44, 51), x, y, width, height);
             canvas.DrawRectangle(Accent, x, y, width, height);
 
-            string title = app.DialogMode == 1 ? "New file" : "New folder";
+            string title = app.DialogMode == 1 ? "New file" : (app.DialogMode == 2 ? "New folder" : "Rename item");
             SmallTextRenderer.DrawClipped(canvas, title, x + 12, y + 12,
                 width - 24, Color.FromArgb(235, 239, 243));
 
@@ -2758,8 +3406,123 @@ namespace ZonderqOS.GUI.Apps
             }
 
             if (height >= 108 && width >= 200)
-                SmallTextRenderer.DrawClipped(canvas, "ENTER CREATE   ESC CANCEL",
+                SmallTextRenderer.DrawClipped(canvas,
+                    app.DialogMode == 3 ? "ENTER RENAME   ESC CANCEL" : "ENTER CREATE   ESC CANCEL",
                     x + 12, y + 94, width - 24, SecondaryText);
+        }
+
+        private void RenderToolbarActionChips(Canvas canvas)
+        {
+            int rightEdge = X + Width - 12;
+            int chipY = Y + 14;
+            int chipH = 20;
+
+            int propX = rightEdge - 44;
+            int delX = propX - 40;
+            int renX = delX - 40;
+            int sortX = renX - 72;
+            int viewX = sortX - 48;
+            int fwdX = viewX - 28;
+            int backX = fwdX - 28;
+
+            DrawChip(canvas, backX, chipY, 24, chipH, "<", app.CanGoBack);
+            DrawChip(canvas, fwdX, chipY, 24, chipH, ">", app.CanGoForward);
+            DrawChip(canvas, viewX, chipY, 44, chipH, app.IsListViewMode ? "LIST" : "GRID", true);
+            DrawChip(canvas, sortX, chipY, 68, chipH, "S:" + app.SortModeLabel, true);
+            bool hasSel = app.SelectedIndex >= 0 && app.SelectedIndex < app.Entries.Count;
+            DrawChip(canvas, renX, chipY, 36, chipH, "REN", hasSel);
+            DrawChip(canvas, delX, chipY, 36, chipH, "DEL", hasSel);
+            DrawChip(canvas, propX, chipY, 44, chipH, "PROP", hasSel);
+        }
+
+        private static void DrawChip(Canvas canvas, int x, int y, int w, int h, string text, bool enabled)
+        {
+            Color bg = enabled ? Color.FromArgb(38, 52, 66) : Color.FromArgb(26, 31, 38);
+            Color fg = enabled ? Color.WhiteSmoke : Color.FromArgb(95, 108, 120);
+            canvas.DrawFilledRectangle(bg, x, y, w, h);
+            canvas.DrawRectangle(enabled ? SystemTheme.AccentBorder : Color.FromArgb(52, 62, 72), x, y, w, h);
+            SmallTextRenderer.DrawCentered(canvas, text, x + 2, y + 6, w - 4, fg);
+        }
+
+        private void RenderListView(Canvas canvas, int x, int y, int width, int height)
+        {
+            int hdrH = FileManagerApp.ListHeaderHeight;
+            int rowH = FileManagerApp.ListRowHeight;
+            canvas.DrawFilledRectangle(ChromeRaised, x + 1, y + 1, Math.Max(1, width - 2), hdrH);
+            canvas.DrawLine(ChromeBorder, x + 1, y + hdrH, x + width - 1, y + hdrH);
+
+            int sizeColW = 76;
+            int typeColW = Math.Min(120, Math.Max(0, (width - 210)));
+            int nameColW = Math.Max(40, width - sizeColW - typeColW - 36);
+
+            SmallTextRenderer.DrawClipped(canvas, "NAME", x + 30, y + 8, nameColW, SecondaryText);
+            if (typeColW >= 56)
+                SmallTextRenderer.DrawClipped(canvas, "TYPE", x + 30 + nameColW + 6, y + 8, typeColW - 6, SecondaryText);
+            SmallTextRenderer.DrawClipped(canvas, "SIZE", x + width - sizeColW, y + 8, sizeColW - 6, SecondaryText);
+
+            int maxRows = Math.Max(1, (height - hdrH) / rowH);
+            for (int r = 0; r < maxRows; r++)
+            {
+                int index = app.ScrollIndex + r;
+                if (index >= app.Entries.Count)
+                    break;
+
+                FileEntry entry = app.Entries[index];
+                int ry = y + hdrH + r * rowH;
+                if (ry + rowH > y + height)
+                    break;
+
+                bool selected = index == app.SelectedIndex;
+                if (selected)
+                {
+                    canvas.DrawFilledRectangle(Color.FromArgb(41, 66, 87), x + 2, ry + 1, Math.Max(1, width - 4), rowH - 2);
+                    canvas.DrawFilledRectangle(Accent, x + 2, ry + 1, 3, rowH - 2);
+                }
+
+                IconManager.DrawScaled(canvas, ResolveEntryIcon(entry), x + 8, ry + 5, 16, 16);
+                Color fg = selected ? Color.WhiteSmoke : MainText;
+                SmallTextRenderer.DrawClipped(canvas, entry.Name ?? "", x + 30, ry + 9, nameColW, fg);
+                if (typeColW >= 56)
+                    SmallTextRenderer.DrawClipped(canvas, entry.FileTypeLabel ?? "", x + 30 + nameColW + 6, ry + 9, typeColW - 6, SecondaryText);
+                SmallTextRenderer.DrawClipped(canvas, entry.GetFormattedSize(), x + width - sizeColW, ry + 9, sizeColW - 6, SecondaryText);
+            }
+        }
+
+        private void RenderExtendedDialog(Canvas canvas)
+        {
+            int width = Math.Min(480, Math.Max(0, Width - 16));
+            int height = Math.Min(182, Math.Max(0, Height - 16));
+            if (width < 120 || height < 80)
+                return;
+            int x = X + (Width - width) / 2;
+            int y = Y + (Height - height) / 2;
+
+            bool isDelete = app.DialogMode == 4;
+            Color borderColor = isDelete ? Color.FromArgb(215, 86, 91) : Accent;
+            canvas.DrawFilledRectangle(Color.FromArgb(18, 22, 27), x + 4, y + 4, width, height);
+            canvas.DrawFilledRectangle(Color.FromArgb(34, 40, 48), x, y, width, height);
+            canvas.DrawRectangle(borderColor, x, y, width, height);
+            canvas.DrawFilledRectangle(borderColor, x, y, width, 28);
+
+            if (isDelete)
+            {
+                FileEntry t = app.ModalTargetEntry;
+                string itemLabel = t != null ? ((t.IsDirectory ? "folder" : "file") + " '" + t.Name + "'") : "item";
+                SmallTextRenderer.DrawClipped(canvas, "CONFIRM PERMANENT DELETE", x + 12, y + 9, width - 24, Color.WhiteSmoke);
+                SmallTextRenderer.DrawClipped(canvas, "Delete " + itemLabel + "?", x + 14, y + 44, width - 28, MainText);
+                SmallTextRenderer.DrawClipped(canvas, "Path: " + (t?.FullPath ?? ""), x + 14, y + 68, width - 28, SecondaryText);
+                SmallTextRenderer.DrawClipped(canvas, "This action cannot be undone on FAT32.", x + 14, y + 94, width - 28, Color.FromArgb(224, 174, 76));
+                SmallTextRenderer.DrawClipped(canvas, "ENTER CONFIRM DELETE   ESC CANCEL", x + 14, y + height - 26, width - 28, Color.WhiteSmoke);
+            }
+            else
+            {
+                SmallTextRenderer.DrawClipped(canvas, "PROPERTIES: " + (app.DialogName ?? ""), x + 12, y + 9, width - 24, Color.WhiteSmoke);
+                SmallTextRenderer.DrawClipped(canvas, app.PropertiesLine1, x + 14, y + 44, width - 28, MainText);
+                SmallTextRenderer.DrawClipped(canvas, app.PropertiesLine2, x + 14, y + 68, width - 28, SecondaryText);
+                SmallTextRenderer.DrawClipped(canvas, app.PropertiesLine3, x + 14, y + 92, width - 28, SecondaryText);
+                SmallTextRenderer.DrawClipped(canvas, app.PropertiesLine4, x + 14, y + 116, width - 28, Color.FromArgb(143, 190, 226));
+                SmallTextRenderer.DrawClipped(canvas, "ENTER / ESC CLOSE", x + 14, y + height - 26, width - 28, SecondaryText);
+            }
         }
     }
 }

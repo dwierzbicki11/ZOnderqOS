@@ -32,14 +32,14 @@ namespace ZonderqOS.GUI.Apps
             (ActionY - (Window.Y + ListTopOffset) - 8 + RowGap) / (RowHeight + RowGap)));
 
         private static readonly string[] TabLabels = { "DISKS", "PARTITIONS", "MOUNTS" };
-        private static readonly Color Surface = Color.FromArgb(19, 24, 30);
-        private static readonly Color Header = Color.FromArgb(25, 32, 39);
-        private static readonly Color Panel = Color.FromArgb(29, 36, 44);
-        private static readonly Color PanelHover = Color.FromArgb(38, 50, 61);
-        private static readonly Color PanelSelected = Color.FromArgb(37, 57, 74);
-        private static readonly Color Border = Color.FromArgb(55, 68, 80);
-        private static readonly Color Text = Color.FromArgb(232, 237, 242);
-        private static readonly Color Muted = Color.FromArgb(132, 149, 164);
+        private static Color Surface => SystemTheme.WindowBackground;
+        private static Color Header => SystemTheme.SurfaceElevated;
+        private static Color Panel => SystemTheme.Surface;
+        private static Color PanelHover => SystemTheme.SurfaceHover;
+        private static Color PanelSelected => SystemTheme.SurfaceSelected;
+        private static Color Border => SystemTheme.Border;
+        private static Color Text => SystemTheme.PrimaryText;
+        private static Color Muted => SystemTheme.SecondaryText;
         private static readonly Color Good = Color.FromArgb(78, 185, 126);
         private static readonly Color Warning = Color.FromArgb(224, 174, 76);
         private static readonly Color Danger = Color.FromArgb(215, 86, 91);
@@ -49,7 +49,9 @@ namespace ZonderqOS.GUI.Apps
         private readonly int[] deviceSourceIndex = new int[MaxDevices];
         private readonly string[] deviceIndexText = new string[MaxDevices];
         private readonly string[] deviceNames = new string[MaxDevices];
+        private readonly string[] deviceModels = new string[MaxDevices];
         private readonly string[] deviceDetails = new string[MaxDevices];
+        private readonly string[] deviceSmartText = new string[MaxDevices];
         private readonly string[] deviceSizeText = new string[MaxDevices];
         private readonly ulong[] deviceSizeMb = new ulong[MaxDevices];
         private readonly bool[] deviceProtected = new bool[MaxDevices];
@@ -60,6 +62,9 @@ namespace ZonderqOS.GUI.Apps
         private readonly string[] partitionNames = new string[MaxPartitions];
         private readonly string[] partitionDetails = new string[MaxPartitions];
         private readonly string[] partitionFsInfo = new string[MaxPartitions];
+        private readonly string[] partitionUuids = new string[MaxPartitions];
+        private readonly string[] partitionRoles = new string[MaxPartitions];
+        private readonly string[] partitionUsageText = new string[MaxPartitions];
         private readonly string[] partitionMounts = new string[MaxPartitions];
         private readonly string[] partitionSizeText = new string[MaxPartitions];
         private readonly ulong[] partitionSizeMb = new ulong[MaxPartitions];
@@ -368,7 +373,7 @@ namespace ZonderqOS.GUI.Apps
         {
             if (tab == 0)
             {
-                SmallTextRenderer.DrawClipped(canvas, deviceNames[index] ?? "DISK", x, y + 15, width - 150, Text);
+                SmallTextRenderer.DrawClipped(canvas, deviceModels[index] ?? deviceNames[index] ?? "DISK", x, y + 15, width - 150, Text);
                 SmallTextRenderer.DrawClipped(canvas, deviceDetails[index] ?? string.Empty, x, y + 35, width - 150, Muted);
                 DrawSizeChip(canvas, x + width - 135, y + 12, 125, deviceSizeMb[index], selected ? SystemTheme.Accent : Text);
             }
@@ -430,17 +435,18 @@ namespace ZonderqOS.GUI.Apps
         private void RenderDeviceDetails(Canvas canvas, int x, int y, int width)
         {
             int index = selection;
-            DrawDetailLine(canvas, x, y + 58, width, "NAME", deviceNames[index], Text);
-            DrawDetailLine(canvas, x, y + 88, width, "INDEX", deviceIndexText[index], Text);
-            DrawDetailLine(canvas, x, y + 118, width, "SIZE", deviceSizeText[index], Text);
-            DrawDetailLine(canvas, x, y + 148, width, "PARAMETERS", deviceDetails[index], Muted);
-            DrawDetailLine(canvas, x, y + 178, width, "PROTECTION",
-                deviceProtected[index] ? "PROTECTED (SYSTEM/BOOT)" : "WRITABLE DISK",
+            DrawDetailLine(canvas, x, y + 52, width, "MODEL", deviceModels[index] ?? deviceNames[index], Text);
+            DrawDetailLine(canvas, x, y + 78, width, "DEVICE", deviceNames[index] + " (#" + deviceIndexText[index] + ")", Text);
+            DrawDetailLine(canvas, x, y + 104, width, "CAPACITY", deviceSizeText[index], Text);
+            DrawDetailLine(canvas, x, y + 130, width, "BUS/TABLE", deviceDetails[index], Muted);
+            DrawDetailLine(canvas, x, y + 156, width, "SMART", deviceSmartText[index] ?? "Unavailable (No ATA/NVMe SMART)", Muted);
+            DrawDetailLine(canvas, x, y + 182, width, "STATUS",
+                deviceProtected[index] ? "READ-ONLY PROTECTED (SYSTEM/BOOT)" : "READ-ONLY INSPECT (WRITABLE)",
                 deviceProtected[index] ? Warning : Good);
-            DrawInfoBox(canvas, x + 14, y + 215, width - 28,
+            DrawInfoBox(canvas, x + 14, y + 216, width - 28,
                 deviceProtected[index]
-                    ? "Active system or boot media is protected from formatting."
-                    : "R rescans partitions. F prepares disk with MBR + FAT32 (confirmation required).",
+                    ? "Active system, EFI or boot media is protected from formatting."
+                    : "Read-only by default. R rescans. F formats disk (root + confirmation).",
                 deviceProtected[index] ? Warning : Good);
         }
 
@@ -450,17 +456,19 @@ namespace ZonderqOS.GUI.Apps
             int source = partitionSourceIndex[index];
             string mount = partitionMounts[index];
             bool prot = partitionProtected[index];
-            DrawDetailLine(canvas, x, y + 58, width, "PARTITION", partitionNames[index], Text);
-            DrawDetailLine(canvas, x, y + 88, width, "FILESYSTEM", partitionFsInfo[index] ?? "Unknown", Text);
-            DrawDetailLine(canvas, x, y + 118, width, "SIZE", partitionSizeText[index], Text);
-            DrawDetailLine(canvas, x, y + 148, width, "MOUNT", string.IsNullOrEmpty(mount) ? "NOT MOUNTED" : mount,
+            DrawDetailLine(canvas, x, y + 50, width, "ROLE", partitionRoles[index] ?? "Data Partition", prot ? Warning : Text);
+            DrawDetailLine(canvas, x, y + 74, width, "FILESYSTEM", partitionFsInfo[index] ?? "Unknown", Text);
+            DrawDetailLine(canvas, x, y + 98, width, "UUID", partitionUuids[index] ?? "--", Muted);
+            DrawDetailLine(canvas, x, y + 122, width, "SIZE/SPACE", partitionUsageText[index] ?? partitionSizeText[index], Text);
+            DrawDetailLine(canvas, x, y + 146, width, "MOUNT", string.IsNullOrEmpty(mount) ? "NOT MOUNTED" : mount,
                 string.IsNullOrEmpty(mount) ? Muted : Good);
-            DrawDetailLine(canvas, x, y + 178, width, "STATUS", prot ? "PROTECTED SYSTEM/BOOT" : "AVAILABLE",
+            DrawDetailLine(canvas, x, y + 170, width, "RESIZE", "DISABLED (Safe offline shrink unsupported)", Muted);
+            DrawDetailLine(canvas, x, y + 194, width, "PROTECTION", prot ? "LOCKED (SYSTEM/EFI/FOREIGN/MOUNTED)" : "AVAILABLE (CONFIRM REQ)",
                 prot ? Warning : Good);
-            DrawInfoBox(canvas, x + 14, y + 215, width - 28,
+            DrawInfoBox(canvas, x + 14, y + 224, width - 28,
                 (source == 0 || prot)
-                    ? "System/BootGuard partition is protected from formatting or deletion."
-                    : "F formats partition to FAT32. D deletes partition (confirmation required).",
+                    ? "System, EFI, Kali EXT4 & mounted partitions are protected from edits."
+                    : "Enter/M mounts FAT volume. F formats FAT32, D deletes (root + confirm).",
                 (source == 0 || prot) ? Warning : Good);
         }
 
@@ -511,11 +519,12 @@ namespace ZonderqOS.GUI.Apps
             {
                 int source = SelectedPartitionSource();
                 string mount = SelectedPartitionMount();
+                bool isRoot = source == 0 || string.Equals(mount, "/", StringComparison.Ordinal);
                 bool prot = selection >= 0 && selection < partitionCount && partitionProtected[selection];
                 DrawAction(canvas, 1, x + buttonWidth + gap, y, buttonWidth,
-                    (source == 0 || prot) ? "SYSTEM VOLUME" : string.IsNullOrEmpty(mount) ? "MOUNT" : "UNMOUNT",
-                    (source == 0 || prot) ? "PROTECTED" : "ENTER / M",
-                    IconType.Folder, (source == 0 || prot) ? Warning : Good);
+                    isRoot ? "SYSTEM VOLUME" : string.IsNullOrEmpty(mount) ? "MOUNT" : "UNMOUNT",
+                    isRoot ? "PROTECTED" : "ENTER / M",
+                    IconType.Folder, isRoot ? Warning : Good);
                 DrawAction(canvas, 2, x + (buttonWidth + gap) * 2, y, buttonWidth,
                     prot ? "PROTECTED" : "FORMAT FAT32",
                     prot ? "LOCKED" : "F / D=DEL",
@@ -598,6 +607,7 @@ namespace ZonderqOS.GUI.Apps
 
         private void RefreshSnapshot()
         {
+            VolumeMountEngine.RescanStorageAndPruneDetached(out _, out _, out _);
             ClearSnapshot();
             LoadDevices();
             LoadPartitions();
@@ -615,7 +625,9 @@ namespace ZonderqOS.GUI.Apps
                 deviceSourceIndex[i] = -1;
                 deviceIndexText[i] = null;
                 deviceNames[i] = null;
+                deviceModels[i] = null;
                 deviceDetails[i] = null;
+                deviceSmartText[i] = null;
                 deviceSizeText[i] = null;
                 deviceSizeMb[i] = 0;
                 deviceProtected[i] = true;
@@ -628,6 +640,9 @@ namespace ZonderqOS.GUI.Apps
                 partitionNames[i] = null;
                 partitionDetails[i] = null;
                 partitionFsInfo[i] = null;
+                partitionUuids[i] = null;
+                partitionRoles[i] = null;
+                partitionUsageText[i] = null;
                 partitionMounts[i] = null;
                 partitionSizeText[i] = null;
                 partitionSizeMb[i] = 0;
@@ -658,9 +673,11 @@ namespace ZonderqOS.GUI.Apps
                     deviceSourceIndex[slot] = source;
                     deviceIndexText[slot] = source.ToString();
                     deviceNames[slot] = string.IsNullOrEmpty(device.Name) ? "DISK " + source : device.Name;
+                    deviceModels[slot] = string.IsNullOrEmpty(inspected.Model) ? deviceNames[slot] : inspected.Model;
                     deviceDetails[slot] = inspected.InterfaceType + "  |  " + inspected.PartitionTableType + "  |  " + inspected.FilesystemsSummary;
+                    deviceSmartText[slot] = inspected.SmartStatus;
                     deviceSizeMb[slot] = sizeMb;
-                    deviceSizeText[slot] = sizeMb + " MB";
+                    deviceSizeText[slot] = inspected.FormattedCapacity;
                     deviceProtected[slot] = !inspected.CanInstall || RamRootVolume.IsRamDevice(device);
                     deviceTokens[slot] = inspected.IdentityToken;
                 }
@@ -688,12 +705,56 @@ namespace ZonderqOS.GUI.Apps
                     partitionIndexText[slot] = source.ToString();
                     partitionNames[slot] = string.IsNullOrEmpty(part.Name) ? "PARTITION " + source : part.Name;
                     string host = part.Host != null && !string.IsNullOrEmpty(part.Host.Name) ? part.Host.Name : "?";
-                    string fs = FilesystemSignatureProbe.ProbePartitionFilesystem(part, out string label);
+                    string fs = FilesystemSignatureProbe.ProbePartitionFilesystem(
+                        part, out string label, out bool hasFree, out ulong freeMb, out string volUuid);
                     string fsDesc = string.IsNullOrEmpty(label) ? fs : (fs + " (" + label + ")");
                     partitionFsInfo[slot] = fsDesc;
-                    partitionDetails[slot] = "HOST " + host + "  |  FS " + fsDesc + "  |  LBA " + part.StartSector;
+
+                    string role = "Data Partition";
+                    bool isEsp = string.Equals((label ?? string.Empty).Trim(), "ZONDERQEFI", StringComparison.OrdinalIgnoreCase);
+                    bool isForeign = (fs ?? string.Empty).StartsWith("EXT", StringComparison.OrdinalIgnoreCase) ||
+                                     string.Equals(fs, "NTFS", StringComparison.OrdinalIgnoreCase) ||
+                                     string.Equals(fs, "exFAT", StringComparison.OrdinalIgnoreCase);
+                    bool isZonderqData = string.Equals((label ?? string.Empty).Trim(), DataVolumePolicy.RequiredLabel, StringComparison.OrdinalIgnoreCase);
+                    string resolvedUuid = string.IsNullOrEmpty(volUuid) ? "--" : volUuid;
+
+                    if (part.Host != null)
+                    {
+                        DiskCatalogEntry hostCatalog = DiskCatalog.InspectDevice(part.Host, -1, 0);
+                        if (hostCatalog != null && hostCatalog.Partitions != null)
+                        {
+                            for (int pi = 0; pi < hostCatalog.Partitions.Length; pi++)
+                            {
+                                var ps = hostCatalog.Partitions[pi];
+                                if (ps != null && ps.StartSector == part.StartSector)
+                                {
+                                    role = ps.RoleDescription;
+                                    isEsp = isEsp || ps.IsEfiPartition;
+                                    isForeign = isForeign || ps.IsForeignOsPartition;
+                                    if (!string.IsNullOrEmpty(ps.VolumeUuid))
+                                        resolvedUuid = ps.VolumeUuid;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+
+                    partitionRoles[slot] = role;
+                    partitionUuids[slot] = resolvedUuid;
+                    partitionDetails[slot] = "HOST " + host + "  |  " + fsDesc + "  |  " + role;
                     partitionSizeMb[slot] = sizeMb;
                     partitionSizeText[slot] = sizeMb + " MB";
+                    if (hasFree && sizeMb > 0)
+                    {
+                        ulong clampedFree = freeMb > sizeMb ? sizeMb : freeMb;
+                        ulong usedMb = sizeMb - clampedFree;
+                        partitionUsageText[slot] = sizeMb + " MB (Used " + usedMb + " / Free " + clampedFree + " MB)";
+                    }
+                    else
+                    {
+                        partitionUsageText[slot] = sizeMb + " MB (Free space N/A for " + fs + ")";
+                    }
+
                     string mnt = global::ZonderqOS.GUI.StorageMountManager.GetMountPoint(source);
                     partitionMounts[slot] = mnt;
 
@@ -701,7 +762,8 @@ namespace ZonderqOS.GUI.Apps
                                          RamRootVolume.IsRamPartition(part) ||
                                          DiskCatalog.IsDeviceHostingActiveRoot(part.Host) ||
                                          LimineBootMediaDetector.IsBootOrInstallationMedia(part.Host);
-                    partitionProtected[slot] = hostProtected || !string.IsNullOrEmpty(mnt);
+                    partitionProtected[slot] = hostProtected || !string.IsNullOrEmpty(mnt) ||
+                                               isEsp || isForeign || isZonderqData;
                     partitionHostTokens[slot] = FindTokenForHostDevice(part.Host);
                     partitionStartSectors[slot] = part.StartSector;
                 }
@@ -785,13 +847,13 @@ namespace ZonderqOS.GUI.Apps
                 return;
 
             int source = partitionSourceIndex[selection];
-            if (source == 0)
+            string mount = partitionMounts[selection];
+            if (source == 0 || string.Equals(mount, "/", StringComparison.Ordinal))
             {
                 SetStatus("SYSTEM VOLUME / IS PROTECTED", Warning);
                 return;
             }
 
-            string mount = partitionMounts[selection];
             string error;
             if (string.IsNullOrEmpty(mount))
             {
@@ -799,7 +861,7 @@ namespace ZonderqOS.GUI.Apps
                 if (global::ZonderqOS.GUI.StorageMountManager.TryMount(source, out mountedAt, out error))
                 {
                     RefreshSnapshot();
-                    SetStatus("PARTITION MOUNTED", Good);
+                    SetStatus("MOUNTED AT " + mountedAt, Good);
                 }
                 else
                 {
@@ -811,7 +873,7 @@ namespace ZonderqOS.GUI.Apps
                 if (global::ZonderqOS.GUI.StorageMountManager.TryUnmount(source, out error))
                 {
                     RefreshSnapshot();
-                    SetStatus("PARTITION UNMOUNTED", Good);
+                    SetStatus("UNMOUNTED (SAFE TO REMOVE)", Good);
                 }
                 else
                 {

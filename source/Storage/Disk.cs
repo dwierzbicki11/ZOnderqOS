@@ -125,6 +125,7 @@ namespace ZonderqOS
 #if !ZONDERQ_3094_RAM_ROOT
                 _verifiedPersistentDataRootMounted = true;
 #endif
+                ZonderqOS.Storage.VolumeMountEngine.EnsureClipboardHooksBound();
 #if ZONDERQ_3094_RAM_ROOT
                 WriteMessage.WriteOK("Mounted ephemeral ZonderqOS FAT32 RAM root at '/' (no physical writes).", "VFS");
 #else
@@ -221,12 +222,35 @@ namespace ZonderqOS
 
         private static bool RejectVirtualMutation(string path, string operation)
         {
-            if (!VirtualFs.IsReadOnlyPath(path))
+            if (VirtualFs.IsReadOnlyPath(path))
+            {
+                WriteMessage.WriteError($"Read-only virtual filesystem: {operation} is not allowed on {path}", "FS");
+                SecurityLogger.LogEvent("WARN",
+                    $"Rejected {operation} on read-only virtual path {path} by {SecurityContext.CurrentUser}");
+                CommandIO.LastCommandSuccess = false;
+                return true;
+            }
+
+            if (ZonderqOS.Storage.FileStoragePolicy.IsReadOnlyMountPath(path))
+            {
+                WriteMessage.WriteError($"Read-only storage media: {operation} is not allowed on {path}", "FS");
+                SecurityLogger.LogEvent("WARN",
+                    $"Rejected {operation} on read-only media {path} by {SecurityContext.CurrentUser}");
+                CommandIO.LastCommandSuccess = false;
+                return true;
+            }
+
+            return false;
+        }
+
+        private static bool RejectProtectedSystemMutation(string path, string operation)
+        {
+            if (!ZonderqOS.Storage.FileStoragePolicy.IsProtectedSystemPath(path, out string reason))
                 return false;
 
-            WriteMessage.WriteError($"Read-only virtual filesystem: {operation} is not allowed on {path}", "FS");
+            WriteMessage.WriteError($"Protected system path ({operation} blocked): {reason}", "SEC");
             SecurityLogger.LogEvent("WARN",
-                $"Rejected {operation} on read-only virtual path {path} by {SecurityContext.CurrentUser}");
+                $"Rejected {operation} on protected path {path} by {SecurityContext.CurrentUser}");
             CommandIO.LastCommandSuccess = false;
             return true;
         }
@@ -249,6 +273,9 @@ namespace ZonderqOS
                 CommandIO.LastCommandSuccess = false;
                 return;
             }
+
+            if (RejectVirtualMutation(path, "write"))
+                return;
 
             if (!PermissionManager.CanCreate(path, SecurityContext.CurrentUser))
             {
@@ -290,6 +317,9 @@ namespace ZonderqOS
                 CommandIO.LastCommandSuccess = false;
                 return;
             }
+
+            if (RejectVirtualMutation(path, "write"))
+                return;
 
             if (!PermissionManager.CanCreate(path, SecurityContext.CurrentUser))
             {
@@ -359,7 +389,8 @@ namespace ZonderqOS
         {
             CommandIO.LastCommandSuccess = false;
             if (RejectVirtualMutation(sourcePath, "move source") ||
-                RejectVirtualMutation(destinationPath, "move destination"))
+                RejectVirtualMutation(destinationPath, "move destination") ||
+                RejectProtectedSystemMutation(sourcePath, "move"))
                 return;
 
             if (!File.Exists(sourcePath))
@@ -429,7 +460,8 @@ namespace ZonderqOS
                 return;
             }
 
-            if (RejectVirtualMutation(path, "delete"))
+            if (RejectVirtualMutation(path, "delete") ||
+                RejectProtectedSystemMutation(path, "delete"))
                 return;
 
             if (File.Exists(path) && !PermissionManager.CanWrite(path, SecurityContext.CurrentUser))
@@ -511,7 +543,8 @@ namespace ZonderqOS
                 return;
             }
 
-            if (RejectVirtualMutation(path, "rmdir"))
+            if (RejectVirtualMutation(path, "rmdir") ||
+                RejectProtectedSystemMutation(path, "rmdir"))
                 return;
 
             bool canRemove = recursive
@@ -648,11 +681,25 @@ namespace ZonderqOS
 
         public static void MountPartition(string partitionId, string mountPoint)
         {
-            // Additional mounts via index-based FAT are unsafe after USB
-            // hotplug and can double-mount the active writable root.
-            // Keep the approved persistent root mounted at / only.
-            WriteMessage.WriteError("Manual mounts disabled in Cosmos 3.0.95 pending stable device-bound secondary mounts.", "VFS");
-            CommandIO.LastCommandSuccess = false;
+            if (!int.TryParse(partitionId, out int idx) || idx <= 0)
+            {
+                // Preserve Cosmos 3.0.95 safety policy for index-0 / unverified raw mounts.
+                WriteMessage.WriteError("Manual mounts disabled in Cosmos 3.0.95 pending stable device-bound secondary mounts.", "VFS");
+                CommandIO.LastCommandSuccess = false;
+                return;
+            }
+
+            if (ZonderqOS.Storage.VolumeMountEngine.TryMountPartition(
+                idx, mountPoint, false, out string resolvedMount, out string err))
+            {
+                WriteMessage.WriteOK($"Mounted partition [{idx}] at {resolvedMount}", "VFS");
+                CommandIO.LastCommandSuccess = true;
+            }
+            else
+            {
+                WriteMessage.WriteError(err ?? $"Could not mount partition [{idx}].", "VFS");
+                CommandIO.LastCommandSuccess = false;
+            }
         }
 
         public static void UnmountPartition(string mountPoint)
@@ -664,14 +711,14 @@ namespace ZonderqOS
                 return;
             }
 
-            if (VfsManager.TryUnmount(mountPoint))
+            if (ZonderqOS.Storage.VolumeMountEngine.TryUnmountByPath(mountPoint, out string err))
             {
-                WriteMessage.WriteOK($"Unmounted {mountPoint}", "VFS");
+                WriteMessage.WriteOK($"Unmounted {mountPoint} (safe to remove)", "VFS");
                 CommandIO.LastCommandSuccess = true;
             }
             else
             {
-                WriteMessage.WriteError($"Cannot unmount {mountPoint}", "VFS");
+                WriteMessage.WriteError(err ?? $"Cannot unmount {mountPoint}", "VFS");
                 CommandIO.LastCommandSuccess = false;
             }
         }

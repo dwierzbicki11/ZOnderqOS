@@ -1,0 +1,8 @@
+NAME         TYPE        SIZE        BLOCKS     BLKSZ
+sata0        disk        256.0M      524288     512
+usb0         disk        96.0M       196608     512
+cdrom0       disk        29.0M       14823      2048
+part0        part        255.0M      522240     512
+part1        part        95.0M       194560     512
+part2        part        29.0M       14823      2048
+Devices: 3 | partitions: 3

@@ -957,6 +957,44 @@ namespace UniversalInstallerSmoke
                 "[Test M] Bogus binary unexpectedly had ELF magic");
             Console.WriteLine("[Test M] Critical error paths PASSED!");
 
+            // =========================================================================
+            // TEST N: Sprint 2 Storage — FAT32 FSInfo Free Space, FAT32/EXT4 UUID & Protection
+            // =========================================================================
+            Console.WriteLine("[Test N] Verifying FAT32 FSInfo free space, FAT32/EXT4 UUID extraction & DiskCatalog protection...");
+            byte[] fatSec0 = new byte[512];
+            fatSec0[11] = 0x00; fatSec0[12] = 0x02; // 512 B/sector
+            fatSec0[13] = 8;                        // 8 sectors/cluster = 4 KiB/cluster
+            fatSec0[67] = 0x7C; fatSec0[68] = 0x8E; fatSec0[69] = 0xA9; fatSec0[70] = 0x28; // Serial 28A9-8E7C
+            byte[] fatFsInfo = new byte[512];
+            Array.Copy(BitConverter.GetBytes(0x41615252U), 0, fatFsInfo, 0, 4);   // RRaA
+            Array.Copy(BitConverter.GetBytes(0x61417272U), 0, fatFsInfo, 484, 4); // rrAa
+            Array.Copy(BitConverter.GetBytes(32768U), 0, fatFsInfo, 488, 4);      // 32768 * 4 KiB = 128 MiB free
+            Assert(FilesystemSignatureProbe.TryReadFat32FreeMegabytesFromBuffers(fatSec0, fatFsInfo, out ulong fatFreeMb) &&
+                   fatFreeMb == 128UL,
+                "[Test N] FAT32 FSInfo free space mismatch: expected 128 MiB, got " + fatFreeMb);
+            string fatUuid = FilesystemSignatureProbe.ExtractVolumeUuid(fatSec0, null, "FAT32");
+            Assert(fatUuid == "28A9-8E7C", "[Test N] FAT32 volume serial UUID mismatch: " + fatUuid);
+
+            byte[] extSbTest = new byte[512];
+            extSbTest[56] = 0x53; extSbTest[57] = 0xEF;
+            byte[] sampleUuidBytes = { 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff, 0x01 };
+            Array.Copy(sampleUuidBytes, 0, extSbTest, 104, 16);
+            string extUuid = FilesystemSignatureProbe.ExtractVolumeUuid(null, extSbTest, "EXT2/3/4");
+            Assert(extUuid == "11223344-5566-7788-99aa-bbccddeeff01", "[Test N] EXT4 UUID mismatch: " + extUuid);
+
+            // Verify DiskCatalog protects EFI (ESP) and Kali EXT4 partitions
+            bool sawProtectedEsp = false;
+            bool sawProtectedExt4 = false;
+            for (int pi = 0; pi < asusEntry.Partitions.Length; pi++)
+            {
+                var p = asusEntry.Partitions[pi];
+                if (p.IsEfiPartition && p.IsProtectedSystemPartition) sawProtectedEsp = true;
+                if (p.IsForeignOsPartition && p.IsProtectedSystemPartition) sawProtectedExt4 = true;
+            }
+            Assert(sawProtectedEsp && sawProtectedExt4,
+                "[Test N] DiskCatalog MUST mark both EFI ESP and Kali EXT4 as protected!");
+            Console.WriteLine("[Test N] FAT32 FSInfo free space, FAT32/EXT4 UUID & EFI/EXT4 protection PASSED!");
+
             Console.WriteLine("=== ALL UNIVERSAL INSTALLER SMOKE TESTS PASSED ===");
             return 0;
         }

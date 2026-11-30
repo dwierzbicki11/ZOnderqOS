@@ -1,0 +1,1 @@
+[FS] [OK] Copied file from /root/s2dir/orig.txt to /root/s2dir/copy.txt

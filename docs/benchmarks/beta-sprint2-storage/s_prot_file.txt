@@ -1,0 +1,1 @@
+[SEC] [ERROR] Protected system path (delete blocked): Protected critical system file: /boot/limine/limine.conf

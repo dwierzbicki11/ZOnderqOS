@@ -1,0 +1,1 @@
+[FS] [OK] File deleted: /root/s2dir/orig.txt

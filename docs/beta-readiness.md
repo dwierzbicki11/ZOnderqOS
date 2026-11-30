@@ -1,22 +1,35 @@
-# ZonderqOS Gen3 — Beta Readiness Status (`feat/beta-readiness-sprint1`)
+# ZonderqOS Gen3 — Beta Readiness Status (`feat/beta-sprint2-files-storage`)
 
 - **Current OS Version**: `v2.0.0-alfa` (`1.0.2`) — **NOT promoted to Beta** until physical ASUS X540LA verification gates are confirmed by the user.
 - **Cosmos Kernel SDK**: Stock `Cosmos.Kernel` Gen3 `3.0.99` (unmodified; no experimental SMP/SMT).
-- **Base Dual-Boot Checkpoint**: `checkpoint/p0-dualboot-183a5446` (`fix/p0-dualboot-uefi-stability-hardening`, pushed to `origin`).
+- **Checkpoints**:
+  - `checkpoint/p0-dualboot-183a5446` (`fix/p0-dualboot-uefi-stability-hardening`)
+  - `checkpoint/beta-sprint1-658347bc` (`feat/beta-readiness-sprint1`)
 
 ## Beta Gate Summary
 
 | Area | Verification Scope | Status | Evidence & Notes |
 |---|---|---|---|
 | **Build & Packaging** | Clean x64 + ARM64 builds + BootGuard hybrid ISO | **PASS** | `./verify-builds.sh && ./tools/patch-iso-bootguard.sh output-x64/ZonderqOS.iso` succeeded with exit code `0`. |
-| **P0 Installer & UEFI Dual Boot (QEMU/OVMF)** | BootGuard -> Limine v10.8.5 -> Slot A, cross-partition GPT `guid(<PARTUUID>):` & MBR `boot(1):` chainload to Kali GRUB & `BOOTX64_PREV.EFI`, NVRAM rejection, foreign `BOOTX64.EFI` preservation, Legacy BIOS | **PASS** | `tests/test_dualboot_p0_p1_ovmf.py` (all 7 scenarios PASS) + `tests/UniversalInstallerSmoke` (Tests A–M PASS) + `tests/UpdateEngineSmoke` (PASS). |
+| **P0 Installer & UEFI Dual Boot (QEMU/OVMF)** | BootGuard -> Limine v10.8.5 -> Slot A, cross-partition GPT `guid(<PARTUUID>):` & MBR `boot(1):` chainload to Kali GRUB & `BOOTX64_PREV.EFI`, NVRAM rejection, foreign `BOOTX64.EFI` preservation, Legacy BIOS | **PASS** | `tests/test_dualboot_p0_p1_ovmf.py` (all 7 scenarios PASS) + `tests/UniversalInstallerSmoke` (Tests A–N PASS) + `tests/UpdateEngineSmoke` (PASS). |
 | **P0 Installer & UEFI Dual Boot (ASUS X540LA)** | Physical dual boot of both Kali Linux and ZonderqOS on `/dev/sda` | **PENDING** | Physical SSD was never modified; awaiting user confirmation on ASUS X540LA hardware. |
-| **Ethernet & USB Networking Stack (QEMU)** | PCI/USB discovery, driver bind, DHCPv4 (`DISCOVER/OFFER/REQUEST/ACK/RENEW/RELEASE`), Static IPv4, ARP, ICMP Echo, UDP/53 DNS + 32-slot TTL cache, TCP, disconnect/reconnect, reboot config persistence | **PASS** | `tests/test_beta_network_qemu.py` (`e1000e`, `virtio-net-pci`, `usb-net` + all 17 CLI checks + static IPv4 `10.0.2.20` reboot persistence PASS) + `tests/UsbTetheringSmoke` (PASS). |
-| **Physical ASUS X540LA Networking** | USB Tethering (`UsbTetheringDriver`) vs built-in Realtek PCIe NICs | **PENDING / UNSUPPORTED PCI NIC** | Built-in `10EC:8136` (Realtek RTL810xE Fast Ethernet) and `10EC:B723` (Realtek RTL8723BE Wi-Fi) are detected via PCI enumeration and explicitly reported as `Unsupported Driver` / `NO DRIVER` because stock Cosmos `3.0.99` provides no Realtek PCIe NIC driver. Live networking on ASUS X540LA is supported via phone USB Tethering (`RNDIS`/`CDC-ECM`/`CDC-NCM`), pending physical user test. |
-| **Network Manager GUI (`NetworkCenterApp`)** | Interface inventory (bound + unbound PCI NICs), hardware model/MAC/IPv4/GW/DNS, DHCP/Static editor & persistence, Connect/Disconnect/Renew DHCP, Ping & DNS Lookup, RX/TX counters, theme/notification integration | **PASS** | Verified via `tests/test_beta_network_qemu.py` (QEMU GUI launch via Command Palette) and `tests/test_network_https_ota_contracts.py` + `tests/test_alpha_en_us_ui_contracts.py` (195 pytest checks PASS). |
-| **Terminal Network Tools** | `ipconfig`, `ping`, `nslookup`, `netstat`, `route`, `dhcp`, `net`, `dns` | **PASS** | All 17 E2E command outputs verified in QEMU (`docs/benchmarks/beta-network/t_*.txt`), including flag validation and invalid argument error handling. |
-| **System Settings & Device Manager Integration** | `SettingsApp` (`NETWORK & INTERNET` live status, DHCP/Static toggle, quick launch to Network Manager & Device Manager), `DeviceManagerApp` (bound + unbound PCI NICs), persistence across restart | **PASS** | Verified in QEMU (`persisted_settings.conf` + reboot auto-apply of `10.0.2.20/24`) and host contract tests. |
-| **P1 Fault Isolation & Recovery** | Crash recovery of all 3 `limine.conf` copies, ELF64 validation before OTA staging, disk-space write probe, `settings.conf.bak` fallback, fault-isolated GUI app launch | **PASS** | Verified via `tests/UpdateEngineSmoke`, `tests/test_stage3_fault_isolation.py`, and `tests/UniversalInstallerSmoke`. |
+| **Sprint 1: Ethernet & USB Networking Stack (QEMU)** | PCI/USB discovery, driver bind, DHCPv4, Static IPv4, ARP, ICMP, UDP/53 DNS + cache, TCP, disconnect/reconnect, reboot persistence | **PASS** | `tests/test_beta_network_qemu.py` (`e1000e`, `virtio-net-pci`, `usb-net` + 17 CLI checks + static IPv4 reboot persistence PASS). |
+| **Sprint 1: Physical ASUS X540LA Networking** | USB Tethering (`UsbTetheringDriver`) vs built-in Realtek PCIe NICs | **PENDING / UNSUPPORTED PCI NIC** | Built-in `10EC:8136` (RTL810xE) and `10EC:B723` (RTL8723BE) are detected via PCI and marked `Unsupported Driver` / `NO DRIVER`. Live networking via phone USB Tethering is `PENDING` hardware confirmation. |
+| **Sprint 2: File Manager (`FileManagerApp`)** | Grid & List views (`F3`/`Ctrl+L`), Back/Forward history (`Alt+Left/Right`), Sort Name/Size/Type (`F6`/`Ctrl+S`), New File/Folder, Rename (`F2`), Delete with confirmation (`Delete`), Properties (`F4`), Search/Filter, Context Menu, 16 KiB chunked copy with progress/cancel/disk-full/RO defense | **PASS** | `tests/GuiFileClipboardSmoke` (97 PASS), `tests/GuiFileNamePolicySmoke` (193 PASS), `pytest` (332 passed, 67 subtests), `tests/test_beta_sprint2_storage_qemu.py` (QEMU GUI launch + `F3`/`F6`/`F5` PASS). |
+| **Sprint 2: Disk Manager (`DiskManagerApp`)** | SATA/USB/NVMe/VirtIO detection, hardware model, capacity, GPT/MBR partitions, FS/Label/UUID, FAT32 FSInfo & EXT4 free/used space, EFI/System/Foreign OS role classification, secondary FAT mount/unmount, honest SMART unavailable status, resize disabled, hard protection of active root/EFI/Kali EXT4 | **PASS** | `tests/UniversalInstallerSmoke` (Test N PASS), `tests/test_beta_sprint2_storage_qemu.py` (QEMU Disk Manager GUI launch + tabs/refresh PASS). |
+| **Sprint 2: USB Mass Storage & Secondary FAT Mounts** | `UsbMassStorageDriver` detection, device-bound `FatFileSystemType` mount at `/mnt/usb0`, read/write persistence on `usb.img`, active-write unmount protection, safe unmount, detached mount eviction | **PASS (QEMU) / PENDING (ASUS X540LA)** | `tests/test_beta_sprint2_storage_qemu.py` (PASS in QEMU `qemu-xhci` + `usb-storage`; physical USB flash drive test on ASUS X540LA is `PENDING`). |
+| **Sprint 2: Filesystem Safety Policy** | Path & filename validation, `..` traversal rejection, critical system dir/file protection (`/`, `/boot`, `/etc`, `/boot/limine/limine.conf`), RO media write denial, deterministic handle closing & partial target cleanup | **PASS** | `tests/GuiFileClipboardSmoke` (97 PASS) + `tests/test_beta_sprint2_storage_qemu.py` (`/boot` & `limine.conf` deletion blocked in QEMU). |
+
+## Storage Drivers & Filesystem Limitations (Honest Capability Matrix)
+
+| Capability | Status in ZonderqOS Gen3 (Stock Cosmos 3.0.99) | Notes |
+|---|---|---|
+| **FAT12 / FAT16 / FAT32 VFS Mount & Read/Write** | **Supported & Verified** | Active root (`/`) and device-bound secondary/USB volumes (`/mnt/usb0`, `/mnt/vol1`). FAT32 is non-journaling; ZonderqOS does NOT claim hardware-level atomic FAT32 transactions, and instead closes handles deterministically and removes partial targets on error/cancel. |
+| **EXT2 / EXT3 / EXT4 Inspection** | **Read-Only Signature/Superblock Inspection Only** | Label/UUID/free-space superblock probing works read-only. EXT4 mounting and writing are **not supported** by stock Cosmos 3.0.99; Kali EXT4 partitions are strictly protected from modification. |
+| **NTFS / exFAT Inspection** | **Read-Only Signature Inspection Only** | Detected in Disk Manager and protected as foreign OS volumes; mounting/writing not supported. |
+| **Partition Resize (Shrink/Grow)** | **Explicitly Disabled** | Offline non-destructive filesystem resize is not implemented in ring-0 and is explicitly disabled in Disk Manager to prevent data loss. |
+| **SMART Health Telemetry** | **Unavailable (Honest Status Shown)** | Stock Cosmos 3.0.99 `IBlockDevice` does not expose ATA `SMART READ DATA` or NVMe Health Log passthrough; Disk Manager explicitly displays `Unavailable`. |
+| **USB Mass Storage Hot-Plug** | **Boot Enumeration + Manual Rescan (`F5` / `Rescan`)** | USB flash drives attached before boot or rescanned after reconnection are detected via `StorageManager` / `VolumeMountEngine`; background interrupt-driven xHCI hot-plug is NOT claimed without controller event delivery. |
 
 ## Supported Network Drivers & Hardware Matrix
 

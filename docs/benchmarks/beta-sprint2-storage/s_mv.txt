@@ -1,0 +1,1 @@
+[FS] [OK] Moved file from /root/s2dir/copy.txt to /root/s2dir/renamed.txt
