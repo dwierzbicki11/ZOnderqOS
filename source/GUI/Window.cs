@@ -56,13 +56,13 @@ namespace ZonderqOS.GUI
         private long lastTitleClickTimestamp;
         private int lastTitleClickX, lastTitleClickY;
 
-        private const int TitleBarHeight = 38;
+        private const int TitleBarHeight = UiMetrics.HeaderHeight;
         private const int ButtonSize = 30;
         private const int ButtonTop = 4;
         private const int RightPadding = 4;
         private const int ResizeBorder = 6;
-        private const int MinWidth = 320;
-        private const int MinHeight = 220;
+        private const int MinWidth = UiMetrics.MinimumWindowWidth;
+        private const int MinHeight = UiMetrics.MinimumWindowHeight;
 
         private const int ResizeLeft = 1;
         private const int ResizeRight = 2;

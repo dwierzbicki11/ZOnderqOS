@@ -161,7 +161,7 @@ namespace ZonderqOS.GUI
             // Centering must not wrap when a window reports extreme coordinates.
             long centeredTrackX = (long)X + (Width - trackWidth) / 2;
             int trackX = (int)Math.Max(int.MinValue, Math.Min(int.MaxValue, centeredTrackX));
-            canvas.DrawFilledRectangle(Color.FromArgb(38, 45, 53), trackX, Y, trackWidth, Height);
+            canvas.DrawFilledRectangle(UiPalette.Border, trackX, Y, trackWidth, Height);
 
             int thumbHeight = GetThumbHeight();
             int thumbY = GetThumbY();
@@ -169,13 +169,10 @@ namespace ZonderqOS.GUI
             long centeredThumbX = (long)X + (Width - thumbWidth) / 2;
             int thumbX = (int)Math.Max(int.MinValue, Math.Min(int.MaxValue, centeredThumbX));
 
-            Color thumb = dragging
-                ? Color.FromArgb(70, 155, 220)
-                : hovered
-                    ? Color.FromArgb(105, 132, 154)
-                    : Color.FromArgb(82, 99, 114);
-
-            canvas.DrawFilledRectangle(thumb, thumbX, thumbY, thumbWidth, thumbHeight);
+            Color thumb = dragging ? UiPalette.Accent :
+                hovered ? UiPalette.AccentBorder : UiPalette.TextMuted;
+            UiPainter.RoundedFill(canvas, thumbX, thumbY, thumbWidth, thumbHeight,
+                Math.Min(thumbWidth / 2, 4), thumb);
         }
     }
 }

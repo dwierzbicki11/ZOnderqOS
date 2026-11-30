@@ -10,6 +10,8 @@ namespace ZonderqOS.GUI
         public string Text { get; set; }
         public Color BackgroundColor { get; set; }
         public Color TextColor { get; set; }
+        public bool Enabled { get; set; } = true;
+        public bool IsPrimary { get; set; }
         private bool hovered;
         private float hoverProgress;
         private float clickProgress;
@@ -46,21 +48,29 @@ namespace ZonderqOS.GUI
 
             hoverProgress = UiAnimator.Approach(hoverProgress, hovered ? 1f : 0f, 0.24f);
             clickProgress = UiAnimator.Approach(clickProgress, 0f, 0.20f);
-            Color fill = UiAnimator.Blend(BackgroundColor, UiPalette.SurfaceHover, hoverProgress * 0.80f);
+            Color baseFill = !Enabled ? UiPalette.DisabledSurface :
+                IsPrimary ? UiPalette.Accent : BackgroundColor;
+            Color hoverFill = IsPrimary ? UiPalette.AccentHover : UiPalette.SurfaceHover;
+            Color fill = UiAnimator.Blend(baseFill, hoverFill, Enabled ? hoverProgress * 0.80f : 0f);
             fill = UiAnimator.Blend(fill, UiPalette.SurfacePressed, clickProgress * 0.8f);
-            Color edge = UiAnimator.Blend(UiPalette.Border, UiPalette.AccentBorder, hoverProgress);
+            Color edge = UiAnimator.Blend(UiPalette.Border, UiPalette.AccentBorder,
+                Enabled ? hoverProgress : 0f);
             UiPainter.RoundedPanel(canvas, X, Y, Width, Height, UiMetrics.ButtonRadius, fill, edge);
-            TextHelper.DrawCenteredString(canvas, Text, Font, TextColor,
-                X, Y + (clickProgress > 0.5f ? 1 : 0), Width, Height);
+            Color foreground = !Enabled ? UiPalette.DisabledText : IsPrimary ? Color.White : TextColor;
+            UiTypography.BodyCentered(canvas, Text, X,
+                Y + (Height - 14) / 2 + (clickProgress > 0.5f ? 1 : 0), Width,
+                foreground, fill);
         }
 
         public bool Contains(int mouseX, int mouseY)
         {
-            return mouseX >= X && mouseX < X + Width && mouseY >= Y && mouseY < Y + Height;
+            return Enabled && mouseX >= X && mouseX < X + Width && mouseY >= Y && mouseY < Y + Height;
         }
 
         public void InvokeClick()
         {
+            if (!Enabled)
+                return;
             clickProgress = 1f;
             UiAnimator.RequestFrames(7);
             OnClick?.Invoke();
