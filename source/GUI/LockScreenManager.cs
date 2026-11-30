@@ -136,16 +136,16 @@ namespace ZonderqOS.GUI
             private const string PasswordMask =
                 "********************************************************************************************************************************";
 
-            private static readonly Color Background = Color.FromArgb(9, 14, 21);
-            private static readonly Color TopBand = Color.FromArgb(15, 23, 33);
-            private static readonly Color Card = Color.FromArgb(24, 30, 37);
-            private static readonly Color CardAlt = Color.FromArgb(29, 37, 45);
-            private static readonly Color Border = Color.FromArgb(58, 72, 85);
-            private static readonly Color Text = Color.FromArgb(232, 237, 242);
-            private static readonly Color Muted = Color.FromArgb(134, 150, 165);
-            private static readonly Color Good = Color.FromArgb(78, 185, 126);
-            private static readonly Color Warning = Color.FromArgb(224, 174, 76);
-            private static readonly Color Danger = Color.FromArgb(215, 86, 91);
+            private static Color Background => SystemTheme.Surface;
+            private static Color TopBand => SystemTheme.WindowTitlebar;
+            private static Color Card => SystemTheme.SurfaceElevated;
+            private static Color CardAlt => SystemTheme.ButtonBackground;
+            private static Color Border => SystemTheme.Border;
+            private static Color Text => SystemTheme.PrimaryText;
+            private static Color Muted => SystemTheme.MutedText;
+            private static Color Good => SystemTheme.Success;
+            private static Color Warning => SystemTheme.Warning;
+            private static Color Danger => SystemTheme.Error;
 
             private int screenWidth;
             private int screenHeight;
@@ -487,7 +487,7 @@ namespace ZonderqOS.GUI
                         layout.FieldX + 15, passTextY, Text);
                 }
 
-                Color unlockColor = passwordLength > 0 ? SystemTheme.Accent : Color.FromArgb(54, 67, 79);
+                Color unlockColor = passwordLength > 0 ? SystemTheme.Accent : UiPalette.DisabledSurface;
                 canvas.DrawFilledRectangle(unlockColor, layout.FieldX, layout.UnlockBtnY,
                     layout.FieldWidth, layout.UnlockBtnHeight);
                 canvas.DrawRectangle(SystemTheme.AccentBorder, layout.FieldX, layout.UnlockBtnY,
@@ -621,8 +621,8 @@ namespace ZonderqOS.GUI
             private static void RenderPowerButton(Canvas canvas, int x, int y, int width, int height,
                 string label, IconType icon, bool danger)
             {
-                Color bg = danger ? Color.FromArgb(57, 38, 43) : Color.FromArgb(27, 35, 43);
-                Color border = danger ? Color.FromArgb(112, 61, 69) : Border;
+                Color bg = danger ? SystemTheme.SurfaceSelected : SystemTheme.SurfaceElevated;
+                Color border = danger ? SystemTheme.Error : Border;
                 canvas.DrawFilledRectangle(bg, x, y, width, height);
                 canvas.DrawRectangle(border, x, y, width, height);
                 int iconSize = height >= 40 ? 20 : 18;

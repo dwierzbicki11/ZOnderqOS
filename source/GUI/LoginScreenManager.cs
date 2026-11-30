@@ -98,15 +98,15 @@ namespace ZonderqOS.GUI
             private const string PasswordMask =
                 "********************************************************************************************************************************";
 
-            private static readonly Color Background = Color.FromArgb(10, 16, 24);
-            private static readonly Color TopBand = Color.FromArgb(15, 23, 33);
-            private static readonly Color Card = Color.FromArgb(24, 30, 37);
-            private static readonly Color CardAlt = Color.FromArgb(29, 37, 45);
-            private static readonly Color Border = Color.FromArgb(58, 72, 85);
-            private static readonly Color Text = Color.FromArgb(232, 237, 242);
-            private static readonly Color Muted = Color.FromArgb(134, 150, 165);
-            private static readonly Color Good = Color.FromArgb(78, 185, 126);
-            private static readonly Color Danger = Color.FromArgb(215, 86, 91);
+            private static Color Background => SystemTheme.Surface;
+            private static Color TopBand => SystemTheme.WindowTitlebar;
+            private static Color Card => SystemTheme.SurfaceElevated;
+            private static Color CardAlt => SystemTheme.ButtonBackground;
+            private static Color Border => SystemTheme.Border;
+            private static Color Text => SystemTheme.PrimaryText;
+            private static Color Muted => SystemTheme.MutedText;
+            private static Color Good => SystemTheme.Success;
+            private static Color Danger => SystemTheme.Error;
 
             private readonly int screenWidth;
             private readonly int screenHeight;
@@ -539,7 +539,7 @@ namespace ZonderqOS.GUI
 
                 Color loginColor = passwordField && !string.IsNullOrEmpty(username) && passwordLength > 0
                     ? SystemTheme.Accent
-                    : Color.FromArgb(54, 67, 79);
+                    : UiPalette.DisabledSurface;
                 UiPainter.RoundedPanel(canvas, layout.InputX, layout.LoginBtnY,
                     layout.InputWidth, layout.LoginBtnHeight,
                     UiMetrics.ButtonRadius, loginColor, SystemTheme.AccentBorder);
@@ -610,7 +610,7 @@ namespace ZonderqOS.GUI
             {
                 bool active = passwordField == passwordInput;
                 UiPainter.RoundedPanel(canvas, x, y, width, height, UiMetrics.ButtonRadius,
-                    active ? Color.FromArgb(31, 42, 51) : CardAlt,
+                    active ? SystemTheme.SurfaceSelected : CardAlt,
                     active ? SystemTheme.AccentBorder : Border);
                 if (active)
                     canvas.DrawFilledRectangle(SystemTheme.Accent, x + 12, y + 2, width - 24, 2);
@@ -638,8 +638,8 @@ namespace ZonderqOS.GUI
             private static void RenderPowerButton(Canvas canvas, int x, int y, int width, int height,
                 string label, IconType icon, bool danger)
             {
-                Color bg = danger ? Color.FromArgb(57, 38, 43) : Color.FromArgb(27, 35, 43);
-                Color border = danger ? Color.FromArgb(112, 61, 69) : Border;
+                Color bg = danger ? SystemTheme.SurfaceSelected : SystemTheme.SurfaceElevated;
+                Color border = danger ? SystemTheme.Error : Border;
                 UiPainter.RoundedPanel(canvas, x, y, width, height,
                     UiMetrics.ButtonRadius, bg, border);
                 int iconSize = height >= 40 ? 20 : 18;

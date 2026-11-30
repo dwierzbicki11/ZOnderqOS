@@ -193,9 +193,10 @@ namespace ZonderqOS.GUI
                 int textX = drawIcons ? X + 48 : X + Padding + 4;
                 int textWidth = Width - (textX - X) - 8;
                 if (textWidth > 0)
-                    SmallTextRenderer.DrawClipped(canvas, entries[i].Label, textX,
-                        itemY + Math.Max(0, (rowHeight - 10) / 2), textWidth,
-                        i == hoveredIndex ? Color.WhiteSmoke : Color.FromArgb(221, 228, 234));
+                    UiTypography.Body(canvas, entries[i].Label, textX,
+                        itemY + Math.Max(0, (rowHeight - 14) / 2), textWidth,
+                        i == hoveredIndex ? UiPalette.Text : UiPalette.TextSecondary,
+                        i == hoveredIndex ? UiPalette.SurfaceHover : UiPalette.Surface);
             }
         }
     }

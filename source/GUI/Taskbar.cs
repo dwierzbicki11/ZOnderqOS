@@ -92,7 +92,7 @@ namespace ZonderqOS.GUI
             clockClick = onClockClick;
 
             startButton = new Button(4, Y + 4, StartButtonWidth - 8, height - 8, "", onStartClick);
-            startButton.BackgroundColor = Color.FromArgb(27, 34, 42);
+            startButton.BackgroundColor = SystemTheme.ButtonBackground;
             startButton.TextColor = Color.White;
             Children.Add(startButton);
         }

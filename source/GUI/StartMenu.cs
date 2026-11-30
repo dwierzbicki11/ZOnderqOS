@@ -655,8 +655,8 @@ namespace ZonderqOS.GUI
                 int scrollY = Y + ToolsCardsY;
                 int scrollH = toolVisibleRows * ToolsCardsHeight + (toolVisibleRows - 1) * ToolsCardsGap;
 
-                Color trackBg = scrollTrackHovered ? Color.FromArgb(28, 36, 46) : Color.FromArgb(20, 26, 33);
-                UiPainter.RoundedPanel(canvas, scrollX, scrollY, 6, scrollH, 3, trackBg, Color.FromArgb(40, 50, 62));
+                Color trackBg = scrollTrackHovered ? UiPalette.SurfaceHover : UiPalette.Surface;
+                UiPainter.RoundedPanel(canvas, scrollX, scrollY, 6, scrollH, 3, trackBg, UiPalette.Border);
 
                 int thumbH = Math.Max(16, (scrollH * toolVisibleRows) / toolTotalRows);
                 int maxTravel = scrollH - thumbH;
