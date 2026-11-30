@@ -317,9 +317,10 @@ def main():
         sys_img_ref = f"{disk}@@{parts[2]['start_lba'] * 512}"
         limine_conf = mtype_bytes(sys_img_ref, "/boot/limine/limine.conf").decode("utf-8")
         db_cfg = mtype_bytes(sys_img_ref, "/boot/dualboot_entries.cfg").decode("utf-8")
-        assert "/Kali Linux (GRUB UEFI)" in limine_conf and "boot():/EFI/kali/grubx64.efi" in limine_conf, "Missing Kali chainload entry in limine.conf"
-        assert "/Windows Boot Manager" in limine_conf and "boot():/EFI/Microsoft/Boot/bootmgfw.efi" in limine_conf, "Missing Windows chainload entry in limine.conf"
-        assert "/Previous UEFI OS (Fallback Bootloader)" in limine_conf and "boot():/EFI/BOOT/BOOTX64_PREV.EFI" in limine_conf, "Missing BOOTX64_PREV.EFI chainload entry"
+        assert "/Kali Linux (GRUB UEFI)" in limine_conf and "boot(1):/EFI/kali/grubx64.efi" in limine_conf, "Missing Kali chainload entry boot(1):/EFI/kali/grubx64.efi in limine.conf"
+        assert "/Windows Boot Manager" in limine_conf and "boot(1):/EFI/Microsoft/Boot/bootmgfw.efi" in limine_conf, "Missing Windows chainload entry boot(1):/EFI/Microsoft/Boot/bootmgfw.efi in limine.conf"
+        assert "/Previous UEFI OS (Fallback Bootloader)" in limine_conf and "boot(1):/EFI/BOOT/BOOTX64_PREV.EFI" in limine_conf, "Missing BOOTX64_PREV.EFI chainload entry with boot(1):"
+        assert "boot():/EFI/" not in limine_conf, "Broken empty boot():/EFI/ selector found in limine.conf!"
         print("[DUALBOOT-QEMU][PASS] Verified /boot/dualboot_entries.cfg and /boot/limine/limine.conf chainload entries:", flush=True)
         for line in db_cfg.strip().splitlines():
             print(f"    {line}", flush=True)

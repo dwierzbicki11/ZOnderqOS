@@ -193,6 +193,7 @@ namespace ZonderqOS.GUI
 
                 Instance = this;
                 global::ZonderqOS.SystemCore.MemoryOptimizer.SetGuiReady(true);
+                global::ZonderqOS.SystemCore.Diagnostics.RamStabilityBenchmark.RecordGuiStartupBaseline();
                 int firstMouseX = (int)MouseManager.X;
                 int firstMouseY = (int)MouseManager.Y;
                 ResetActivityTimer();

@@ -37,5 +37,15 @@ $(BUILD_DIR)/limine_stub.so: $(BUILD_DIR)/limine_stub.o
 $(BUILD_DIR)/limine_stub.efi: $(BUILD_DIR)/limine_stub.so
 	$(OBJCOPY) -j .text -j .sdata -j .data -j .rodata -j .dynamic -j .dynsym -j .rel -j .rela -j .rel.* -j .rela.* -j .reloc --output-target=efi-app-x86_64 --subsystem=10 $< $@
 
+# Test-only UEFI PE32+ executable simulating Kali GRUB for OVMF cross-partition chainload tests.
+$(BUILD_DIR)/kali_grub_stub.o: ../../tests/kali_grub_stub.c | $(BUILD_DIR)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(BUILD_DIR)/kali_grub_stub.so: $(BUILD_DIR)/kali_grub_stub.o
+	$(LD) -nostdlib -znocombreloc -T $(EFI_LIBDIR)/elf_x86_64_efi.lds -shared -Bsymbolic $(EFI_LIBDIR)/crt0-efi-x86_64.o $< -L$(EFI_LIBDIR) -lgnuefi -lefi -o $@
+
+$(BUILD_DIR)/kali_grub_stub.efi: $(BUILD_DIR)/kali_grub_stub.so
+	$(OBJCOPY) -j .text -j .sdata -j .data -j .rodata -j .dynamic -j .dynsym -j .rel -j .rela -j .rel.* -j .rela.* -j .reloc --output-target=efi-app-x86_64 --subsystem=10 $< $@
+
 clean:
 	rm -rf $(BUILD_DIR)

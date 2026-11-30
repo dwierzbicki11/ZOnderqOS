@@ -1045,13 +1045,11 @@ namespace ZonderqOS.SystemCore.Updates
                 if (!Directory.Exists("/boot"))
                     Directory.CreateDirectory("/boot");
 
-                File.WriteAllText(LimineBootConfig, config);
-                File.WriteAllText(LimineRootConfig, config);
-
+                var targets = new List<string>(3) { LimineBootConfig, LimineRootConfig };
                 if (Directory.Exists("/boot/limine"))
-                {
-                    File.WriteAllText("/boot/limine/limine.conf", config);
-                }
+                    targets.Add("/boot/limine/limine.conf");
+
+                WriteFilesAtomicallyWithRollback(targets, config);
             }
             catch (Exception ex)
             {
@@ -1060,15 +1058,154 @@ namespace ZonderqOS.SystemCore.Updates
             }
         }
 
+        public static bool RestoreLimineConfigFromBackup()
+        {
+            string[] candidates = { "/boot/limine/limine.conf", LimineBootConfig, LimineRootConfig };
+            bool anyRestored = false;
+            for (int i = 0; i < candidates.Length; i++)
+            {
+                string bak = candidates[i] + ".bak";
+                if (File.Exists(bak))
+                {
+                    string content = File.ReadAllText(bak);
+                    if (!string.IsNullOrWhiteSpace(content))
+                    {
+                        File.WriteAllText(candidates[i], content);
+                        anyRestored = true;
+                    }
+                }
+            }
+            return anyRestored;
+        }
+
+        private static void WriteFilesAtomicallyWithRollback(List<string> paths, string content)
+        {
+            byte[] payload = Encoding.UTF8.GetBytes(content);
+            var backedUp = new List<string>(paths.Count);
+            try
+            {
+                // Stage 1: Write and verify .tmp files for all targets first.
+                for (int i = 0; i < paths.Count; i++)
+                {
+                    string tmp = paths[i] + ".tmp";
+                    if (File.Exists(tmp))
+                        File.Delete(tmp);
+                    using (var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write))
+                    {
+                        fs.Write(payload, 0, payload.Length);
+                        fs.Flush();
+                    }
+                    if (new FileInfo(tmp).Length != payload.Length)
+                        throw new IOException("Staged limine.conf size mismatch: " + tmp);
+                }
+
+                // Stage 2: Back up existing valid configs to .bak and commit staged .tmp files.
+                for (int i = 0; i < paths.Count; i++)
+                {
+                    string dst = paths[i];
+                    string tmp = dst + ".tmp";
+                    string bak = dst + ".bak";
+                    if (File.Exists(dst))
+                    {
+                        File.Copy(dst, bak, true);
+                        backedUp.Add(dst);
+                    }
+                    try
+                    {
+                        if (File.Exists(dst))
+                            File.Delete(dst);
+                        File.Move(tmp, dst);
+                    }
+                    catch
+                    {
+                        File.Copy(tmp, dst, true);
+                        if (File.Exists(tmp))
+                            File.Delete(tmp);
+                    }
+                }
+            }
+            catch
+            {
+                for (int i = 0; i < paths.Count; i++)
+                {
+                    try
+                    {
+                        string tmp = paths[i] + ".tmp";
+                        if (File.Exists(tmp))
+                            File.Delete(tmp);
+                    }
+                    catch { }
+                }
+                for (int i = 0; i < backedUp.Count; i++)
+                {
+                    try
+                    {
+                        string dst = backedUp[i];
+                        string bak = dst + ".bak";
+                        if (File.Exists(bak))
+                            File.Copy(bak, dst, true);
+                    }
+                    catch { }
+                }
+                throw;
+            }
+        }
+
+        private static bool HasExplicitNonEmptyLimineSelector(string pathOrUri)
+        {
+            if (string.IsNullOrWhiteSpace(pathOrUri))
+                return false;
+            string s = pathOrUri.Trim();
+            int marker = s.IndexOf("):/", StringComparison.Ordinal);
+            if (marker <= 0)
+                return false;
+            int openParen = s.IndexOf('(');
+            if (openParen <= 0 || openParen >= marker - 1)
+                return false;
+            string scheme = s.Substring(0, openParen).Trim();
+            string arg = s.Substring(openParen + 1, marker - openParen - 1).Trim();
+            if (arg.Length == 0)
+                return false;
+            return string.Equals(scheme, "guid", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(scheme, "uuid", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(scheme, "boot", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(scheme, "hdd", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(scheme, "fslabel", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static string ExtractRelativeLimineEfiPath(string pathOrUri)
+        {
+            string s = (pathOrUri ?? string.Empty).Trim();
+            int marker = s.IndexOf("):/", StringComparison.Ordinal);
+            if (marker >= 0)
+                s = s.Substring(marker + 2);
+            else
+            {
+                int colonSlash = s.IndexOf(":/", StringComparison.Ordinal);
+                if (colonSlash >= 0)
+                    s = s.Substring(colonSlash + 1);
+            }
+            if (!s.StartsWith("/"))
+                s = "/" + s;
+            return s;
+        }
+
         // Self-contained parser compatible with DualBootManager.LoadSavedEntries("/boot/dualboot_entries.cfg")
         private static string FormatPersistedDualBootSection(string dualBootCfgPath)
         {
             try
             {
-                if (string.IsNullOrEmpty(dualBootCfgPath) || !File.Exists(dualBootCfgPath))
-                    return string.Empty;
+                string effectivePath = dualBootCfgPath;
+                if (string.IsNullOrEmpty(effectivePath) || !File.Exists(effectivePath))
+                {
+                    string bakPath = effectivePath + ".bak";
+                    if (!string.IsNullOrEmpty(effectivePath) && File.Exists(bakPath))
+                        effectivePath = bakPath;
+                    else
+                        return string.Empty;
+                }
 
-                string[] lines = File.ReadAllLines(dualBootCfgPath);
+                string[] lines = File.ReadAllLines(effectivePath);
                 var sb = new StringBuilder();
                 for (int i = 0; i < lines.Length; i++)
                 {
@@ -1087,6 +1224,7 @@ namespace ZonderqOS.SystemCore.Updates
                     if (parts.Length >= 4)
                         int.TryParse(parts[3].Trim(), out partIdx);
                     string comment = parts.Length >= 5 ? parts[4].Trim() : string.Empty;
+                    string espPartUuid = parts.Length >= 6 ? parts[5].Trim() : string.Empty;
 
                     if (string.IsNullOrEmpty(title) || string.IsNullOrEmpty(pathOrDrive))
                         continue;
@@ -1109,13 +1247,13 @@ namespace ZonderqOS.SystemCore.Updates
                     else
                     {
                         string efiPath = pathOrDrive;
-                        if (!efiPath.StartsWith("boot():", StringComparison.OrdinalIgnoreCase) &&
-                            !efiPath.StartsWith("hdd(", StringComparison.OrdinalIgnoreCase) &&
-                            !efiPath.StartsWith("guid(", StringComparison.OrdinalIgnoreCase))
+                        if (!HasExplicitNonEmptyLimineSelector(efiPath))
                         {
-                            if (!efiPath.StartsWith("/"))
-                                efiPath = "/" + efiPath;
-                            efiPath = "boot():" + efiPath;
+                            string relPath = ExtractRelativeLimineEfiPath(efiPath);
+                            if (!string.IsNullOrEmpty(espPartUuid))
+                                efiPath = "guid(" + espPartUuid.ToLowerInvariant() + "):" + relPath;
+                            else
+                                efiPath = "boot(" + (partIdx > 0 ? partIdx : 1) + "):" + relPath;
                         }
                         sb.Append("    protocol: efi\n");
                         sb.Append("    path: ").Append(efiPath).Append('\n');

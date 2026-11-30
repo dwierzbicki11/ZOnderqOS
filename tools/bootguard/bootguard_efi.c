@@ -18,11 +18,17 @@
 
 #define BOOT_STATE_PATH L"\\boot\\boot_state.cfg"
 #define LIMINE_EFI_PATH L"\\EFI\\BOOT\\LIMINE.EFI"
+#define LIMINE_VENDOR_EFI_PATH L"\\EFI\\zonderq\\LIMINE.EFI"
 #define STATE_LIMIT 4096
 
 static EFI_GUID bli_guid = {
     0x4a67b082, 0x0a4c, 0x41cf,
     {0xb6, 0xc7, 0x44, 0x0b, 0x29, 0xbb, 0x8c, 0x4f}
+};
+
+static EFI_GUID efi_global_var_guid = {
+    0x8be4df61, 0x93ca, 0x11d2,
+    {0xaa, 0x0d, 0x00, 0xe0, 0x98, 0x03, 0x2b, 0x8c}
 };
 
 static int key_equal(const CHAR8 *line, UINTN len, const char *key) {
@@ -251,7 +257,9 @@ static void clear_one_shot(void) {
         0, 0, NULL);
 }
 
-static EFI_STATUS configure_one_shot(char slot) {
+static EFI_STATUS configure_one_shot(char slot, int simulate_nvram_fail) {
+    if (simulate_nvram_fail)
+        return EFI_WRITE_PROTECTED;
     /* Stable Limine entry names are defined by BootSlotManager.SyncLimineConfig.
        These are Boot Loader Interface entry paths, not user-controlled data. */
     CHAR16 *entry = slot == 'A' ? L"ZonderqOS Slot A" : L"ZonderqOS Slot B";
@@ -262,26 +270,72 @@ static EFI_STATUS configure_one_shot(char slot) {
         length, entry);
 }
 
-static EFI_STATUS chainload_limine(EFI_HANDLE image) {
-    EFI_LOADED_IMAGE_PROTOCOL *loaded = NULL;
-    EFI_STATUS status = uefi_call_wrapper(
-        BS->HandleProtocol, 3, image, &gEfiLoadedImageProtocolGuid,
-        (VOID**)&loaded);
-    if (EFI_ERROR(status) || loaded == NULL) return EFI_NOT_FOUND;
-    EFI_DEVICE_PATH *path = FileDevicePath(loaded->DeviceHandle, LIMINE_EFI_PATH);
+static void check_nvram_boot_order(void) {
+    UINT16 order[16];
+    UINTN bytes = sizeof(order);
+    UINT32 attrs = 0;
+    EFI_STATUS status = uefi_call_wrapper(RT->GetVariable, 5,
+        L"BootOrder", &efi_global_var_guid, &attrs, &bytes, order);
+    if (status == EFI_NOT_FOUND || bytes == 0) {
+        Print(L"BootGuard: No BootOrder in NVRAM; UEFI fallback path active\r\n");
+    }
+}
+
+static int file_path_contains_zonderq(EFI_DEVICE_PATH *dp) {
+    if (dp == NULL) return 0;
+    CHAR16 *text = DevicePathToStr(dp);
+    if (text == NULL) return 0;
+    int found = 0;
+    UINTN len = StrLen(text);
+    for (UINTN i = 0; i + 7 <= len; i++) {
+        CHAR16 c0 = text[i], c1 = text[i+1], c2 = text[i+2], c3 = text[i+3];
+        CHAR16 c4 = text[i+4], c5 = text[i+5], c6 = text[i+6];
+        if ((c0 == L'z' || c0 == L'Z') && (c1 == L'o' || c1 == L'O') &&
+            (c2 == L'n' || c2 == L'N') && (c3 == L'd' || c3 == L'D') &&
+            (c4 == L'e' || c4 == L'E') && (c5 == L'r' || c5 == L'R') &&
+            (c6 == L'q' || c6 == L'Q')) {
+            found = 1;
+            break;
+        }
+    }
+    FreePool(text);
+    return found;
+}
+
+static EFI_STATUS try_chainload_path(EFI_HANDLE image, EFI_HANDLE device_handle, CHAR16 *efi_path) {
+    EFI_DEVICE_PATH *path = FileDevicePath(device_handle, efi_path);
     if (path == NULL) return EFI_OUT_OF_RESOURCES;
     EFI_HANDLE child = NULL;
-    status = uefi_call_wrapper(BS->LoadImage, 6, FALSE, image, path,
-                               NULL, 0, &child);
+    EFI_STATUS status = uefi_call_wrapper(BS->LoadImage, 6, FALSE, image, path,
+                                          NULL, 0, &child);
     if (!EFI_ERROR(status))
         status = uefi_call_wrapper(BS->StartImage, 3, child, NULL, NULL);
     FreePool(path);
     return status;
 }
 
+static EFI_STATUS chainload_limine(EFI_HANDLE image) {
+    EFI_LOADED_IMAGE_PROTOCOL *loaded = NULL;
+    EFI_STATUS status = uefi_call_wrapper(
+        BS->HandleProtocol, 3, image, &gEfiLoadedImageProtocolGuid,
+        (VOID**)&loaded);
+    if (EFI_ERROR(status) || loaded == NULL) return EFI_NOT_FOUND;
+
+    int prefer_vendor = file_path_contains_zonderq(loaded->FilePath);
+    CHAR16 *first = prefer_vendor ? LIMINE_VENDOR_EFI_PATH : LIMINE_EFI_PATH;
+    CHAR16 *second = prefer_vendor ? LIMINE_EFI_PATH : LIMINE_VENDOR_EFI_PATH;
+
+    status = try_chainload_path(image, loaded->DeviceHandle, first);
+    if (status == EFI_NOT_FOUND) {
+        status = try_chainload_path(image, loaded->DeviceHandle, second);
+    }
+    return status;
+}
+
 EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *system_table) {
     InitializeLib(image, system_table);
     Print(L"ZonderqOS EFI BootGuard: pre-kernel A/B selector\r\n");
+    check_nvram_boot_order();
 
     EFI_FILE_HANDLE file = NULL, volume_root = NULL;
     int read_only = 0;
@@ -295,6 +349,13 @@ EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *system_table) {
         int dirty = 0;
         int pending_valid = 1;
         int fallback_valid = 1;
+        int simulate_nvram_fail = 0;
+        char sim_flag = '0';
+        if (!EFI_ERROR(status) && length < STATE_LIMIT &&
+            read_char_field(data, length, "BOOTGUARD_SIMULATE_NVRAM_FAIL", &sim_flag) &&
+            sim_flag == '1') {
+            simulate_nvram_fail = 1;
+        }
         int valid = !EFI_ERROR(status) && length < STATE_LIMIT &&
             read_state(data,length,&state);
         if (valid && state.enabled) {
@@ -343,10 +404,10 @@ EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *system_table) {
                 }
             }
             if (durable) {
-                status = configure_one_shot(chosen);
+                status = configure_one_shot(chosen, simulate_nvram_fail);
                 if (EFI_ERROR(status)) {
                     clear_one_shot();
-                    Print(L"BootGuard: one-shot selection not supported; Limine safe default\r\n");
+                    Print(L"BootGuard: NVRAM/variable write rejected; Limine safe default\r\n");
                 } else {
                     Print(L"BootGuard: choosing slot %c (attempts=%d)\r\n",
                           chosen, state.attempts);

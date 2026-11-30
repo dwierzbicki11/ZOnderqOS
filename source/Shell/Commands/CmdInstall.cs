@@ -35,7 +35,7 @@ namespace ZonderqOS.Commands
 
             CommandIO.WriteLine("Usage:");
             CommandIO.WriteLine("  zinstall list");
-            CommandIO.WriteLine("  zinstall run --disk DISK-X --confirm DISK-X --user <username> --host <hostname> --pass <password> [--single | --dualboot [--part-lba <lba>]]");
+            CommandIO.WriteLine("  zinstall run --disk DISK-X --confirm DISK-X --user <username> --host <hostname> --pass <password> [--single | --dualboot [--part-lba <lba>] [--overwrite-bootx64 | --preserve-bootx64]]");
         }
 
         private static void PrintDisks()
@@ -87,6 +87,9 @@ namespace ZonderqOS.Commands
             bool dualBoot = false;
             ulong dualBootPartLba = 0UL;
             bool simulateError = false;
+            bool overwriteBootx64 = false;
+            bool simulateNvramFail = false;
+            bool simulateNoBootOrder = false;
 
             for (int i = 2; i < args.Length; i++)
             {
@@ -107,6 +110,14 @@ namespace ZonderqOS.Commands
                     dualBoot = true;
                 else if (string.Equals(flag, "--part-lba", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
                     ulong.TryParse(args[++i], out dualBootPartLba);
+                else if (string.Equals(flag, "--overwrite-bootx64", StringComparison.OrdinalIgnoreCase))
+                    overwriteBootx64 = true;
+                else if (string.Equals(flag, "--preserve-bootx64", StringComparison.OrdinalIgnoreCase))
+                    overwriteBootx64 = false;
+                else if (string.Equals(flag, "--simulate-nvram-fail", StringComparison.OrdinalIgnoreCase))
+                    simulateNvramFail = true;
+                else if (string.Equals(flag, "--simulate-no-bootorder", StringComparison.OrdinalIgnoreCase))
+                    simulateNoBootOrder = true;
                 else if (string.Equals(flag, "--simulate-write-error", StringComparison.OrdinalIgnoreCase))
                     simulateError = true;
             }
@@ -155,6 +166,9 @@ namespace ZonderqOS.Commands
                         ? InstallationPartitionLayout.SingleSystemPartition
                         : InstallationPartitionLayout.DualEfiAndSystem),
                 DualBootTargetPartitionStartLba = dualBoot ? dualBootPartLba : 0UL,
+                AllowOverwriteFallbackBootx64 = overwriteBootx64,
+                SimulateNvramWriteFailure = simulateNvramFail,
+                SimulateMissingBootOrder = simulateNoBootOrder,
                 Username = username,
                 Hostname = hostname,
                 PasswordBuffer = passBuf,

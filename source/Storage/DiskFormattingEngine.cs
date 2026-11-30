@@ -539,6 +539,7 @@ namespace ZonderqOS.Storage
             int firstFreeSlot = -1;
             int targetSlot = -1;
             bool anyActive = false;
+            ulong newLastLba = newStartLba + newSectorCount - 1UL;
 
             for (int slot = 0; slot < 4; slot++)
             {
@@ -556,7 +557,19 @@ namespace ZonderqOS.Storage
 
                 if ((bootFlag & 0x80) != 0) anyActive = true;
                 if (partType == 0xEF && existingEspStartLba == 0) existingEspStartLba = start;
-                if (!createNewSlot && start == existingStartLba) targetSlot = slot;
+                if (!createNewSlot && start == existingStartLba)
+                {
+                    targetSlot = slot;
+                }
+                else
+                {
+                    ulong existingLastLba = (ulong)start + (ulong)count - 1UL;
+                    if (newStartLba <= existingLastLba && newLastLba >= (ulong)start)
+                    {
+                        error = "Requested MBR partition range overlaps existing partition at LBA " + start + ".";
+                        return false;
+                    }
+                }
             }
 
             int writeSlot = createNewSlot ? firstFreeSlot : targetSlot;

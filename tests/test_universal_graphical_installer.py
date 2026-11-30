@@ -114,6 +114,54 @@ class UniversalGraphicalInstallerContracts(unittest.TestCase):
         self.assertIn("DualBootManager.LoadSavedEntries", slot_src)
         self.assertIn('public string Name => "dualboot"', cmd_src)
 
+    def test_p0_dual_boot_safety_and_readonly_scan_contracts(self):
+        dual_src = (ROOT / "source/Storage/DualBootManager.cs").read_text(encoding="utf-8")
+        slot_src = (ROOT / "source/Core/Updates/BootSlotManager.cs").read_text(encoding="utf-8")
+        cmd_src = (ROOT / "source/Shell/Commands/CmdDualBoot.cs").read_text(encoding="utf-8")
+        part_src = (ROOT / "source/Storage/PartitionManagerEngine.cs").read_text(encoding="utf-8")
+
+        # 1. dualboot scan is strictly read-only; apply/sync and rollback exist
+        self.assertIn("DiscoverAllDualBootEntries", cmd_src)
+        self.assertIn("MountFlags.ReadOnly", dual_src)
+        self.assertIn("apply", cmd_src)
+        self.assertIn("rollback", cmd_src)
+        self.assertIn("RollbackConfiguration", dual_src)
+        self.assertIn("WriteLimineConfigsAtomically", dual_src)
+        self.assertIn("WriteFilesAtomicallyWithRollback", slot_src)
+
+        # 2. AllowOverwriteFallbackBootx64 defaults to false across engine, planner, and GUI
+        self.assertIn("public bool AllowOverwriteFallbackBootx64 { get; set; }", INSTALLER_ENGINE)
+        self.assertNotIn("AllowOverwriteFallbackBootx64 { get; set; } = true", INSTALLER_ENGINE)
+        self.assertIn("public bool AllowOverwriteFallbackBootx64 { get; set; }", part_src)
+        self.assertNotIn("AllowOverwriteFallbackBootx64 { get; set; } = true", part_src)
+        self.assertIn("private bool allowOverwriteFallbackBootx64;", INSTALLER_GUI)
+        self.assertNotIn("private bool allowOverwriteFallbackBootx64 = true", INSTALLER_GUI)
+        self.assertIn("EfiAndBootPlanDetails", INSTALLER_GUI)
+
+        # 3. Never emit empty boot():/EFI/ fallback in BootSlotManager or DualBootManager
+        self.assertIn("HasExplicitNonEmptyLimineSelector", slot_src)
+        self.assertIn("HasExplicitNonEmptySelector", dual_src)
+        self.assertIn("ResolveLiminePartitionSelector", dual_src)
+
+        # 4. Zero hardcoded machine-specific PARTUUIDs or /dev/sda1 in production source/
+        for cs_file in (ROOT / "source").rglob("*.cs"):
+            txt = cs_file.read_text(encoding="utf-8")
+            self.assertNotIn("28a98e7c-326a-4e74-8d95-78fc9242388f", txt, f"Hardcoded PARTUUID in {cs_file}")
+            self.assertNotIn("/dev/sda1", txt, f"Hardcoded /dev/sda1 in {cs_file}")
+
+    def test_p2_ram_stability_benchmark_on_demand_and_no_gc_collect(self):
+        bench_src = (ROOT / "source/SystemCore/Diagnostics/RamStabilityBenchmark.cs").read_text(encoding="utf-8")
+        sysbench_cmd = (ROOT / "source/Shell/Commands/CmdSysbench.cs").read_text(encoding="utf-8")
+        gui_mgr = (ROOT / "source/GUI/GuiManager.cs").read_text(encoding="utf-8")
+
+        self.assertIn("--ram-stability", sysbench_cmd)
+        self.assertIn("RamStabilityBenchmark.RecordGuiStartupBaseline()", gui_mgr)
+        self.assertIn("SustainedGrowthDetected", bench_src)
+        self.assertIn("144", bench_src)
+        # No manual GC.Collect or continuous background threads/timers
+        for forbidden in ("GC.Collect", "Heap.Collect", "GarbageCollector.Collect", "new Thread(", "System.Timers.Timer", "System.Threading.Timer"):
+            self.assertNotIn(forbidden, bench_src, f"Forbidden construct {forbidden} in RamStabilityBenchmark.cs")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

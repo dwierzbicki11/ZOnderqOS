@@ -13,6 +13,7 @@ namespace ZonderqOS.Commands
             bool soakRequested = false;
             bool rebootRequested = false;
             bool statusOnly = false;
+            bool ramStabilityRequested = false;
 
             // args[0] is the command name, following CmdUpdate convention.
             if (args != null)
@@ -22,8 +23,9 @@ namespace ZonderqOS.Commands
                     string option = args[i] ?? string.Empty;
                     if (option == "--help" || option == "-h")
                     {
-                        CommandIO.WriteLine("Usage: sysbench [--quick|--full|--soak|--reboot-resume|--status]");
+                        CommandIO.WriteLine("Usage: sysbench [--quick|--ram-stability|--full|--soak|--reboot-resume|--status]");
                         CommandIO.WriteLine("--quick: safe checks and reports on ZONDERQDATA");
+                        CommandIO.WriteLine("--ram-stability: lightweight on-demand RAM stability & app-cycle benchmark (no background polling)");
                         CommandIO.WriteLine("--full/--soak: 60-minute soak currently NOT_TESTED (no fake PASS)");
                         CommandIO.WriteLine("--reboot-resume: NOT_TESTED; does not restart the device");
                         CommandIO.LastCommandSuccess = true;
@@ -31,6 +33,8 @@ namespace ZonderqOS.Commands
                     }
                     if (option == "--full" || option == "--soak")
                         soakRequested = true;
+                    else if (option == "--ram-stability")
+                        ramStabilityRequested = true;
                     else if (option == "--reboot-resume")
                         rebootRequested = true;
                     else if (option == "--status")
@@ -42,6 +46,15 @@ namespace ZonderqOS.Commands
                         return;
                     }
                 }
+            }
+
+            if (ramStabilityRequested)
+            {
+                CommandIO.WriteLine("[sysbench] Running lightweight on-demand RAM stability benchmark...");
+                RamStabilityReport ramReport = RamStabilityBenchmark.RunOnDemandBenchmark(5);
+                CommandIO.WriteLine(RamStabilityBenchmark.FormatMarkdownReport(ramReport));
+                CommandIO.LastCommandSuccess = !ramReport.SustainedGrowthDetected;
+                return;
             }
 
             SystemDiagnosticRunner runner = SystemDiagnosticRunner.Shared;

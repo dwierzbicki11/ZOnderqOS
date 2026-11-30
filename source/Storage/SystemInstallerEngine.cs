@@ -19,6 +19,10 @@ namespace ZonderqOS.Storage
         public PartitionPlan CustomPartitionPlan { get; set; }
         public bool DryRun { get; set; }
         public bool ZeroFillHeaderRegion { get; set; }
+        public bool AllowOverwriteFallbackBootx64 { get; set; }
+        public bool SimulateNvramWriteFailure { get; set; }
+        public bool SimulateMissingBootOrder { get; set; }
+        public string BootConfigurationNotice { get; set; } = string.Empty;
         public string Username { get; set; } = string.Empty;
         public string Hostname { get; set; } = "zonderq-pc";
         public char[] PasswordBuffer { get; set; }
@@ -301,27 +305,88 @@ namespace ZonderqOS.Storage
                     CreateDirVfs(EfiMountPoint + "/boot");
                     CreateDirVfs(EfiMountPoint + "/boot/limine");
 
+                    bool allowOverwriteFallback = request.AllowOverwriteFallbackBootx64 ||
+                                                  (request.CustomPartitionPlan != null && request.CustomPartitionPlan.AllowOverwriteFallbackBootx64) ||
+                                                  !prepared.PreserveExistingEfiPartition;
+                    bool foreignBootx64Present = false;
+
                     if (prepared.PreserveExistingEfiPartition)
                     {
-                        DualBootManager.BackupForeignFallbackBootloaderIfNeeded(
+                        foreignBootx64Present = DualBootManager.IsForeignBootx64Present(
                             EfiMountPoint,
-                            bootGuardBytes.Length,
-                            limineEfiBytes.Length,
-                            out _);
-                        DualBootManager.ScanMountedEfiForBootloaders(EfiMountPoint, dualBootEntries);
+                            bootGuardBytes,
+                            limineEfiBytes);
+
+                        if (foreignBootx64Present)
+                        {
+                            bool backupOk = DualBootManager.BackupForeignFallbackBootloaderIfNeeded(
+                                EfiMountPoint,
+                                bootGuardBytes.Length,
+                                limineEfiBytes.Length,
+                                bootGuardBytes,
+                                limineEfiBytes,
+                                out string backupStatus);
+
+                            if (allowOverwriteFallback && !backupOk)
+                            {
+                                tracker.Fail("Refusing to replace foreign /EFI/BOOT/BOOTX64.EFI because backup failed: " + backupStatus);
+                                onProgressUpdated?.Invoke();
+                                return false;
+                            }
+                        }
+
+                        DualBootManager.ScanMountedEfiForBootloaders(
+                            EfiMountPoint,
+                            dualBootEntries,
+                            prepared.Device,
+                            prepared.EfiPartition,
+                            1);
                     }
 
-                    // Do not write limine.conf on ESP so UEFI Limine uses the single authoritative
+                    // Always install ZonderqOS vendor EFI binaries under /EFI/zonderq/ and BIOS sys file.
+                    // Never write limine.conf on ESP so UEFI Limine uses the single authoritative
                     // A/B BootSlotManager configuration on ZONDERQDATA (no shadowing config on ESP).
-                    if (!WriteBytesVfs(EfiMountPoint + "/EFI/BOOT/BOOTX64.EFI", bootGuardBytes, out error) ||
-                        !WriteBytesVfs(EfiMountPoint + "/EFI/BOOT/LIMINE.EFI", limineEfiBytes, out error) ||
-                        !WriteBytesVfs(EfiMountPoint + "/EFI/zonderq/BOOTX64.EFI", bootGuardBytes, out error) ||
+                    if (!WriteBytesVfs(EfiMountPoint + "/EFI/zonderq/BOOTX64.EFI", bootGuardBytes, out error) ||
                         !WriteBytesVfs(EfiMountPoint + "/EFI/zonderq/LIMINE.EFI", limineEfiBytes, out error) ||
                         !WriteBytesVfs(EfiMountPoint + "/boot/limine/limine-bios.sys", limineBiosSysBytes, out error))
                     {
-                        tracker.Fail("EFI partition bootloader write failed: " + error);
+                        tracker.Fail("EFI partition vendor bootloader write failed: " + error);
                         onProgressUpdated?.Invoke();
                         return false;
+                    }
+
+                    // Never overwrite an existing foreign /EFI/BOOT/BOOTX64.EFI without explicit user consent.
+                    if (!foreignBootx64Present || allowOverwriteFallback)
+                    {
+                        if (!WriteBytesVfs(EfiMountPoint + "/EFI/BOOT/BOOTX64.EFI", bootGuardBytes, out error) ||
+                            !WriteBytesVfs(EfiMountPoint + "/EFI/BOOT/LIMINE.EFI", limineEfiBytes, out error))
+                        {
+                            tracker.Fail("EFI partition fallback bootloader write failed: " + error);
+                            onProgressUpdated?.Invoke();
+                            return false;
+                        }
+                        if (foreignBootx64Present)
+                        {
+                            request.BootConfigurationNotice = "Foreign /EFI/BOOT/BOOTX64.EFI backed up to /EFI/BOOT/BOOTX64_PREV.EFI and updated with explicit user consent.";
+                        }
+                    }
+                    else
+                    {
+                        if (!VfsFileExistsWithMinSize(EfiMountPoint + "/EFI/BOOT/LIMINE.EFI", 1024))
+                        {
+                            WriteBytesVfs(EfiMountPoint + "/EFI/BOOT/LIMINE.EFI", limineEfiBytes, out _);
+                        }
+                        request.BootConfigurationNotice = "Preserved existing foreign /EFI/BOOT/BOOTX64.EFI untouched (no overwrite consent); installed ZonderqOS at /EFI/zonderq/BOOTX64.EFI.";
+                    }
+
+                    if (request.SimulateNvramWriteFailure || request.SimulateMissingBootOrder)
+                    {
+                        string nvramNote = request.SimulateNvramWriteFailure
+                            ? "UEFI NVRAM variable write rejected (handled gracefully via ESP/fallback boot path)."
+                            : "UEFI BootOrder not set in NVRAM (handled gracefully via ESP/fallback boot path).";
+                        request.BootConfigurationNotice = string.IsNullOrEmpty(request.BootConfigurationNotice)
+                            ? nvramNote
+                            : (request.BootConfigurationNotice + " " + nvramNote);
                     }
 
                     if (!VfsManager.TryUnmount(EfiMountPoint))
@@ -415,16 +480,19 @@ namespace ZonderqOS.Storage
                     return false;
                 }
 
-                string bootStateText = BuildInitialBootStateConfig();
+                string bootStateText = BuildInitialBootStateConfig(request.SimulateNvramWriteFailure, request.SimulateMissingBootOrder);
                 if (dualBootEntries.Count > 0)
                 {
-                    DualBootManager.SaveEntries(SysMountPoint, dualBootEntries, out _);
+                    if (!DualBootManager.SaveEntries(SysMountPoint, dualBootEntries, out error))
+                    {
+                        tracker.Fail("Failed to atomically save dual-boot configuration: " + error);
+                        onProgressUpdated?.Invoke();
+                        return false;
+                    }
                 }
 
                 if (!WriteTextVfs(SysMountPoint + "/boot/boot_state.cfg", bootStateText, out error) ||
-                    !WriteTextVfs(SysMountPoint + "/boot/limine.conf", limineConfigText, out error) ||
-                    !WriteTextVfs(SysMountPoint + "/limine.conf", limineConfigText, out error) ||
-                    !WriteTextVfs(SysMountPoint + "/boot/limine/limine.conf", limineConfigText, out error))
+                    !DualBootManager.WriteLimineConfigsAtomically(SysMountPoint, limineConfigText, out error))
                 {
                     tracker.Fail("Failed to write A/B boot slot configuration: " + error);
                     onProgressUpdated?.Invoke();
@@ -968,8 +1036,11 @@ namespace ZonderqOS.Storage
             return baseConfig;
         }
 
-        public static string BuildInitialBootStateConfig()
+        public static string BuildInitialBootStateConfig(bool simulateNvramFail = false, bool simulateMissingBootOrder = false)
         {
+            string nvramLine = simulateNvramFail
+                ? "BOOTGUARD_SIMULATE_NVRAM_FAIL=1\nUEFI_NVRAM_STATUS=WRITE_REJECTED_FALLBACK\n"
+                : (simulateMissingBootOrder ? "UEFI_NVRAM_STATUS=NO_BOOTORDER_FALLBACK\n" : string.Empty);
             return
                 "# ZonderqOS A/B Bootloader State Configuration\n" +
                 "ACTIVE_SLOT=A\n" +
@@ -979,6 +1050,7 @@ namespace ZonderqOS.Storage
                 "BOOTGUARD_PREBOOT=0\n" +
                 "BOOTGUARD_FALLBACK=0\n" +
                 "MAX_BOOT_ATTEMPTS=3\n" +
+                nvramLine +
                 "SLOT_A_STATUS=Healthy\n" +
                 "SLOT_A_VERSION=" + KernelBuildInfo.KernelVersion + "\n" +
                 "SLOT_A_BUILD=" + KernelBuildInfo.KernelBuild + "\n" +

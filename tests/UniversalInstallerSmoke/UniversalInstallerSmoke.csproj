@@ -4,6 +4,7 @@
     <OutputType>Exe</OutputType>
     <TargetFramework>net10.0</TargetFramework>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <DefineConstants>$(DefineConstants);ZONDERQ_HOST_SMOKE</DefineConstants>
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
     <NoWarn>$(NoWarn);CS8600;CS8601;CS8602;CS8603;CS8604;CS8618;CS8625;CA1416</NoWarn>
   </PropertyGroup>
@@ -25,7 +26,10 @@
 
   <ItemGroup>
     <Compile Include="../../source/Common/Crypto.cs" Link="Crypto.cs" />
+    <Compile Include="../../source/Core/BootTelemetry.cs" Link="BootTelemetry.cs" />
+    <Compile Include="../../source/Core/NativeScratchBuffer.cs" Link="NativeScratchBuffer.cs" />
     <Compile Include="../../source/Core/KernelBuildInfo.cs" Link="KernelBuildInfo.cs" />
+    <Compile Include="../../source/SystemCore/Diagnostics/RamStabilityBenchmark.cs" Link="RamStabilityBenchmark.cs" />
     <Compile Include="../../source/Security/PasswordPolicy.cs" Link="PasswordPolicy.cs" />
     <Compile Include="../../source/Security/SecurityContext.cs" Link="SecurityContext.cs" />
     <Compile Include="../../source/Storage/DataVolumePolicy.cs" Link="DataVolumePolicy.cs" />

@@ -40,31 +40,75 @@ namespace ZonderqOS.Commands
 
             if (sub == "scan")
             {
-                if (!RequireRoot("dualboot scan"))
+                // Strictly READ-ONLY scan (never modifies /boot/dualboot_entries.cfg or limine.conf).
+                CommandIO.WriteLine("[dualboot] Read-only scan of EFI System Partitions and physical disks...");
+                List<DualBootEntry> discovered = DualBootManager.DiscoverAllDualBootEntries();
+                List<DualBootEntry> saved = DualBootManager.LoadSavedEntries("");
+
+                CommandIO.WriteLine("[dualboot] Discovered " + discovered.Count + " boot entry/entries (read-only; 0 files modified):");
+                PrintEntriesList(discovered);
+
+                if (saved.Count > 0)
+                {
+                    CommandIO.WriteLine("[dualboot] Currently saved entries (" + saved.Count + ") remain untouched.");
+                }
+                CommandIO.WriteLine("[dualboot] Run 'dualboot apply' as root to atomically update /boot/dualboot_entries.cfg and limine.conf.");
+                return;
+            }
+
+            if (sub == "apply" || sub == "sync")
+            {
+                if (!RequireRoot("dualboot apply"))
                 {
                     CommandIO.LastCommandSuccess = false;
                     return;
                 }
 
-                CommandIO.WriteLine("[dualboot] Scanning EFI System Partitions and physical disks for foreign operating systems...");
+                CommandIO.WriteLine("[dualboot] Scanning EFI System Partitions and upgrading Dual-Boot configuration atomically...");
                 List<DualBootEntry> discovered = DualBootManager.DiscoverAllDualBootEntries();
-                List<DualBootEntry> existing = DualBootManager.LoadSavedEntries("");
-                for (int i = 0; i < discovered.Count; i++)
-                {
-                    DualBootManager.AddUniqueEntry(existing, discovered[i]);
-                }
+                List<DualBootEntry> merged = DualBootManager.LoadSavedEntries("");
+                DualBootManager.MergeAndUpgradeEntries(merged, discovered);
 
-                if (DualBootManager.SaveEntries("", existing, out string saveErr))
+                if (DualBootManager.SaveEntries("", merged, out string saveErr))
                 {
-                    try { BootSlotManager.SyncLimineConfig(); } catch { }
-                    CommandIO.WriteLine("[dualboot] Saved " + existing.Count + " Dual-Boot entry/entries to /boot/dualboot_entries.cfg and updated /boot/limine.conf.");
+                    try
+                    {
+                        BootSlotManager.SyncLimineConfig();
+                        CommandIO.WriteLine("[dualboot] Saved " + merged.Count + " Dual-Boot entry/entries atomically to /boot/dualboot_entries.cfg and synced limine.conf (backups saved as .bak).");
+                    }
+                    catch (Exception ex)
+                    {
+                        WriteMessage.WriteError("Saved dualboot_entries.cfg but failed syncing limine.conf: " + ex.Message, "DUALBOOT");
+                        CommandIO.LastCommandSuccess = false;
+                    }
                 }
                 else
                 {
-                    CommandIO.WriteLine("[dualboot] Discovered " + existing.Count + " entry/entries (" + saveErr + ").");
+                    WriteMessage.WriteError("Atomic save failed (existing configuration preserved): " + saveErr, "DUALBOOT");
+                    CommandIO.LastCommandSuccess = false;
                 }
 
-                PrintEntriesList(existing);
+                PrintEntriesList(merged);
+                return;
+            }
+
+            if (sub == "rollback" || sub == "restore")
+            {
+                if (!RequireRoot("dualboot rollback"))
+                {
+                    CommandIO.LastCommandSuccess = false;
+                    return;
+                }
+
+                if (DualBootManager.RollbackConfiguration("", out string rbErr))
+                {
+                    CommandIO.WriteLine("[dualboot] Restored /boot/dualboot_entries.cfg and limine.conf from .bak backups.");
+                }
+                else
+                {
+                    WriteMessage.WriteError("Rollback failed: " + rbErr, "DUALBOOT");
+                    CommandIO.LastCommandSuccess = false;
+                }
                 return;
             }
 
@@ -160,10 +204,12 @@ namespace ZonderqOS.Commands
                 return;
             }
 
-            CommandIO.WriteLine("Usage: dualboot <status|disks|scan|add|remove>");
+            CommandIO.WriteLine("Usage: dualboot <status|disks|scan|apply|rollback|add|remove>");
             CommandIO.WriteLine("  dualboot status                              Show configured Dual-Boot menu entries");
             CommandIO.WriteLine("  dualboot disks                               Inspect connected disks for Dual-Boot free space & OS partitions");
-            CommandIO.WriteLine("  dualboot scan                                Scan ESP & disks for Kali, Windows, Ubuntu, Debian and update Limine");
+            CommandIO.WriteLine("  dualboot scan                                Read-only scan of ESP & disks (does NOT modify config)");
+            CommandIO.WriteLine("  dualboot apply                               Atomically save discovered entries and sync limine.conf");
+            CommandIO.WriteLine("  dualboot rollback                            Restore dualboot_entries.cfg and limine.conf from .bak backups");
             CommandIO.WriteLine("  dualboot add <efi|bios> <title> <path/drive> Add a custom chainload entry to Limine");
             CommandIO.WriteLine("  dualboot remove <index>                      Remove a configured Dual-Boot entry by 1-based index");
         }

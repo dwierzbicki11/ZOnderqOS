@@ -80,6 +80,7 @@ namespace ZonderqOS.GUI.Apps
         private int dualBootCandidateIndex = -1;
         private ulong chosenDualBootPartitionLba;
         private bool zeroFillExtendedHeader;
+        private bool allowOverwriteFallbackBootx64; // Default false: never overwrite foreign /EFI/BOOT/BOOTX64.EFI without explicit consent
         private DiskLayoutMap currentLayoutMap;
         private int selectedRegionIndex = -1; // Never auto-select Swap or any foreign partition!
         private int regionScrollOffset;
@@ -270,6 +271,8 @@ namespace ZonderqOS.GUI.Apps
                         AdjustRequestedSize(1024L);
                     else if (key.Key == ConsoleKeyEx.D)
                         RunPartitionDryRun();
+                    else if (key.Key == ConsoleKeyEx.B)
+                        ToggleFallbackBootx64Consent();
                     else if (key.Key == ConsoleKeyEx.R)
                         TryShrinkOrResizeSelectedRegion();
                     else if (key.Key == ConsoleKeyEx.Enter)
@@ -714,7 +717,8 @@ namespace ZonderqOS.GUI.Apps
                 TargetRegionSectorCount = r.SectorCount,
                 RequestedSizeMegabytes = clampedReq,
                 FormatTargetAsFat32 = true,
-                PreserveExistingEfiPartition = true
+                PreserveExistingEfiPartition = true,
+                AllowOverwriteFallbackBootx64 = allowOverwriteFallbackBootx64
             };
 
             RebuildPlanPreview();
@@ -772,6 +776,18 @@ namespace ZonderqOS.GUI.Apps
             }
             SetStatus("Target ZonderqOS size: " + PartitionManagerEngine.FormatSize(requestedSizeMegabytes) +
                 " of " + PartitionManagerEngine.FormatSize(r.SizeMegabytes), Accent);
+        }
+
+        private void ToggleFallbackBootx64Consent()
+        {
+            allowOverwriteFallbackBootx64 = !allowOverwriteFallbackBootx64;
+            if (currentPartitionPlan != null)
+                currentPartitionPlan.AllowOverwriteFallbackBootx64 = allowOverwriteFallbackBootx64;
+            RebuildPlanPreview();
+            SetStatus(allowOverwriteFallbackBootx64
+                ? "Fallback /EFI/BOOT/BOOTX64.EFI: CONSENT GRANTED (will back up to BOOTX64_PREV.EFI & replace for NVRAM-less firmware)."
+                : "Fallback /EFI/BOOT/BOOTX64.EFI: PRESERVED (existing foreign BOOTX64.EFI will not be overwritten).",
+                allowOverwriteFallbackBootx64 ? Warning : Good);
         }
 
         private void RebuildPlanPreview()
@@ -899,6 +915,10 @@ namespace ZonderqOS.GUI.Apps
             {
                 GoToScreen(ScreenSelectDisk);
             }
+            else if (Hit(mx, my, cx + 156, footerY, 310, 36))
+            {
+                ToggleFallbackBootx64Consent();
+            }
             else if (Hit(mx, my, cx + cw - 226, footerY, 210, 36))
             {
                 OpenEraseConfirmationModal();
@@ -907,14 +927,14 @@ namespace ZonderqOS.GUI.Apps
 
         private void HandleEraseModalMouse(int mx, int my, int cx, int cy, int cw, int ch)
         {
-            int modalW = 680;
-            int modalH = 420;
+            int modalW = 720;
+            int modalH = 472;
             int modalX = cx + (cw - modalW) / 2;
             int modalY = cy + (ch - modalH) / 2;
-            int btnY = modalY + modalH - 58;
+            int btnY = modalY + modalH - 54;
 
             // Cancel button
-            if (Hit(mx, my, modalX + 28, btnY, 180, 40))
+            if (Hit(mx, my, modalX + 24, btnY, 180, 40))
             {
                 showEraseWarningModal = false;
                 Array.Clear(confirmDiskIdChars, 0, confirmDiskIdChars.Length);
@@ -925,7 +945,7 @@ namespace ZonderqOS.GUI.Apps
             }
 
             // Erase Disk and Install button
-            if (Hit(mx, my, modalX + modalW - 268, btnY, 240, 40))
+            if (Hit(mx, my, modalX + modalW - 268, btnY, 244, 40))
             {
                 TryConfirmEraseModal();
             }
@@ -1187,6 +1207,7 @@ namespace ZonderqOS.GUI.Apps
                 CustomPartitionPlan = (currentPartitionPlan != null && currentPartitionPlan.Operation != PartitionOperationKind.None)
                     ? currentPartitionPlan
                     : null,
+                AllowOverwriteFallbackBootx64 = allowOverwriteFallbackBootx64,
                 ZeroFillHeaderRegion = zeroFillExtendedHeader,
                 Username = username,
                 Hostname = hostname,
@@ -1754,14 +1775,19 @@ namespace ZonderqOS.GUI.Apps
 
             int footerY = cy + ch - 74;
             DrawButton(canvas, cx + 16, footerY, 130, 36, "Back", null, Muted, false);
+            string bootx64Btn = allowOverwriteFallbackBootx64
+                ? "[X] Update /EFI/BOOT/BOOTX64.EFI (B)"
+                : "[ ] Preserve /EFI/BOOT/BOOTX64.EFI (B)";
+            DrawButton(canvas, cx + 156, footerY, 310, 36, bootx64Btn, null,
+                allowOverwriteFallbackBootx64 ? Warning : Good, allowOverwriteFallbackBootx64);
             bool canContinue = currentPlanPreview != null && currentPlanPreview.IsValid;
             DrawButton(canvas, cx + cw - 226, footerY, 210, 36, "Review & Confirm", null, canContinue ? Warning : Muted, canContinue);
         }
 
         private void RenderEraseWarningModal(Canvas canvas, int cx, int cy, int cw, int ch)
         {
-            int modalW = 700;
-            int modalH = 440;
+            int modalW = 720;
+            int modalH = 472;
             int modalX = cx + (cw - modalW) / 2;
             int modalY = cy + (ch - modalH) / 2;
 
@@ -1775,14 +1801,14 @@ namespace ZonderqOS.GUI.Apps
 
             string modalTitle = fullErase
                 ? "WARNING: ALL DATA WILL BE DELETED (Erase Disk and Install ZonderqOS)"
-                : "CONFIRM PARTITION PLAN & BOOT IMPACT";
+                : "EXACT CHANGE PLAN & BOOTLOADER IMPACT — CONFIRM BEFORE WRITE";
             ModernFontAtlas.DrawTextClipped(canvas, modalTitle, modalX + 18, modalY + 10, modalW - 36, ModernFontSize.Body, Color.White, hdrCol);
 
             DiskCatalogEntry d = (selectedDiskIndex >= 0 && selectedDiskIndex < disks.Length)
                 ? disks[selectedDiskIndex]
                 : null;
 
-            int ty = modalY + 48;
+            int ty = modalY + 46;
             if (d != null)
             {
                 string warnSub = fullErase
@@ -1791,42 +1817,48 @@ namespace ZonderqOS.GUI.Apps
                 ModernFontAtlas.DrawTextClipped(canvas, warnSub, modalX + 22, ty, modalW - 44, ModernFontSize.Body, Warning, DangerBg);
             }
 
-            ty += 26;
-            canvas.DrawFilledRectangle(Panel, modalX + 22, ty, modalW - 44, 152);
-            canvas.DrawRectangle(Border, modalX + 22, ty, modalW - 44, 152);
-            int ly = ty + 10;
+            ty += 24;
+            canvas.DrawFilledRectangle(Panel, modalX + 22, ty, modalW - 44, 212);
+            canvas.DrawRectangle(Border, modalX + 22, ty, modalW - 44, 212);
+            int ly = ty + 8;
             if (currentPlanPreview != null)
             {
                 for (int i = 0; i < currentPlanPreview.OperationsSummary.Count && i < 4; i++)
                 {
                     ModernFontAtlas.DrawTextClipped(canvas, currentPlanPreview.OperationsSummary[i],
                         modalX + 34, ly, modalW - 68, ModernFontSize.Small, TextColor, Panel);
-                    ly += 20;
+                    ly += 18;
+                }
+                for (int i = 0; i < currentPlanPreview.EfiAndBootPlanDetails.Count && i < 4; i++)
+                {
+                    ModernFontAtlas.DrawTextClipped(canvas, "EFI: " + currentPlanPreview.EfiAndBootPlanDetails[i],
+                        modalX + 34, ly, modalW - 68, ModernFontSize.Small, Accent, Panel);
+                    ly += 18;
                 }
                 for (int i = 0; i < currentPlanPreview.DataLossWarnings.Count && i < 2; i++)
                 {
                     ModernFontAtlas.DrawTextClipped(canvas, "DATA: " + currentPlanPreview.DataLossWarnings[i],
                         modalX + 34, ly, modalW - 68, ModernFontSize.Small, Warning, Panel);
-                    ly += 20;
+                    ly += 18;
                 }
                 ModernFontAtlas.DrawTextClipped(canvas, "BOOT: " + currentPlanPreview.BootImpactSummary,
-                    modalX + 34, ly, modalW - 68, ModernFontSize.Small, Accent, Panel);
+                    modalX + 34, ly, modalW - 68, ModernFontSize.Small, Good, Panel);
             }
 
-            ty += 166;
+            ty += 224;
             string expectedId = d != null ? d.DiskId : "DISK-0";
             ModernFontAtlas.DrawTextClipped(canvas,
                 "Type '" + expectedId + "' below to explicitly confirm this disk operation:",
                 modalX + 22, ty, modalW - 44, ModernFontSize.Body, TextColor, DangerBg);
 
-            int inputY = ty + 26;
+            int inputY = ty + 24;
             canvas.DrawFilledRectangle(Surface, modalX + 22, inputY, 320, 36);
             canvas.DrawRectangle(Accent, modalX + 22, inputY, 320, 36);
             string typed = cachedConfirmDiskIdText;
             ModernFontAtlas.DrawText(canvas, typed + "_", modalX + 34, inputY + 10, ModernFontSize.Body, TextColor, Surface);
 
             bool confirmed = d != null && InstallerInputValidator.ValidateDiskConfirmation(d.DiskId, typed);
-            int btnY = modalY + modalH - 56;
+            int btnY = modalY + modalH - 54;
             DrawButton(canvas, modalX + 24, btnY, 180, 40, "Cancel", null, Muted, false);
             string confirmLabel = fullErase ? "Erase Disk and Install" : "Confirm & Continue";
             DrawButton(canvas, modalX + modalW - 268, btnY, 244, 40, confirmLabel, null,

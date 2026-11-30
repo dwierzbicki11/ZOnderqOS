@@ -76,6 +76,7 @@ namespace ZonderqOS.Storage
         public bool HasExistingEfiPartition { get; set; }
         public ulong ExistingEfiStartLba { get; set; }
         public ulong ExistingEfiSectors { get; set; }
+        public string ExistingEspLimineSelector { get; set; } = string.Empty;
         public int FreeTableSlots { get; set; }
         public List<DiskRegion> Regions { get; } = new List<DiskRegion>();
     }
@@ -97,6 +98,7 @@ namespace ZonderqOS.Storage
         public ulong RequestedSizeMegabytes { get; set; }
         public bool FormatTargetAsFat32 { get; set; } = true;
         public bool PreserveExistingEfiPartition { get; set; } = true;
+        public bool AllowOverwriteFallbackBootx64 { get; set; }
         public bool UserConfirmedDestructiveAction { get; set; }
         public string TargetVolumeLabel { get; set; } = DataVolumePolicy.RequiredLabel;
     }
@@ -110,9 +112,11 @@ namespace ZonderqOS.Storage
         public ulong ResolvedStartLba { get; set; }
         public ulong ResolvedSectorCount { get; set; }
         public ulong ResolvedSizeMegabytes { get; set; }
+        public string EspLimineSelector { get; set; } = string.Empty;
         public List<DiskRegion> BeforeRegions { get; } = new List<DiskRegion>();
         public List<DiskRegion> AfterRegions { get; } = new List<DiskRegion>();
         public List<string> OperationsSummary { get; } = new List<string>();
+        public List<string> EfiAndBootPlanDetails { get; } = new List<string>();
         public List<string> DataLossWarnings { get; } = new List<string>();
         public string BootImpactSummary { get; set; } = string.Empty;
     }
@@ -217,6 +221,8 @@ namespace ZonderqOS.Storage
                         map.HasExistingEfiPartition = true;
                         map.ExistingEfiStartLba = p.StartSector;
                         map.ExistingEfiSectors = p.SectorCount;
+                        if (p.PartitionReference != null)
+                            map.ExistingEspLimineSelector = DualBootManager.ResolveLiminePartitionSelector(dev, p.PartitionReference, 1);
                     }
 
                     string status = isMounted ? ("Mounted (" + p.MountPoint + ")")
@@ -562,7 +568,8 @@ namespace ZonderqOS.Storage
                 }
                 preview.OperationsSummary.Add("2. Format ONLY the new ZonderqOS partition as FAT32 (label ZONDERQDATA).");
                 AddPreservedOsNotes(map, selected, preview);
-                preview.BootImpactSummary = BuildBootImpactText(map);
+                PopulateEfiAndBootPlanDetails(map, plan, preview);
+                preview.BootImpactSummary = BuildBootImpactText(map, plan);
                 preview.IsValid = true;
                 return preview;
             }
@@ -591,7 +598,8 @@ namespace ZonderqOS.Storage
                 preview.OperationsSummary.Add("2. Format Partition #" + selected.PartitionNumber + " as FAT32 (label ZONDERQDATA) and install ZonderqOS.");
                 preview.DataLossWarnings.Add("DATA ON PARTITION #" + selected.PartitionNumber + " (" + selected.PartitionType + " / " + selected.Filesystem + ", " + FormatSize(selected.SizeMegabytes) + ") WILL BE ERASED.");
                 AddPreservedOsNotes(map, selected, preview);
-                preview.BootImpactSummary = BuildBootImpactText(map);
+                PopulateEfiAndBootPlanDetails(map, plan, preview);
+                preview.BootImpactSummary = BuildBootImpactText(map, plan);
                 preview.IsValid = true;
                 return preview;
             }
@@ -631,7 +639,8 @@ namespace ZonderqOS.Storage
                 }
                 preview.DataLossWarnings.Add("PARTITION #" + selected.PartitionNumber + " (" + selected.PartitionType + " / " + selected.Filesystem + ", " + FormatSize(selected.SizeMegabytes) + ") WILL BE DELETED AND REFORMATTED.");
                 AddPreservedOsNotes(map, selected, preview);
-                preview.BootImpactSummary = BuildBootImpactText(map);
+                PopulateEfiAndBootPlanDetails(map, plan, preview);
+                preview.BootImpactSummary = BuildBootImpactText(map, plan);
                 preview.IsValid = true;
                 return preview;
             }
@@ -836,11 +845,40 @@ namespace ZonderqOS.Storage
             }
         }
 
-        private static string BuildBootImpactText(DiskLayoutMap map)
+        private static void PopulateEfiAndBootPlanDetails(DiskLayoutMap map, PartitionPlan plan, PartitionPlanPreview preview)
+        {
+            preview.EspLimineSelector = map.ExistingEspLimineSelector ?? string.Empty;
+            if (map.HasExistingEfiPartition)
+            {
+                string sel = !string.IsNullOrEmpty(map.ExistingEspLimineSelector)
+                    ? map.ExistingEspLimineSelector
+                    : "boot(1)";
+                preview.EfiAndBootPlanDetails.Add("ESP preserved (not formatted); chainload selector: " + sel + ":/EFI/...");
+                preview.EfiAndBootPlanDetails.Add("Install vendor EFI: /EFI/zonderq/BOOTX64.EFI + /EFI/zonderq/LIMINE.EFI");
+                preview.EfiAndBootPlanDetails.Add(plan != null && plan.AllowOverwriteFallbackBootx64
+                    ? "Fallback /EFI/BOOT/BOOTX64.EFI: BACKUP -> BOOTX64_PREV.EFI & replace (user consent)"
+                    : "Fallback /EFI/BOOT/BOOTX64.EFI: PRESERVED untouched (no overwrite without consent)");
+                preview.EfiAndBootPlanDetails.Add("Atomic limine.conf + .bak written on ZONDERQDATA (no shadowing ESP limine.conf)");
+            }
+            else if (map.IsGpt)
+            {
+                preview.EfiAndBootPlanDetails.Add("No existing ESP on GPT disk; ZonderqOS written to ZONDERQDATA only.");
+            }
+            else
+            {
+                preview.EfiAndBootPlanDetails.Add("Legacy BIOS MBR: Limine BIOS stage installed; foreign OS partitions preserved.");
+            }
+        }
+
+        private static string BuildBootImpactText(DiskLayoutMap map, PartitionPlan plan)
         {
             if (map.HasExistingEfiPartition)
             {
-                return "Shared UEFI ESP (" + (map.IsGpt ? "GPT" : "MBR") + "): existing ESP is NOT formatted; foreign /EFI/kali & /EFI/Microsoft bootloaders stay intact; existing /EFI/BOOT/BOOTX64.EFI is backed up to BOOTX64_PREV.EFI; Limine dual-boot menu generated.";
+                string fallbackPolicy = (plan != null && plan.AllowOverwriteFallbackBootx64)
+                    ? "fallback /EFI/BOOT/BOOTX64.EFI backed up to BOOTX64_PREV.EFI & replaced (consented)"
+                    : "existing /EFI/BOOT/BOOTX64.EFI PRESERVED (vendor /EFI/zonderq/ installed)";
+                return "Shared UEFI ESP (" + (map.IsGpt ? "GPT" : "MBR") + "): ESP NOT formatted; foreign /EFI/kali & /EFI/Microsoft intact; " + fallbackPolicy + "; Limine selector=" +
+                       (!string.IsNullOrEmpty(map.ExistingEspLimineSelector) ? map.ExistingEspLimineSelector : "boot(1)") + ".";
             }
             return map.IsGpt
                 ? "GPT disk without ESP: ZonderqOS system partition created; UEFI firmware requires an ESP to boot."

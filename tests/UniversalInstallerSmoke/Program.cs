@@ -409,6 +409,7 @@ namespace UniversalInstallerSmoke
                 TypedDiskConfirmation = entry2.DiskId,
                 PartitionLayout = InstallationPartitionLayout.DualBootAlongsideExistingOs,
                 DualBootTargetPartitionStartLba = 0UL, // Allocate from unallocated tail space
+                AllowOverwriteFallbackBootx64 = false, // First verify default NO-OVERWRITE consent gate!
                 Username = "zonderq",
                 Hostname = "zonderq-dualboot",
                 PasswordBuffer = "DualBootPass123".ToCharArray(),
@@ -456,7 +457,7 @@ namespace UniversalInstallerSmoke
             Assert(dbEspPart != null && dbSysPart != null, "Dual-Boot ESP or System partition not found after rescan");
             Assert(ZonderqOS.DataVolumePolicy.IsApprovedDataPartition(dbSysPart), "Dual-Boot ZONDERQDATA partition must be approved by DataVolumePolicy");
 
-            // Mount ESP and verify Kali GRUB, Windows Boot Manager, backed-up BOOTX64_PREV.EFI, and ZonderqOS BootGuard/Limine coexist
+            // Mount ESP and verify foreign /EFI/BOOT/BOOTX64.EFI was PRESERVED UNTOUCHED when AllowOverwriteFallbackBootx64=false!
             Assert(VfsManager.RegisterFileSystem("testg_esp_verify", new FatFileSystemType(dbEspPart)), "Register testg_esp_verify failed");
             VfsManager.TryCreateDirectory("/mnt/testg_esp_v", VfsMode.Directory);
             Assert(VfsManager.TryMount("testg_esp_verify", ReadOnlySpan<char>.Empty, MountFlags.None, "/mnt/testg_esp_v", out _), "Mount testg_esp_v failed");
@@ -464,25 +465,34 @@ namespace UniversalInstallerSmoke
                 "Existing /EFI/kali/grubx64.efi on ESP was not preserved!");
             Assert(ReadSeedVfsFile("/mnt/testg_esp_v/EFI/Microsoft/Boot/bootmgfw.efi") == Encoding.ASCII.GetString(winBootBytes),
                 "Existing /EFI/Microsoft/Boot/bootmgfw.efi on ESP was not preserved!");
+            Assert(ReadSeedVfsFile("/mnt/testg_esp_v/EFI/BOOT/BOOTX64.EFI") == Encoding.ASCII.GetString(foreignBootx64),
+                "Foreign /EFI/BOOT/BOOTX64.EFI MUST NOT be overwritten without explicit user consent!");
             Assert(ReadSeedVfsFile("/mnt/testg_esp_v/EFI/BOOT/BOOTX64_PREV.EFI") == Encoding.ASCII.GetString(foreignBootx64),
                 "Pre-existing foreign /EFI/BOOT/BOOTX64.EFI was not backed up to /EFI/BOOT/BOOTX64_PREV.EFI!");
-            Assert(VfsManager.TryStat("/mnt/testg_esp_v/EFI/BOOT/LIMINE.EFI", out VfsStat limStat) && limStat.Size > 1024,
-                "LIMINE.EFI missing on shared ESP");
+            Assert(VfsManager.TryStat("/mnt/testg_esp_v/EFI/zonderq/BOOTX64.EFI", out VfsStat vendorGuardStat) && vendorGuardStat.Size > 1024,
+                "Vendor /EFI/zonderq/BOOTX64.EFI missing on shared ESP");
+            Assert(VfsManager.TryStat("/mnt/testg_esp_v/EFI/zonderq/LIMINE.EFI", out VfsStat vendorLimStat) && vendorLimStat.Size > 1024,
+                "Vendor /EFI/zonderq/LIMINE.EFI missing on shared ESP");
             Assert(VfsManager.TryUnmount("/mnt/testg_esp_v"), "Unmount testg_esp_v failed");
 
-            // Mount Dual-Boot ZONDERQDATA and verify limine.conf contains Kali Linux, Windows Boot Manager, and Previous UEFI OS chainload entries
+            // Mount Dual-Boot ZONDERQDATA and verify limine.conf uses boot(1):/EFI/... (NEVER broken empty boot():/EFI/...)
             Assert(VfsManager.RegisterFileSystem("testg_sys_verify", new FatFileSystemType(dbSysPart)), "Register testg_sys_verify failed");
             VfsManager.TryCreateDirectory("/mnt/testg_sys_v", VfsMode.Directory);
             Assert(VfsManager.TryMount("testg_sys_verify", ReadOnlySpan<char>.Empty, MountFlags.None, "/mnt/testg_sys_v", out _), "Mount testg_sys_v failed");
             string dbLimineConf = ReadSeedVfsFile("/mnt/testg_sys_v/boot/limine/limine.conf");
+            string dbLimineConf2 = ReadSeedVfsFile("/mnt/testg_sys_v/boot/limine.conf");
+            string dbLimineConf3 = ReadSeedVfsFile("/mnt/testg_sys_v/limine.conf");
+            Assert(dbLimineConf == dbLimineConf2 && dbLimineConf == dbLimineConf3,
+                "All 3 limine.conf copies on ZONDERQDATA must be 100% identical!");
             string dbEntriesCfg = ReadSeedVfsFile("/mnt/testg_sys_v/boot/dualboot_entries.cfg");
             Console.WriteLine("[Test G] Generated /boot/dualboot_entries.cfg:\n" + dbEntriesCfg.Trim());
-            Assert(dbLimineConf.Contains("/Kali Linux (GRUB UEFI)") && dbLimineConf.Contains("boot():/EFI/kali/grubx64.efi"),
-                "limine.conf missing Kali Linux UEFI chainload entry!");
-            Assert(dbLimineConf.Contains("/Windows Boot Manager") && dbLimineConf.Contains("boot():/EFI/Microsoft/Boot/bootmgfw.efi"),
-                "limine.conf missing Windows Boot Manager UEFI chainload entry!");
-            Assert(dbLimineConf.Contains("/Previous UEFI OS (Fallback Bootloader)") && dbLimineConf.Contains("boot():/EFI/BOOT/BOOTX64_PREV.EFI"),
-                "limine.conf missing backed-up BOOTX64_PREV.EFI chainload entry!");
+            Assert(!dbLimineConf.Contains("boot():/EFI/"), "Broken empty boot():/EFI/ selector must NEVER be emitted in limine.conf!");
+            Assert(dbLimineConf.Contains("/Kali Linux (GRUB UEFI)") && dbLimineConf.Contains("boot(1):/EFI/kali/grubx64.efi"),
+                "limine.conf missing Kali Linux MBR partition-1 UEFI chainload entry boot(1):/EFI/kali/grubx64.efi!");
+            Assert(dbLimineConf.Contains("/Windows Boot Manager") && dbLimineConf.Contains("boot(1):/EFI/Microsoft/Boot/bootmgfw.efi"),
+                "limine.conf missing Windows Boot Manager MBR partition-1 UEFI chainload entry!");
+            Assert(dbLimineConf.Contains("/Previous UEFI OS (Fallback Bootloader)") && dbLimineConf.Contains("boot(1):/EFI/BOOT/BOOTX64_PREV.EFI"),
+                "limine.conf missing backed-up BOOTX64_PREV.EFI chainload entry with boot(1): selector!");
             Assert(VfsManager.TryUnmount("/mnt/testg_sys_v"), "Unmount testg_sys_v failed");
 
             // =========================================================================
@@ -499,8 +509,9 @@ namespace UniversalInstallerSmoke
             Console.WriteLine("[Test H] Preparing ASUS X540LA-style GPT disk (ESP + Kali EXT4 + Inactive Linux Swap)...");
             var asusGptDisk = new VirtualTestDisk("ahci2-sandisk-asus-gpt", 260);
             Gpt.Create(asusGptDisk);
-            // Part 1: 40 MiB ESP (LBA 2048..83967)
-            SeedGptPartition(asusGptDisk, 0, DiskCatalog.GptEfiSystemPartitionGuid, 2048UL, 81920UL, "EFI System");
+            // Part 1: 40 MiB ESP (LBA 2048..83967) with realistic GPT PARTUUID dynamically read by DualBootManager
+            Guid asusEspPartUuid = new Guid("28a98e7c-326a-4e74-8d95-78fc9242388f");
+            SeedGptPartition(asusGptDisk, 0, DiskCatalog.GptEfiSystemPartitionGuid, 2048UL, 81920UL, "EFI System", asusEspPartUuid);
             // Part 2: 100 MiB Kali Linux EXT4 (LBA 83968..288767) with realistic EXT4 superblock + free blocks
             SeedGptPartition(asusGptDisk, 1, DiskCatalog.GptLinuxFilesystemGuid, 83968UL, 204800UL, "Kali Linux");
             // Part 3: 104 MiB Inactive Linux Swap (LBA 288768..501759) with SWAPSPACE2 signature
@@ -671,13 +682,146 @@ namespace UniversalInstallerSmoke
                     foundCustom80 = true;
             }
             Assert(foundCustom80, "[Test H6] Expected exact user-chosen 80 MiB partition at Swap start LBA (leaving 24 MiB unallocated)!");
-            Console.WriteLine("[Test H] ASUS X540LA GPT Partition Manager suite PASSED (Kali EXT4 SHA-256 unchanged: " + kaliHashHAfter + ")");
+
+            // Verify GPT dynamic PARTUUID selector guid(<PARTUUID>):/EFI/kali/grubx64.efi on ZONDERQDATA!
+            Partition asusSysPart = null;
+            foreach (Partition p in StorageManager.Partitions)
+            {
+                if (p != null && object.ReferenceEquals(p.Host, asusGptDisk) && p.StartSector == swapReg.StartLba)
+                {
+                    asusSysPart = p;
+                    break;
+                }
+            }
+            Assert(asusSysPart != null, "[Test H7] ASUS GPT ZONDERQDATA partition not discovered");
+            Assert(VfsManager.RegisterFileSystem("testh_sys_verify", new FatFileSystemType(asusSysPart)), "[Test H7] Register testh_sys_verify failed");
+            VfsManager.TryCreateDirectory("/mnt/testh_sys_v", VfsMode.Directory);
+            Assert(VfsManager.TryMount("testh_sys_verify", ReadOnlySpan<char>.Empty, MountFlags.None, "/mnt/testh_sys_v", out _), "[Test H7] Mount testh_sys_v failed");
+            string asusLimine1 = ReadSeedVfsFile("/mnt/testh_sys_v/boot/limine/limine.conf");
+            string asusLimine2 = ReadSeedVfsFile("/mnt/testh_sys_v/boot/limine.conf");
+            string asusLimine3 = ReadSeedVfsFile("/mnt/testh_sys_v/limine.conf");
+            Assert(asusLimine1 == asusLimine2 && asusLimine1 == asusLimine3, "[Test H7] All 3 limine.conf copies must match!");
+            Assert(!asusLimine1.Contains("boot():/EFI/"), "[Test H7] Broken boot():/EFI/ must NEVER appear on GPT dual-boot!");
+            string expectedGuidUri = "guid(" + asusEspPartUuid.ToString("D").ToLowerInvariant() + "):/EFI/kali/grubx64.efi";
+            Assert(asusLimine1.Contains(expectedGuidUri), "[Test H7] Expected dynamic GPT PARTUUID selector '" + expectedGuidUri + "' in limine.conf!");
+            Console.WriteLine("[Test H] ASUS X540LA GPT Partition Manager suite PASSED (Kali EXT4 SHA-256 unchanged: " + kaliHashHAfter + ", selector=" + expectedGuidUri + ")");
+
+            // =========================================================================
+            // TEST I: Repeated Dual-Boot Scan Idempotency, Read-Only Scan & Stale boot(): Upgrade
+            // =========================================================================
+            Console.WriteLine("[Test I] Verifying read-only dualboot scan, stale boot(): upgrade, and repeated scan idempotency...");
+            string staleCfg =
+                "# ZonderqOS Dual-Boot Chainloader Entries\n" +
+                "# Format: PROTOCOL|TITLE|PATH_OR_DRIVE|PARTITION_INDEX|COMMENT\n" +
+                "efi|Kali Linux (GRUB UEFI)|boot():/EFI/kali/grubx64.efi|0|Legacy broken entry\n";
+            Assert(DualBootManager.AtomicWriteBytes("/mnt/testh_sys_v", DualBootManager.DualBootConfigRelativePath, Encoding.UTF8.GetBytes(staleCfg), out string staleErr),
+                "[Test I] Failed writing stale test config: " + staleErr);
+
+            string asusDiskHashBeforeScan = asusGptDisk.ComputeFullDiskSha256();
+            List<DualBootEntry> scan1 = DualBootManager.DiscoverAllDualBootEntries();
+            List<DualBootEntry> scan2 = DualBootManager.DiscoverAllDualBootEntries();
+            Assert(asusGptDisk.ComputeFullDiskSha256() == asusDiskHashBeforeScan, "[Test I] DiscoverAllDualBootEntries MUST be strictly read-only!");
+            Assert(scan1.Count == scan2.Count && scan1.Count > 0, "[Test I] Repeated scans must return identical entry count!");
+
+            List<DualBootEntry> loadedStale = DualBootManager.LoadSavedEntries("/mnt/testh_sys_v");
+            Assert(loadedStale.Count == 1, "[Test I] Expected 1 stale entry loaded");
+            int countAfterFirstMerge = -1;
+            for (int iter = 0; iter < 5; iter++)
+            {
+                DualBootManager.MergeAndUpgradeEntries(loadedStale, scan1);
+                if (iter == 0)
+                    countAfterFirstMerge = loadedStale.Count;
+            }
+            Assert(loadedStale.Count == countAfterFirstMerge && countAfterFirstMerge > 0,
+                "[Test I] Repeated merges duplicated entries (first=" + countAfterFirstMerge + ", after5=" + loadedStale.Count + ")");
+            int kaliGuidCount = 0;
+            for (int i = 0; i < loadedStale.Count; i++)
+            {
+                Assert(!loadedStale[i].PathOrDrive.StartsWith("boot():/EFI/", StringComparison.OrdinalIgnoreCase),
+                    "[Test I] Stale boot():/EFI/ was NOT upgraded: " + loadedStale[i].PathOrDrive);
+                if (loadedStale[i].PathOrDrive.Equals(expectedGuidUri, StringComparison.OrdinalIgnoreCase))
+                    kaliGuidCount++;
+            }
+            Assert(kaliGuidCount == 1,
+                "[Test I] Expected exactly 1 GPT PARTUUID Kali entry '" + expectedGuidUri + "' after 5 repeated merges (count=" + kaliGuidCount + ")");
+            Assert(DualBootManager.SaveEntries("/mnt/testh_sys_v", loadedStale, out string saveUpErr),
+                "[Test I] Atomic save after upgrade failed: " + saveUpErr);
+            Console.WriteLine("[Test I] Read-only scan, stale boot(): upgrade, and 5x idempotency PASSED!");
+
+            // =========================================================================
+            // TEST J: Atomic Config Write, Interrupted Write Protection & Rollback
+            // =========================================================================
+            Console.WriteLine("[Test J] Verifying atomic config writes, interrupted-write protection, and .bak rollback...");
+            string goodLimineBefore = ReadSeedVfsFile("/mnt/testh_sys_v/boot/limine/limine.conf");
+            string updatedLimine = goodLimineBefore + "\n# Test J valid update marker\n";
+            Assert(DualBootManager.WriteLimineConfigsAtomically("/mnt/testh_sys_v", updatedLimine, out string updErr),
+                "[Test J] Normal atomic limine update failed: " + updErr);
+            Assert(ReadSeedVfsFile("/mnt/testh_sys_v/boot/limine/limine.conf") == updatedLimine,
+                "[Test J] Updated limine.conf not committed!");
+
+            // Simulate an interrupted write: primary files MUST remain untouched!
+            DualBootManager.SimulateInterruptedConfigWrite = true;
+            try
+            {
+                bool failedAsExpected = !DualBootManager.WriteLimineConfigsAtomically("/mnt/testh_sys_v", updatedLimine + "# CORRUPTED\n", out string interErr);
+                Assert(failedAsExpected, "[Test J] Simulated interrupted write MUST fail!");
+            }
+            finally
+            {
+                DualBootManager.SimulateInterruptedConfigWrite = false;
+            }
+            Assert(ReadSeedVfsFile("/mnt/testh_sys_v/boot/limine/limine.conf") == updatedLimine,
+                "[Test J] Interrupted write corrupted active /boot/limine/limine.conf!");
+
+            // Explicit rollback must restore previous goodLimineBefore from .bak across all 3 copies!
+            Assert(DualBootManager.RollbackConfiguration("/mnt/testh_sys_v", out string rbErr),
+                "[Test J] RollbackConfiguration failed: " + rbErr);
+            Assert(ReadSeedVfsFile("/mnt/testh_sys_v/boot/limine/limine.conf") == goodLimineBefore &&
+                   ReadSeedVfsFile("/mnt/testh_sys_v/boot/limine.conf") == goodLimineBefore &&
+                   ReadSeedVfsFile("/mnt/testh_sys_v/limine.conf") == goodLimineBefore,
+                "[Test J] Rollback did not restore all 3 limine.conf copies from .bak!");
+            Assert(VfsManager.TryUnmount("/mnt/testh_sys_v"), "[Test J] Unmount testh_sys_v failed");
+            Console.WriteLine("[Test J] Atomic write, interrupted-write protection, and .bak rollback PASSED!");
+
+            // =========================================================================
+            // TEST K: P2 On-Demand RAM Stability Benchmark (Stable Plateau vs Leak Detection)
+            // =========================================================================
+            Console.WriteLine("[Test K] Verifying P2 on-demand RAM stability benchmark and sustained-growth detection...");
+            const ulong MiB = 1024UL * 1024UL;
+            var stableSamples = new ZonderqOS.SystemCore.Diagnostics.RamTimelineSample[]
+            {
+                new ZonderqOS.SystemCore.Diagnostics.RamTimelineSample(10, 144 * MiB, 8 * MiB, "GUI Startup"),
+                new ZonderqOS.SystemCore.Diagnostics.RamTimelineSample(910, 145 * MiB, 8 * MiB, "15m"),
+                new ZonderqOS.SystemCore.Diagnostics.RamTimelineSample(1810, 145 * MiB, 8 * MiB, "30m"),
+                new ZonderqOS.SystemCore.Diagnostics.RamTimelineSample(3610, 145 * MiB, 8 * MiB, "60m")
+            };
+            var stableReport = ZonderqOS.SystemCore.Diagnostics.RamStabilityBenchmark.AnalyzeTimeline(
+                stableSamples, 144 * MiB, 147 * MiB, 144 * MiB, true, 5);
+            Assert(!stableReport.SustainedGrowthDetected && stableReport.Checkpoint60mReached &&
+                   stableReport.MinUsedBytes == 144 * MiB && stableReport.MaxUsedBytes == 147 * MiB,
+                "[Test K] Stable 60m RAM timeline should pass without false leak detection!");
+            string stableMd = ZonderqOS.SystemCore.Diagnostics.RamStabilityBenchmark.FormatMarkdownReport(stableReport);
+            Assert(stableMd.Contains("144 MB") && stableMd.Contains("Minimum RAM") && stableMd.Contains("Maximum RAM"),
+                "[Test K] Markdown report missing required reference/min/max fields!");
+
+            var leakSamples = new ZonderqOS.SystemCore.Diagnostics.RamTimelineSample[]
+            {
+                new ZonderqOS.SystemCore.Diagnostics.RamTimelineSample(10, 144 * MiB, 8 * MiB, "GUI Startup"),
+                new ZonderqOS.SystemCore.Diagnostics.RamTimelineSample(910, 152 * MiB, 16 * MiB, "15m"),
+                new ZonderqOS.SystemCore.Diagnostics.RamTimelineSample(1810, 160 * MiB, 24 * MiB, "30m"),
+                new ZonderqOS.SystemCore.Diagnostics.RamTimelineSample(3610, 174 * MiB, 38 * MiB, "60m")
+            };
+            var leakReport = ZonderqOS.SystemCore.Diagnostics.RamStabilityBenchmark.AnalyzeTimeline(
+                leakSamples, 144 * MiB, 148 * MiB, 144 * MiB, true, 5);
+            Assert(leakReport.SustainedGrowthDetected && leakReport.NetDeltaBytes == (long)(30 * MiB),
+                "[Test K] Monotonic +30 MiB RAM growth MUST be flagged as SustainedGrowthDetected!");
+            Console.WriteLine("[Test K] P2 On-Demand RAM Stability Benchmark PASSED!");
 
             Console.WriteLine("=== ALL UNIVERSAL INSTALLER SMOKE TESTS PASSED ===");
             return 0;
         }
 
-        private static void SeedGptPartition(VirtualTestDisk disk, int slot, Guid typeGuid, ulong startLba, ulong sectorCount, string name)
+        private static void SeedGptPartition(VirtualTestDisk disk, int slot, Guid typeGuid, ulong startLba, ulong sectorCount, string name, Guid? uniquePartGuid = null)
         {
             byte[] hdr = new byte[512];
             disk.ReadBlock(1UL, 1UL, hdr);
@@ -694,7 +838,8 @@ namespace UniversalInstallerSmoke
 
             int off = slot * (int)entrySize;
             Array.Copy(typeGuid.ToByteArray(), 0, table, off, 16);
-            Array.Copy(Guid.NewGuid().ToByteArray(), 0, table, off + 16, 16);
+            Guid partUid = uniquePartGuid ?? Guid.NewGuid();
+            Array.Copy(partUid.ToByteArray(), 0, table, off + 16, 16);
             BitConverter.GetBytes(startLba).CopyTo(table, off + 32);
             BitConverter.GetBytes(startLba + sectorCount - 1UL).CopyTo(table, off + 40);
             for (int i = 0; i < 36; i++)
