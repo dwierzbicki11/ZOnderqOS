@@ -243,8 +243,7 @@ namespace ZonderqOS.GUI
                 System.Math.Max(1, (Width - 26) * (8 - openingFrames) / 8), 2);
             if (openingFrames > 0)
                 openingFrames--;
-            UiPainter.RoundedFill(canvas, X + 14, Y + 11, 30, 30, 6, SystemTheme.IconPlate);
-            IconManager.DrawScaled(canvas, IconType.Search, X + 16, Y + 13, 26, 26);
+            IconManager.DrawBadge(canvas, IconType.Search, X + 14, Y + 11, 30, 8);
             UiTypography.Subheading(canvas, "Command Palette", X + 54, Y + 8, 220, Text, Header);
             if (Width >= 500)
             {
@@ -304,9 +303,8 @@ namespace ZonderqOS.GUI
                     canvas.DrawFilledRectangle(SystemTheme.Accent, X + 14, y + 5, 3,
                         System.Math.Max(1, resultRowHeight - 14));
 
-                int iconSize = System.Math.Min(24, System.Math.Max(1, resultRowHeight - 12));
-                UiPainter.RoundedFill(canvas, X + 25, y + 4, iconSize + 4, iconSize + 4, 4, SystemTheme.IconPlate);
-                IconManager.DrawScaled(canvas, app.Icon, X + 27, y + 6, iconSize, iconSize);
+                int badgeSize = System.Math.Min(28, System.Math.Max(14, resultRowHeight - 10));
+                IconManager.DrawBadge(canvas, app.Icon, X + 25, y + (resultRowHeight - 4 - badgeSize) / 2, badgeSize, 6);
                 int nameY = y + (resultRowHeight >= 42 ? 6 : 5);
                 ModernFontAtlas.DrawTextClipped(canvas, app.Name, X + 62, nameY,
                     System.Math.Max(1, Width - (Width >= 620 ? 240 : 90)),

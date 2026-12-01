@@ -43,6 +43,7 @@ namespace ZonderqOS
     public static class SecurityContext
     {
         public static string CurrentUser => "test";
+        public static int CurrentUid => 0;
     }
     public static class SystemSettings
     {
@@ -70,6 +71,12 @@ namespace ZonderqOS.GUI.Icons
     {
         public static void DrawScaled(Cosmos.Kernel.System.Graphics.Canvas canvas,
             IconType icon, int x, int y, int width, int height) { }
+        public static void DrawTinted(Cosmos.Kernel.System.Graphics.Canvas canvas,
+            IconType icon, int x, int y, int width, int height, Color tint) { }
+        public static void DrawTinted(Cosmos.Kernel.System.Graphics.Canvas canvas,
+            IconType icon, int x, int y, int width, int height, Color tint, Color bg) { }
+        public static void DrawBadge(Cosmos.Kernel.System.Graphics.Canvas canvas,
+            IconType icon, int x, int y, int size, int radius = 10) { }
     }
 }
 
@@ -90,7 +97,11 @@ namespace ZonderqOS.GUI
         public static readonly Color Surface = Color.Black;
         public static readonly Color Border = Color.Gray;
         public static readonly Color Text = Color.White;
+        public static readonly Color TextSecondary = Color.LightGray;
+        public static readonly Color DisabledSurface = Color.DimGray;
+        public static readonly Color DisabledText = Color.Gray;
         public static readonly Color AccentBorder = Color.Blue;
+        public static readonly Color AccentHover = Color.CornflowerBlue;
         public static readonly Color Accent = Color.Blue;
         public static readonly Color DangerBorder = Color.Red;
     }
@@ -98,6 +109,7 @@ namespace ZonderqOS.GUI
     internal static class SystemTheme
     {
         public static readonly Color Accent = Color.Blue;
+        public static readonly Color AccentHover = Color.CornflowerBlue;
         public static readonly Color AccentBorder = Color.Blue;
         public static readonly Color AccentSoft = Color.DarkBlue;
         public static readonly Color WindowBackground = Color.FromArgb(18, 24, 34);
@@ -105,6 +117,7 @@ namespace ZonderqOS.GUI
         public static readonly Color WindowBorder = Color.FromArgb(50, 62, 80);
         public static readonly Color Surface = Color.FromArgb(22, 28, 38);
         public static readonly Color SurfaceElevated = Color.FromArgb(28, 36, 48);
+        public static readonly Color PanelSurface = Color.FromArgb(28, 36, 48);
         public static readonly Color SurfaceHover = Color.FromArgb(36, 46, 62);
         public static readonly Color SurfaceSelected = Color.FromArgb(32, 54, 88);
         public static readonly Color InputBackground = Color.FromArgb(16, 22, 30);
@@ -119,6 +132,12 @@ namespace ZonderqOS.GUI
         public static bool IsLightTheme => false;
     }
 
+    internal static class UiControls
+    {
+        public static void DrawZonderqEmblem(Cosmos.Kernel.System.Graphics.Canvas canvas, int x, int y, int size, bool active = false) { }
+        public static void DrawTabPill(Cosmos.Kernel.System.Graphics.Canvas canvas, int x, int y, int width, int height, string label, bool active, bool hovered) { }
+    }
+
     internal static class UiTypography
     {
         public static void Title(Cosmos.Kernel.System.Graphics.Canvas canvas, string text, int x, int y, int width, Color fg, Color bg = default) { }
@@ -127,6 +146,7 @@ namespace ZonderqOS.GUI
         public static void Heading(Cosmos.Kernel.System.Graphics.Canvas canvas, string text, int x, int y, int width, Color fg, Color bg = default) { }
         public static void Section(Cosmos.Kernel.System.Graphics.Canvas canvas, string text, int x, int y, int width, Color fg, Color bg = default) { }
         public static void Body(Cosmos.Kernel.System.Graphics.Canvas canvas, string text, int x, int y, int width, Color fg, Color bg = default) { }
+        public static void BodyCentered(Cosmos.Kernel.System.Graphics.Canvas canvas, string text, int x, int y, int width, Color fg, Color bg = default) { }
         public static void Caption(Cosmos.Kernel.System.Graphics.Canvas canvas, string text, int x, int y, int width, Color fg, Color bg = default) { }
     }
 

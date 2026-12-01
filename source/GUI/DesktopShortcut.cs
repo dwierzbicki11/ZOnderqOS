@@ -6,14 +6,15 @@ using ZonderqOS.GUI.Icons;
 namespace ZonderqOS.GUI
 {
     /// <summary>
-    /// Theme-aware modern desktop shortcut tile with high-contrast icon backing plate
-    /// (ensuring crisp icon visibility on both dark and light wallpapers) and Noto Sans AA labels.
+    /// Modern V3 floating desktop shortcut (Plasma 6 / Windows 11 inspired):
+    /// frameless sculpted squircle app icon badge at rest so the desktop wallpaper
+    /// breathes naturally, with crisp selection/hover highlight and high-contrast label pill.
     /// </summary>
     public sealed class DesktopShortcut
     {
-        private const int WidthValue = 94;
-        private const int HeightValue = 90;
-        private const int IconSize = 42;
+        private const int WidthValue = 96;
+        private const int HeightValue = 86;
+        private const int BadgeSize = 46;
 
         public int X { get; }
         public int Y { get; }
@@ -46,48 +47,55 @@ namespace ZonderqOS.GUI
 
         public void Render(Canvas canvas)
         {
-            Color panel;
-            Color border;
+            if (canvas == null)
+                return;
 
+            // Frameless at rest so the wallpaper stays clean and modern;
+            // hover and selection draw a crisp rounded focus card.
             if (IsSelected)
             {
-                panel = SystemTheme.SurfaceSelected;
-                border = SystemTheme.AccentBorder;
+                UiPainter.Shadow(canvas, X + 2, Y + 2, WidthValue - 4, HeightValue - 4, UiMetrics.TileRadius);
+                UiPainter.RoundedPanel(canvas, X + 2, Y + 2, WidthValue - 4, HeightValue - 4,
+                    UiMetrics.TileRadius, SystemTheme.SurfaceSelected, SystemTheme.AccentBorder);
+                canvas.DrawFilledRectangle(SystemTheme.Accent, X + 18, Y + 3, WidthValue - 36, 2);
             }
             else if (IsHovered)
             {
-                panel = SystemTheme.SurfaceHover;
-                border = SystemTheme.Accent;
+                UiPainter.RoundedPanel(canvas, X + 2, Y + 2, WidthValue - 4, HeightValue - 4,
+                    UiMetrics.TileRadius, SystemTheme.SurfaceHover, SystemTheme.Accent);
+            }
+
+            int badgeX = X + (WidthValue - BadgeSize) / 2;
+            int badgeY = Y + 7;
+
+            // Soft drop shadow directly under the sculpted squircle badge
+            UiPainter.Shadow(canvas, badgeX, badgeY, BadgeSize, BadgeSize, 13);
+            IconManager.DrawBadge(canvas, Icon, badgeX, badgeY, BadgeSize, 13);
+
+            // Compact high-contrast floating caption pill (readable on dark or light wallpapers)
+            Color labelBg = IsSelected
+                ? SystemTheme.SurfaceSelected
+                : IsHovered
+                    ? SystemTheme.SurfaceHover
+                    : (SystemTheme.IsLightTheme ? Color.FromArgb(242, 246, 252) : Color.FromArgb(16, 22, 32));
+            Color labelFg = SystemTheme.PrimaryText;
+
+            int textW = ModernFontAtlas.MeasureWidth(Label, ModernFontSize.Small);
+            int pillW = Math.Min(WidthValue - 8, Math.Max(46, textW + 14));
+            int pillX = X + (WidthValue - pillW) / 2;
+            int pillY = Y + 60;
+
+            if (IsSelected || IsHovered)
+            {
+                ModernFontAtlas.DrawTextCentered(canvas, Label, X + 6, pillY + 3, WidthValue - 12,
+                    ModernFontSize.Small, labelFg, labelBg);
             }
             else
             {
-                panel = SystemTheme.Surface;
-                border = SystemTheme.Border;
+                UiPainter.RoundedFill(canvas, pillX, pillY, pillW, 20, 6, labelBg);
+                ModernFontAtlas.DrawTextCentered(canvas, Label, pillX + 4, pillY + 3, pillW - 8,
+                    ModernFontSize.Small, labelFg, labelBg);
             }
-
-            // Subtle rounded card separates shortcut cleanly from any wallpaper brightness
-            UiPainter.Shadow(canvas, X + 2, Y + 2, WidthValue - 4, HeightValue - 4, UiMetrics.TileRadius);
-            UiPainter.RoundedPanel(canvas, X + 2, Y + 2, WidthValue - 4, HeightValue - 4,
-                UiMetrics.TileRadius, panel, border);
-
-            if (IsSelected)
-                canvas.DrawFilledRectangle(SystemTheme.Accent, X + 14, Y + 3, WidthValue - 28, 2);
-
-            int iconX = X + (WidthValue - IconSize) / 2;
-            int iconY = Y + 9;
-
-            // High-contrast icon plate ensures dark/outlined PNG assets remain vividly legible on dark themes
-            Color plateBg = IsSelected ? SystemTheme.IconPlate : SystemTheme.IconPlate;
-            Color plateBorder = IsSelected ? SystemTheme.AccentBorder : SystemTheme.IconPlateBorder;
-            UiPainter.RoundedPanel(canvas, iconX - 6, iconY - 3, IconSize + 12, IconSize + 6,
-                UiMetrics.TileRadius, plateBg, plateBorder);
-            IconManager.DrawScaled(canvas, Icon, iconX, iconY, IconSize, IconSize);
-
-            // Clean Noto Sans caption strip
-            Color labelBg = IsSelected ? SystemTheme.SurfaceSelected : SystemTheme.SurfaceElevated;
-            UiPainter.RoundedFill(canvas, X + 6, Y + 60, WidthValue - 12, 22, 4, labelBg);
-            ModernFontAtlas.DrawTextCentered(canvas, Label, X + 8, Y + 64, WidthValue - 16,
-                ModernFontSize.Small, SystemTheme.PrimaryText, labelBg);
         }
     }
 }

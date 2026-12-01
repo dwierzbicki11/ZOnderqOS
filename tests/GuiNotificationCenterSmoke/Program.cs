@@ -56,6 +56,8 @@ namespace ZonderqOS.GUI.Icons
     {
         public static void DrawScaled(Cosmos.Kernel.System.Graphics.Canvas canvas,
             IconType icon, int x, int y, int width, int height) { }
+        public static void DrawBadge(Cosmos.Kernel.System.Graphics.Canvas canvas,
+            IconType icon, int x, int y, int size, int radius = 10) { }
     }
 }
 
