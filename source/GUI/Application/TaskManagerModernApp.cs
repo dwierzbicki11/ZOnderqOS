@@ -2292,17 +2292,17 @@ namespace ZonderqOS.GUI.Apps
                 SmallTextRenderer.DrawUInt(canvas, (ulong)(app.LogicalPageIndex + 1), right - 108, y + 2, Text);
                 SmallTextRenderer.Draw(canvas, "/", right - 92, y + 2, Muted);
                 SmallTextRenderer.DrawUInt(canvas, (ulong)app.LogicalPageCount, right - 80, y + 2, Muted);
-                DrawArrow(canvas, right - 60, y - 6, "<");
-                DrawArrow(canvas, right - 28, y - 6, ">");
+                DrawArrow(canvas, right - 60, y - 8, "<");
+                DrawArrow(canvas, right - 28, y - 8, ">");
             }
 
-            int gridY = y + 24;
-            int availableH = Math.Max(220, Height - (gridY - Y) - FooterHeight - 16);
+            int gridY = y + 22;
+            int availableH = Math.Max(220, Height - (gridY - Y) - FooterHeight - 18);
             int columns = count <= 4 ? 2 : count <= 9 ? 3 : 4;
             int rows = Math.Max(1, (count + columns - 1) / columns);
             int gap = 8;
             int cellW = Math.Max(110, (width - gap * (columns - 1)) / columns);
-            int cellH = Math.Max(82, (availableH - gap * (rows - 1)) / rows);
+            int cellH = Math.Max(72, (availableH - gap * (rows - 1)) / rows);
             for (int i = 0; i < count; i++)
             {
                 int cpu = start + i;

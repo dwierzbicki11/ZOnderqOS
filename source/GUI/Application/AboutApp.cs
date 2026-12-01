@@ -61,9 +61,9 @@ namespace ZonderqOS.GUI.Apps
                     x + 78, y + 46, System.Math.Max(1, width - 94), SystemTheme.MutedText, cardBg);
             }
 
-            if (height >= 84 && width >= 40)
+            if (height >= 80 && width >= 40)
                 canvas.DrawLine(SystemTheme.Border, x + 18, y + 78, x + width - 18, y + 78);
-            if (height >= 122 && width >= 300)
+            if (height >= 115 && width >= 300)
             {
                 UiComponents.DrawStatusBadge(canvas, x + 18, y + 88, 128, 24,
                     "BUILD " + KernelBuildInfo.KernelBuild, SystemTheme.Accent);
@@ -73,9 +73,9 @@ namespace ZonderqOS.GUI.Apps
                     UiComponents.DrawStatusBadge(canvas, x + 288, y + 88, 130, 24,
                         KernelBuildInfo.ReleaseChannel, SystemTheme.Warning);
             }
-            if (height >= 156)
+            if (height >= 148)
                 UiTypography.Body(canvas, cachedBuildLine, x + 18, y + 122, System.Math.Max(1, width - 36), SystemTheme.PrimaryText, cardBg);
-            if (height >= 188)
+            if (height >= 180)
                 UiTypography.Body(canvas, "Desktop: ZonderqOS Desktop V4 (Plasma/Fluent Native UI, 8 Themes)",
                     x + 18, y + 150, System.Math.Max(1, width - 36), SystemTheme.SecondaryText, cardBg);
             if (height >= 216)
