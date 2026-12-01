@@ -53,7 +53,7 @@ namespace ZonderqOS.GUI.Apps
             canvas.DrawFilledRectangle(SystemTheme.WindowBackground, cx, cy, cw, ch);
 
             UiComponents.DrawAppBanner(canvas, cx + 14, cy + 10, Math.Max(100, cw - 28), 54,
-                IconType.Monitor, "System Diagnostics",
+                IconType.Settings, "System Diagnostics",
                 "Real-time desktop subsystem health summary", SystemTheme.Success);
 
             int gridY = cy + 74;

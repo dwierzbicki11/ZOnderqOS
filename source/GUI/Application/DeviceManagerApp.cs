@@ -37,7 +37,7 @@ namespace ZonderqOS.GUI.Apps
             };
         }
 
-        protected override IconType HeaderIcon => IconType.Monitor;
+        protected override IconType HeaderIcon => IconType.Settings;
 
         protected override void RenderContent(Canvas canvas)
         {

@@ -330,7 +330,7 @@ namespace ZonderqOS.GUI.Apps
             if (app == null)
             {
                 UiComponents.DrawEmptyState(canvas, x + 14, y + 54, width - 28, 130,
-                    IconType.Apps, "NO APPLICATION SELECTED", "Select an app from the list");
+                    IconType.AppCenter, "NO APPLICATION SELECTED", "Select an app from the list");
                 return;
             }
 

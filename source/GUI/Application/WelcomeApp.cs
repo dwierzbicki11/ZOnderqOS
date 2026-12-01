@@ -232,8 +232,8 @@ namespace ZonderqOS.GUI.Apps
             int col2 = x + 12 + cardW;
 
             // Row 1
-            DrawActionCard(canvas, col1, y + 104, cardW, cardH, IconType.Games, "Battleship", "Tactical strategy game with AI and sound", GreenColor);
-            DrawActionCard(canvas, col2, y + 104, cardW, cardH, IconType.Music, "Chiptune Studio", "8-bit music synthesizer and retro keyboard", AccentColor);
+            DrawActionCard(canvas, col1, y + 104, cardW, cardH, IconType.Play, "Battleship", "Tactical strategy game with AI and sound", GreenColor);
+            DrawActionCard(canvas, col2, y + 104, cardW, cardH, IconType.Play, "Chiptune Studio", "8-bit music synthesizer and retro keyboard", AccentColor);
 
             // Row 2
             DrawActionCard(canvas, col1, y + 158, cardW, cardH, IconType.Refresh, "Update Center", "Download OTA updates or install from USB", GoldColor);

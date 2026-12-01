@@ -351,6 +351,32 @@ namespace ZonderqOS.GUI
         }
 
         /// <summary>
+        /// Convenience V4 Button overload supporting primary/secondary/disabled states cleanly.
+        /// </summary>
+        public static void DrawButton(Canvas canvas, int x, int y, int width, int height,
+            string label, bool primary, bool hovered, bool pressed, bool disabled)
+        {
+            if (canvas == null || width < 16 || height < 18)
+                return;
+
+            if (disabled)
+            {
+                Color bg = SystemTheme.Surface;
+                UiPainter.RoundedPanel(canvas, x, y, width, height, UiMetrics.ButtonRadius, bg, SystemTheme.Border);
+                if (!string.IsNullOrEmpty(label))
+                {
+                    int ty = y + Math.Max(2, (height - 14) / 2);
+                    ModernFontAtlas.DrawTextCentered(canvas, label, x + 6, ty,
+                        Math.Max(12, width - 12), ModernFontSize.Small, SystemTheme.MutedText, bg);
+                }
+                return;
+            }
+
+            DrawButton(canvas, x, y, width, height, label, null,
+                primary ? UiButtonVariant.Primary : UiButtonVariant.Secondary, hovered, pressed);
+        }
+
+        /// <summary>
         /// Renders a unified App Section Header with title, subtitle, and subtle divider line.
         /// </summary>
         public static void DrawSectionHeader(Canvas canvas, int x, int y, int width,

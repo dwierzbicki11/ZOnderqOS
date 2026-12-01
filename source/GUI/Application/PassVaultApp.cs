@@ -1092,7 +1092,7 @@ namespace ZonderqOS.GUI.Apps
             int centerX = x + w / 2;
 
             UiComponents.DrawAppBanner(canvas, x + 16, y + 10, Math.Max(120, w - 32), 54,
-                IconType.Security, "Zonderq Encrypted Vault",
+                IconType.Settings, "Zonderq Encrypted Vault",
                 "Enter your numeric Master PIN (default: 1234)", AccentColor);
 
             // Lockout banner if active (cached per second, no per-frame string allocation)
