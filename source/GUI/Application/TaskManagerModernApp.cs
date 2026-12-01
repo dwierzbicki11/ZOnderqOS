@@ -139,6 +139,14 @@ namespace ZonderqOS.GUI.Apps
         private string cachedMemoryDetailText = "0.00 MB (0.00%)";
         private string cachedGcCommittedText = "N/A";
         private string cachedUsableRamText = "0 B";
+        // Render labels rebuilt only when the underlying telemetry text changes,
+        // never during RenderMemory().
+        private string labelPressureSource;
+        private string labelFreeSource;
+        private string labelDetailSource;
+        private string memoryPressureBadgeText = "PRESSURE: LOW";
+        private string heapPoolUsedLabelText = "Heap Pool Used: 0.00 MB (0.00%)";
+        private string freeMemoryLabelText = "Free: 0.00 MB";
         private int lastLayoutW = -1;
         private int lastLayoutH = -1;
         private int lastLayoutX = int.MinValue;
@@ -706,6 +714,7 @@ namespace ZonderqOS.GUI.Apps
                 telemetry.Refresh(cpuInfo, UsedPages, totalPages, rawGfxBufferBytes,
                     fbW, fbH,
                     refreshDevicesAndStorage: true);
+                RefreshMemoryRenderLabels();
             }
             status = GetPageTitle(page);
         }
@@ -761,6 +770,7 @@ namespace ZonderqOS.GUI.Apps
                     fbW, fbH,
                     refreshDevicesAndStorage: !telemetry.HasHardwareSnapshot,
                     refreshServices: false);
+                RefreshMemoryRenderLabels();
             }
         }
 
@@ -877,6 +887,7 @@ namespace ZonderqOS.GUI.Apps
                 refreshServices: needServices);
             // Start the interval after expensive sampling completes, including
             // F5 and toolbar refreshes, rather than immediately sampling again.
+            RefreshMemoryRenderLabels();
             lastRefreshTicks = Stopwatch.GetTimestamp();
         }
 
@@ -1058,6 +1069,7 @@ namespace ZonderqOS.GUI.Apps
                 rawGcEnabled = false;
             }
             RecordHistory(memoryHistory, ref memoryHistoryCount, ref memoryHistoryWrite, (int)usedMemoryPercent);
+            RefreshMemoryRenderLabels();
         }
 
         private void UpdateCpuSnapshot()
@@ -1442,6 +1454,31 @@ namespace ZonderqOS.GUI.Apps
         internal ulong GcCommittedMb => gcCommittedBytes / (1024UL * 1024UL);
         internal string UsedMemoryText => memoryCache.UsedMemoryText;
         internal string FreeMemoryText => memoryCache.FreeMemoryText;
+        internal string MemoryPressureBadgeText => memoryPressureBadgeText;
+        internal string HeapPoolUsedLabelText => heapPoolUsedLabelText;
+        internal string FreeMemoryLabelText => freeMemoryLabelText;
+
+        private void RefreshMemoryRenderLabels()
+        {
+            string pressure = telemetry.MemoryPressureText;
+            if (!ReferenceEquals(pressure, labelPressureSource))
+            {
+                labelPressureSource = pressure;
+                memoryPressureBadgeText = "PRESSURE: " + pressure;
+            }
+            string detail = memoryCache.MemoryDetailText;
+            if (!ReferenceEquals(detail, labelDetailSource))
+            {
+                labelDetailSource = detail;
+                heapPoolUsedLabelText = "Heap Pool Used: " + detail;
+            }
+            string free = memoryCache.FreeMemoryText;
+            if (!ReferenceEquals(free, labelFreeSource))
+            {
+                labelFreeSource = free;
+                freeMemoryLabelText = "Free: " + free;
+            }
+        }
         internal string TotalMemoryText => memoryCache.TotalMemoryText;
         internal string MemoryUsageText => memoryCache.MemoryUsageText;
         internal string GcHeapText => memoryCache.GcHeapText;
@@ -2341,7 +2378,7 @@ namespace ZonderqOS.GUI.Apps
             ModernFontAtlas.DrawTextClipped(canvas, "Physical RAM vs Cosmos PageAllocator & OrionGC",
                 x + 88, y + 3, Math.Max(80, width - 220), ModernFontSize.Small, Muted, Chrome);
             UiComponents.DrawStatusBadge(canvas, x + width - 122, y, 122, 24,
-                "PRESSURE: " + app.Telemetry.MemoryPressureText, Good);
+                app.MemoryPressureBadgeText, Good);
 
             int graphH = Math.Max(110, Height - 448);
             DrawGraph(canvas, x, y + 30, width, graphH, app.MemoryHistoryCount, GraphMemory, SystemTheme.ChartMemory, true);
@@ -2349,9 +2386,9 @@ namespace ZonderqOS.GUI.Apps
             // Visual Heap Usage Bar Card
             int barY = y + 30 + graphH + 10;
             UiPainter.RoundedPanel(canvas, x, barY, width, 40, UiMetrics.TileRadius, PanelBg, Border);
-            ModernFontAtlas.DrawTextClipped(canvas, "Heap Pool Used: " + app.MemoryDetailText,
+            ModernFontAtlas.DrawTextClipped(canvas, app.HeapPoolUsedLabelText,
                 x + 12, barY + 5, width / 2 - 12, ModernFontSize.Small, Text, PanelBg);
-            ModernFontAtlas.DrawTextRight(canvas, "Free: " + app.FreeMemoryText,
+            ModernFontAtlas.DrawTextRight(canvas, app.FreeMemoryLabelText,
                 x + width - 12, barY + 5, width / 2 - 12, ModernFontSize.Small, Good, PanelBg);
             int usedPct = 0;
             if (app.MemoryHistoryCount > 0)

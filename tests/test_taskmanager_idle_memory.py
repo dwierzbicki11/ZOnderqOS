@@ -48,7 +48,7 @@ class TaskManagerIdleMemoryContracts(unittest.TestCase):
         self.assertIn('app.HeapPoolText', body)
         self.assertIn('app.MemoryPagesText', body)
         self.assertIn('app.MemoryDetailText', body)
-        self.assertIn('app.FreeMemoryText', body)
+        self.assertIn('app.FreeMemoryLabelText', body)
         self.assertIn('app.GcHeapText', body)
         self.assertIn('app.GcCommittedText', body)
 
