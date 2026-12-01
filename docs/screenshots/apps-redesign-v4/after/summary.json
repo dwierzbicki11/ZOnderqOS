@@ -1,0 +1,138 @@
+{
+  "kind": "Task Manager V4 + Complete Application UI Redesign QEMU verification; NO RAM or soak tests",
+  "requested_resolution": "1366x768",
+  "actual_resolution": "1360x768",
+  "qemu_1366_note": "OVMF standard VGA falls back to 1360x768 for 1366x768; never reported as 1366x768 PASS in QEMU.",
+  "sessions": {
+    "taskmanager_v4": [
+      {
+        "file": "docs/screenshots/apps-redesign-v4/after/app_welcome.png",
+        "width": 1360,
+        "height": 768,
+        "bytes": 432025,
+        "sha256": "809bb2d5d901f84023a2fe8929f09db29302b38a40b6dca87a325a300360f97e"
+      },
+      {
+        "file": "docs/screenshots/taskmanager-v4/after/tm_0_processes.png",
+        "width": 1360,
+        "height": 768,
+        "bytes": 162728,
+        "sha256": "10f0eb8a42ae44ff8360c13590bd66250329a32b489f6c87d400d2fe26316247"
+      },
+      {
+        "file": "docs/screenshots/taskmanager-v4/after/tm_1_perf_cpu_total.png",
+        "width": 1360,
+        "height": 768,
+        "bytes": 183109,
+        "sha256": "b2c6c756c144f127655ceba1fcdcd1004533a98e9bdc233dcefbc095e84b758d"
+      },
+      {
+        "file": "docs/screenshots/taskmanager-v4/after/tm_1_perf_cpu_logical.png",
+        "width": 1360,
+        "height": 768,
+        "bytes": 171040,
+        "sha256": "d7a8a1ecd2d5e6ecc0e0ddb2883d5aae286d8314520086efd47cb40565148c3f"
+      },
+      {
+        "file": "docs/screenshots/taskmanager-v4/after/tm_1_perf_memory.png",
+        "width": 1360,
+        "height": 768,
+        "bytes": 184995,
+        "sha256": "f1b4bb4dbfd591b7fcd82ff5f0ea74fb85a1ddf83ba5b763c5da97c0f0620f45"
+      },
+      {
+        "file": "docs/screenshots/taskmanager-v4/after/tm_1_perf_system.png",
+        "width": 1360,
+        "height": 768,
+        "bytes": 182092,
+        "sha256": "16a02e3a7130565192293473f1c6ef1029c8c113a59c45f3adc83a315013e770"
+      },
+      {
+        "file": "docs/screenshots/taskmanager-v4/after/tm_1_perf_storage.png",
+        "width": 1360,
+        "height": 768,
+        "bytes": 179257,
+        "sha256": "8df46a618121ef238494a040373ec7e010eb2579535b980a3505279817d1ce18"
+      },
+      {
+        "file": "docs/screenshots/taskmanager-v4/after/tm_1_perf_network.png",
+        "width": 1360,
+        "height": 768,
+        "bytes": 182696,
+        "sha256": "0a17e9593ac3a757f153d9c425db9af31102845191ecfe12f9660852b5641ec5"
+      },
+      {
+        "file": "docs/screenshots/taskmanager-v4/after/tm_1_perf_gpu.png",
+        "width": 1360,
+        "height": 768,
+        "bytes": 186903,
+        "sha256": "af39110cdda047c8caa4b49e029f503c94ada1102a4c24b523f9bf6ec04ad47b"
+      },
+      {
+        "file": "docs/screenshots/taskmanager-v4/after/tm_2_details.png",
+        "width": 1360,
+        "height": 768,
+        "bytes": 161621,
+        "sha256": "c37491a1e77d2130ec5bcc0f3ec1e42a8e6194b08947f2c4894eabe48ff5fde0"
+      },
+      {
+        "file": "docs/screenshots/taskmanager-v4/after/tm_3_services.png",
+        "width": 1360,
+        "height": 768,
+        "bytes": 159966,
+        "sha256": "33babf268912d6c2a199728c0796679788de81c56c4524d86c89b107ad89e2f8"
+      },
+      {
+        "file": "docs/screenshots/taskmanager-v4/after/tm_4_overview.png",
+        "width": 1360,
+        "height": 768,
+        "bytes": 175130,
+        "sha256": "fd0040c77f7c668d7bed150af7986d238d2c8a5d0ddebb82df41e2f3354ce7a1"
+      },
+      {
+        "file": "docs/screenshots/taskmanager-v4/after/tm_5_devices.png",
+        "width": 1360,
+        "height": 768,
+        "bytes": 194110,
+        "sha256": "f993c4f5fa80a856405134968876685395a9f70917dbcee4767c4b221d61632f"
+      },
+      {
+        "file": "docs/screenshots/taskmanager-v4/after/tm_6_drivers.png",
+        "width": 1360,
+        "height": 768,
+        "bytes": 186232,
+        "sha256": "c22995a1788924fd0177a57196c984f06f186d5425abc1621e1495ceb4de2d26"
+      },
+      {
+        "file": "docs/screenshots/taskmanager-v4/after/tm_7_power_sensors.png",
+        "width": 1360,
+        "height": 768,
+        "bytes": 173734,
+        "sha256": "5f1f16046da732347992dcd8724782db2e4b11d98e1c8b9743b1d45e6ad9c8b3"
+      },
+      {
+        "file": "docs/screenshots/taskmanager-v4/after/tm_8_diagnostics.png",
+        "width": 1360,
+        "height": 768,
+        "bytes": 173255,
+        "sha256": "686e01acbac8036fc0096f278cfc3b0291a6ccff3cc80aa36fe2f24bf653525c"
+      }
+    ],
+    "polish_apps": [
+      {
+        "file": "docs/screenshots/apps-redesign-v4/after/app_app_center.png",
+        "width": 1360,
+        "height": 768,
+        "bytes": 167408,
+        "sha256": "930fa1e9d621a00c89f6cab694264f7a20c3b3bd14f218e20f8b03ef41bf0c5f"
+      },
+      {
+        "file": "docs/screenshots/apps-redesign-v4/after/app_system_updater.png",
+        "width": 1360,
+        "height": 768,
+        "bytes": 389416,
+        "sha256": "69bd662c971f333a3ebb785b6c11c9bf162a8e952a246cad2f289eac8f1c1885"
+      }
+    ]
+  }
+}
