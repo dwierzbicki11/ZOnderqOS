@@ -359,10 +359,10 @@ namespace ZonderqOS.GUI
 
                 l.PowerBtnHeight = 42;
                 l.PowerBtnY = screenHeight - 66;
-                l.RebootWidth = 92;
-                l.ShutdownWidth = 100;
-                l.RebootX = screenWidth - 226;
-                l.ShutdownX = screenWidth - 124;
+                l.RebootWidth = 102;
+                l.ShutdownWidth = 116;
+                l.RebootX = screenWidth - 248;
+                l.ShutdownX = screenWidth - 138;
                 l.HintX = 28;
                 l.HintY = screenHeight - 38;
                 l.HintMaxWidth = System.Math.Max(60, l.RebootX - l.HintX - 16);
@@ -496,95 +496,121 @@ namespace ZonderqOS.GUI
             {
                 ScreenLayout layout = GetLayout();
 
-                canvas.Clear(Background);
+                // Rich zero-allocation theme-aware layered backdrop across all 8 themes
+                UiControls.DrawThemeBackdrop(canvas, screenWidth, screenHeight);
+
+                // Sleek floating top brand & clock strip
                 canvas.DrawFilledRectangle(TopBand, 0, 0, screenWidth, layout.TopBandHeight);
-                canvas.DrawFilledRectangle(SystemTheme.Accent, 0, layout.TopBandHeight - 2, screenWidth, 2);
+                canvas.DrawFilledRectangle(Border, 0, layout.TopBandHeight - 1, screenWidth, 1);
 
-                IconManager.DrawScaled(canvas, IconType.Start,
-                    layout.TopIconX, layout.TopIconY, layout.TopIconSize, layout.TopIconSize);
-                canvas.DrawString("ZOnderqOS", PCScreenFont.DefaultFont, Text, layout.TopTitleX, layout.TopTitleY);
-                SmallTextRenderer.Draw(canvas, "SECURE SESSION  /  COSMOS GEN3",
-                    layout.TopSubX, layout.TopSubY, Muted);
+                UiControls.DrawZonderqEmblem(canvas, layout.TopIconX, layout.TopIconY, layout.TopIconSize, true);
+                UiTypography.DisplayHeading(canvas, "ZOnderqOS", layout.TopTitleX, layout.TopTitleY,
+                    240, Text, TopBand);
+                UiTypography.Caption(canvas, "Secure Desktop Session  |  Cosmos Gen3",
+                    layout.TopSubX, layout.TopSubY, 340, Muted, TopBand);
 
+                if (screenWidth >= 560)
+                {
+                    DateTime now = DateTime.UtcNow.AddHours(global::ZonderqOS.SystemSettings.TimeZoneOffsetHours);
+                    int pillW = 132;
+                    int pillH = 34;
+                    int pillX = screenWidth - pillW - 24;
+                    int pillY = (layout.TopBandHeight - pillH) / 2;
+                    UiPainter.RoundedPanel(canvas, pillX, pillY, pillW, pillH, 10, CardAlt, Border);
+                    ModernFontAtlas.DrawTimeCentered(canvas, now.Hour, now.Minute, now.Second, false,
+                        pillX + 6, pillY + 9, 60, ModernFontSize.Body, Text, CardAlt);
+                    ModernFontAtlas.DrawDateCentered(canvas, now.Day, now.Month,
+                        pillX + 68, pillY + 10, 56, ModernFontSize.Small, Muted, CardAlt);
+                }
+
+                // Centered elevated modern V3 authentication card
                 UiPainter.Shadow(canvas, layout.CardX, layout.CardY, layout.CardWidth, layout.CardHeight,
-                    UiMetrics.MenuRadius);
+                    UiMetrics.WindowRadius);
                 UiPainter.RoundedPanel(canvas, layout.CardX, layout.CardY, layout.CardWidth, layout.CardHeight,
-                    UiMetrics.MenuRadius, Card, Border);
-                canvas.DrawFilledRectangle(SystemTheme.Accent, layout.CardX + 16, layout.CardY + 2,
-                    layout.CardWidth - 32, 2);
+                    UiMetrics.WindowRadius, Card, SystemTheme.AccentBorder);
+                canvas.DrawFilledRectangle(SystemTheme.Accent, layout.CardX + 16, layout.CardY + 1,
+                    layout.CardWidth - 32, 3);
 
-                SmallTextRenderer.Draw(canvas, "ACCOUNTS", layout.AccountsLabelX, layout.AccountsLabelY, Muted);
+                // Subtle left account rail tint
+                int leftW = layout.RightX - layout.CardX;
+                UiPainter.RoundedFill(canvas, layout.CardX + 2, layout.CardY + 5,
+                    Math.Max(1, leftW - 3), layout.CardHeight - 7, UiMetrics.WindowRadius - 2, SystemTheme.SidebarSurface);
+
+                UiTypography.Caption(canvas, "ACCOUNTS", layout.AccountsLabelX, layout.AccountsLabelY,
+                    110, Muted, SystemTheme.SidebarSurface);
                 if (userCount > VisibleUsers)
                 {
                     SmallTextRenderer.DrawUInt(canvas, (ulong)(selectedUser + 1),
-                        layout.AccountsCounterX, layout.AccountsLabelY, Text);
-                    SmallTextRenderer.Draw(canvas, "/", layout.AccountsCounterX + 20, layout.AccountsLabelY, Muted);
+                        layout.AccountsCounterX, layout.AccountsLabelY + 2, Text);
+                    SmallTextRenderer.Draw(canvas, "/", layout.AccountsCounterX + 20, layout.AccountsLabelY + 2, Muted);
                     SmallTextRenderer.DrawUInt(canvas, (ulong)userCount,
-                        layout.AccountsCounterX + 32, layout.AccountsLabelY, Text);
+                        layout.AccountsCounterX + 32, layout.AccountsLabelY + 2, Text);
                 }
 
-                canvas.DrawString("Sign In", PCScreenFont.DefaultFont, Text, layout.InputX, layout.TitleY);
-                SmallTextRenderer.DrawClipped(canvas, "AUTHENTICATION REQUIRED BEFORE STARTING DESKTOP",
-                    layout.InputX + 2, layout.SubtitleY, layout.InputWidth, Muted);
+                // Avatar + crisp ModernFontAtlas Sign In header
+                UiTypography.DisplayHeading(canvas, "Welcome Back", layout.InputX, layout.TitleY,
+                    layout.InputWidth, Text, Card);
+                ModernFontAtlas.DrawTextClipped(canvas, "Sign in to unlock your ZOnderqOS desktop",
+                    layout.InputX, layout.SubtitleY, layout.InputWidth, ModernFontSize.Small, Muted, Card);
 
                 RenderUsers(canvas, layout);
                 canvas.DrawLine(Border, layout.RightX, layout.CardY + 18,
                     layout.RightX, layout.CardY + layout.CardHeight - 18);
 
-                SmallTextRenderer.Draw(canvas, "USER", layout.InputX, layout.UserLabelY, Muted);
+                UiTypography.Caption(canvas, "USERNAME", layout.InputX, layout.UserLabelY - 4,
+                    layout.InputWidth, Muted, Card);
                 RenderInput(canvas, layout.InputX, layout.UserInputY, layout.InputWidth, layout.InputHeight, false);
 
-                SmallTextRenderer.Draw(canvas, "PASSWORD", layout.InputX, layout.PassLabelY, Muted);
+                UiTypography.Caption(canvas, "PASSWORD", layout.InputX, layout.PassLabelY - 4,
+                    layout.InputWidth, Muted, Card);
                 RenderInput(canvas, layout.InputX, layout.PassInputY, layout.InputWidth, layout.InputHeight, true);
 
-                Color loginColor = passwordField && !string.IsNullOrEmpty(username) && passwordLength > 0
-                    ? SystemTheme.Accent
-                    : UiPalette.DisabledSurface;
-                UiPainter.RoundedPanel(canvas, layout.InputX, layout.LoginBtnY,
+                bool canSubmit = !string.IsNullOrEmpty(username) && (!passwordField || passwordLength > 0);
+                UiControls.DrawButton(canvas, layout.InputX, layout.LoginBtnY,
                     layout.InputWidth, layout.LoginBtnHeight,
-                    UiMetrics.ButtonRadius, loginColor, SystemTheme.AccentBorder);
-                int btnIconSize = layout.LoginBtnHeight >= 44 ? 22 : 20;
-                IconManager.DrawScaled(canvas, IconType.Play,
-                    layout.InputX + 16, layout.LoginBtnY + (layout.LoginBtnHeight - btnIconSize) / 2,
-                    btnIconSize, btnIconSize);
-                SmallTextRenderer.DrawCentered(canvas, passwordField ? "LOG IN" : "NEXT",
-                    layout.InputX + 50, layout.LoginBtnY + (layout.LoginBtnHeight - 7) / 2,
-                    layout.InputWidth - 70, Text);
+                    passwordField ? "Sign In" : "Continue",
+                    IconType.Play,
+                    canSubmit ? UiButtonVariant.Primary : UiButtonVariant.Secondary,
+                    false);
 
                 UiPainter.RoundedPanel(canvas, layout.InputX, layout.StatusY,
                     layout.InputWidth, layout.StatusHeight,
                     UiMetrics.ButtonRadius, CardAlt, Border);
-                int statusPadY = layout.StatusHeight >= 66 ? 18 : 15;
-                int helpOffsetY = layout.StatusHeight >= 66 ? 42 : 38;
-                canvas.DrawFilledRectangle(statusColor, layout.InputX + 15, layout.StatusY + statusPadY + 1, 6, 6);
-                SmallTextRenderer.DrawClipped(canvas, status,
-                    layout.InputX + 33, layout.StatusY + statusPadY, layout.InputWidth - 50, statusColor);
-                SmallTextRenderer.DrawClipped(canvas, "F5 ACCOUNTS  |  UP/DOWN SELECT  |  ESC BACK",
-                    layout.InputX + 15, layout.StatusY + helpOffsetY, layout.InputWidth - 26, Muted);
+                int statusPadY = layout.StatusHeight >= 66 ? 15 : 12;
+                int helpOffsetY = layout.StatusHeight >= 66 ? 40 : 35;
+                UiPainter.RoundedFill(canvas, layout.InputX + 14, layout.StatusY + statusPadY + 3, 7, 7, 3, statusColor);
+                ModernFontAtlas.DrawTextClipped(canvas, status,
+                    layout.InputX + 29, layout.StatusY + statusPadY, layout.InputWidth - 42,
+                    ModernFontSize.Small, statusColor, CardAlt);
+                ModernFontAtlas.DrawTextClipped(canvas, "F5 Refresh  |  Up/Down Select  |  Esc Back",
+                    layout.InputX + 14, layout.StatusY + helpOffsetY, layout.InputWidth - 26,
+                    ModernFontSize.Small, Muted, CardAlt);
 
-                SmallTextRenderer.DrawClipped(canvas,
-                    "ZOnderqOS protects the desktop against unauthorized access.",
-                    layout.HintX, layout.HintY, layout.HintMaxWidth, Muted);
+                // Bottom subtle info & modern rounded power pills
+                ModernFontAtlas.DrawTextClipped(canvas,
+                    "ZOnderqOS protects your session with local authentication.",
+                    layout.HintX, layout.HintY - 3, layout.HintMaxWidth, ModernFontSize.Small, Muted, Background);
                 RenderPowerButton(canvas, layout.RebootX, layout.PowerBtnY,
-                    layout.RebootWidth, layout.PowerBtnHeight, "REBOOT", IconType.Reboot, false);
+                    layout.RebootWidth, layout.PowerBtnHeight, "Restart", IconType.Reboot, false);
                 RenderPowerButton(canvas, layout.ShutdownX, layout.PowerBtnY,
-                    layout.ShutdownWidth, layout.PowerBtnHeight, "SHUT DOWN", IconType.Shutdown, true);
+                    layout.ShutdownWidth, layout.PowerBtnHeight, "Shut Down", IconType.Shutdown, true);
             }
 
             private void RenderUsers(Canvas canvas, ScreenLayout layout)
             {
                 if (userCount <= 0)
                 {
-                    SmallTextRenderer.Draw(canvas, "NO ACCOUNTS", layout.UserRowX, layout.UserRowY + 6, Danger);
-                    SmallTextRenderer.Draw(canvas, "ENTER USERNAME MANUALLY",
-                        layout.UserRowX, layout.UserRowY + 27, Muted);
+                    ModernFontAtlas.DrawTextClipped(canvas, "No local accounts", layout.UserRowX, layout.UserRowY + 6,
+                        layout.UserRowWidth, ModernFontSize.Small, Danger, SystemTheme.SidebarSurface);
+                    ModernFontAtlas.DrawTextClipped(canvas, "Enter username manually",
+                        layout.UserRowX, layout.UserRowY + 26, layout.UserRowWidth, ModernFontSize.Small, Muted, SystemTheme.SidebarSurface);
                     return;
                 }
 
-                int iconSize = layout.UserRowHeight >= 40 ? 22 : 20;
-                int textOffsetY = (layout.UserRowHeight - 7) / 2;
-                int iconOffsetY = (layout.UserRowHeight - iconSize) / 2;
-                int labelMaxWidth = System.Math.Max(40, layout.UserRowWidth - 54);
+                int avatarSize = layout.UserRowHeight >= 40 ? 26 : 22;
+                int avatarOffsetY = (layout.UserRowHeight - avatarSize) / 2;
+                int textOffsetY = (layout.UserRowHeight - 15) / 2;
+                int labelMaxWidth = System.Math.Max(40, layout.UserRowWidth - avatarSize - 26);
 
                 for (int row = 0; row < VisibleUsers; row++)
                 {
@@ -594,59 +620,63 @@ namespace ZonderqOS.GUI
 
                     int rowY = layout.UserRowY + row * layout.UserRowStep;
                     bool selected = index == selectedUser;
+                    Color rowBg = selected ? SystemTheme.SurfaceSelected : CardAlt;
                     UiPainter.RoundedPanel(canvas, layout.UserRowX, rowY,
                         layout.UserRowWidth, layout.UserRowHeight,
-                        UiMetrics.ButtonRadius, selected ? SystemTheme.AccentSoft : CardAlt,
+                        UiMetrics.ButtonRadius, rowBg,
                         selected ? SystemTheme.AccentBorder : Border);
-                    IconManager.DrawScaled(canvas, IconType.Start,
-                        layout.UserRowX + 11, rowY + iconOffsetY, iconSize, iconSize);
-                    SmallTextRenderer.DrawClipped(canvas, users[index],
-                        layout.UserRowX + 44, rowY + textOffsetY, labelMaxWidth,
-                        selected ? Text : Muted);
+                    if (selected)
+                        UiPainter.RoundedFill(canvas, layout.UserRowX + 3, rowY + 8, 3, layout.UserRowHeight - 16, 1, SystemTheme.Accent);
+
+                    string name = users[index] ?? "user";
+                    string initial = name.Length > 0 ? name.Substring(0, 1).ToUpperInvariant() : "U";
+                    Color avBg = selected ? SystemTheme.Accent : SystemTheme.ButtonBackground;
+                    UiPainter.RoundedFill(canvas, layout.UserRowX + 11, rowY + avatarOffsetY, avatarSize, avatarSize, avatarSize / 2, avBg);
+                    ModernFontAtlas.DrawTextCentered(canvas, initial, layout.UserRowX + 11, rowY + avatarOffsetY + 5,
+                        avatarSize, ModernFontSize.Small, selected ? Color.White : Text, avBg);
+
+                    ModernFontAtlas.DrawTextClipped(canvas, name,
+                        layout.UserRowX + 18 + avatarSize, rowY + textOffsetY, labelMaxWidth,
+                        ModernFontSize.Body, selected ? Text : Muted, rowBg);
                 }
             }
 
             private void RenderInput(Canvas canvas, int x, int y, int width, int height, bool passwordInput)
             {
                 bool active = passwordField == passwordInput;
+                Color bg = active ? SystemTheme.InputBackground : CardAlt;
                 UiPainter.RoundedPanel(canvas, x, y, width, height, UiMetrics.ButtonRadius,
-                    active ? SystemTheme.SurfaceSelected : CardAlt,
-                    active ? SystemTheme.AccentBorder : Border);
+                    bg, active ? SystemTheme.AccentBorder : Border);
                 if (active)
-                    canvas.DrawFilledRectangle(SystemTheme.Accent, x + 12, y + 2, width - 24, 2);
+                    canvas.DrawFilledRectangle(SystemTheme.Accent, x + 10, y + height - 2, width - 20, 2);
 
-                int textY = y + (height - 7) / 2;
+                int textY = y + (height - 15) / 2;
                 if (!passwordInput)
                 {
                     if (string.IsNullOrEmpty(username))
-                        SmallTextRenderer.Draw(canvas, "username", x + 15, textY, Muted);
+                        ModernFontAtlas.DrawTextClipped(canvas, "Enter username", x + 14, textY, width - 28, ModernFontSize.Body, Muted, bg);
                     else
-                        SmallTextRenderer.DrawClipped(canvas, username, x + 15, textY, width - 30, Text);
+                        ModernFontAtlas.DrawTextClipped(canvas, username, x + 14, textY, width - 28, ModernFontSize.Body, Text, bg);
                 }
                 else if (passwordLength == 0)
                 {
-                    SmallTextRenderer.Draw(canvas, "password", x + 15, textY, Muted);
+                    ModernFontAtlas.DrawTextClipped(canvas, "Enter password", x + 14, textY, width - 28, ModernFontSize.Body, Muted, bg);
                 }
                 else
                 {
-                    int maxVisible = System.Math.Max(1, (width - 30) / 6);
-                    int visible = System.Math.Min(passwordLength, System.Math.Min(maxVisible, 48));
-                    SmallTextRenderer.DrawRange(canvas, PasswordMask, 0, visible, x + 15, textY, Text);
+                    int maxVisible = System.Math.Max(1, (width - 30) / 10);
+                    int visible = System.Math.Min(passwordLength, System.Math.Min(maxVisible, 32));
+                    int dotY = y + (height - 7) / 2;
+                    for (int i = 0; i < visible; i++)
+                        UiPainter.RoundedFill(canvas, x + 14 + i * 10, dotY, 7, 7, 3, Text);
                 }
             }
 
             private static void RenderPowerButton(Canvas canvas, int x, int y, int width, int height,
                 string label, IconType icon, bool danger)
             {
-                Color bg = danger ? SystemTheme.SurfaceSelected : SystemTheme.SurfaceElevated;
-                Color border = danger ? SystemTheme.Error : Border;
-                UiPainter.RoundedPanel(canvas, x, y, width, height,
-                    UiMetrics.ButtonRadius, bg, border);
-                int iconSize = height >= 40 ? 20 : 18;
-                int iconY = y + (height - iconSize) / 2;
-                int textY = y + (height - 7) / 2;
-                IconManager.DrawScaled(canvas, icon, x + 9, iconY, iconSize, iconSize);
-                SmallTextRenderer.DrawClipped(canvas, label, x + 36, textY, width - 42, Text);
+                UiControls.DrawButton(canvas, x, y, width, height, label, icon,
+                    danger ? UiButtonVariant.Danger : UiButtonVariant.Secondary, false);
             }
 
             private void LoadUsers()
