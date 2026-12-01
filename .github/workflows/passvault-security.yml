@@ -1,0 +1,40 @@
+name: PassVault & Security Smoke
+
+on:
+  push:
+    branches:
+      - fix/v2.1.1-alpha-hotfix
+  pull_request:
+    paths:
+      - 'source/Security/**'
+      - 'source/Common/Crypto.cs'
+      - 'source/Core/Networking/**'
+      - 'source/Core/Updates/**'
+      - 'source/GUI/Application/PassVaultApp.cs'
+      - 'tests/PassVaultSmoke/**'
+      - 'tests/SecurityAuditSmoke/**'
+      - 'tests/NetworkOtaSmoke/**'
+      - 'tests/test_audit_security_stabilization.py'
+      - '.github/workflows/passvault-security.yml'
+
+concurrency:
+  group: passvault-security-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: PassVault format, migration and fault-injection smoke
+        run: dotnet run --project tests/PassVaultSmoke/PassVaultSmoke.csproj --configuration Release
+      - name: Security audit smoke
+        run: dotnet run --project tests/SecurityAuditSmoke/SecurityAuditSmoke.csproj --configuration Release
+      - name: Network / HTTPS OTA smoke
+        run: dotnet run --project tests/NetworkOtaSmoke/NetworkOtaSmoke.csproj --configuration Release
+      - name: PassVault and security source contracts
+        run: python3 -m unittest discover -s tests -p 'test_audit_security_stabilization.py' -v
