@@ -48,6 +48,8 @@ namespace ZonderqOS.GUI.Apps
             }
         }
 
+        protected override IconType HeaderIcon => IconType.File;
+
         protected override void RenderContent(Canvas canvas)
         {
             DrawRow(canvas, 0, IconType.File,
@@ -60,12 +62,8 @@ namespace ZonderqOS.GUI.Apps
             int width = Window.Width - 44;
             int height = Window.Height - (y - Window.Y) - 58;
             if (height < 80) height = 80;
-            canvas.DrawFilledRectangle(Color.FromArgb(18, 23, 29), x, y, width, height);
-            canvas.DrawRectangle(Border, x, y, width, height);
-
-            SmallTextRenderer.Draw(canvas, "RECENT LOG ENTRIES", x + 12, y + 12, Muted);
-            SmallTextRenderer.Draw(canvas, "UP/DOWN: SCROLL  |  DELETE: CLEAR (TWICE)", x + 12, y + 27, Muted);
-            canvas.DrawLine(Border, x + 10, y + 42, x + width - 10, y + 42);
+            UiComponents.DrawDashboardCard(canvas, x, y, width, height,
+                "RECENT LOG ENTRIES  |  UP/DOWN SCROLL  |  DELETE CLEAR (TWICE)", Accent);
 
             if (accessDenied)
             {

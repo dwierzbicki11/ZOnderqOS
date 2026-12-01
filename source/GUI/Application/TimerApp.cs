@@ -9,17 +9,17 @@ namespace ZonderqOS.GUI.Apps
 {
     public sealed class TimerApp : Application
     {
-        private static readonly Color Surface = Color.FromArgb(20, 25, 31);
-        private static readonly Color Panel = Color.FromArgb(27, 34, 42);
-        private static readonly Color PanelHover = Color.FromArgb(36, 45, 56);
-        private static readonly Color PanelSelected = Color.FromArgb(44, 55, 68);
-        private static readonly Color Border = Color.FromArgb(57, 70, 82);
-        private static readonly Color TextColor = Color.FromArgb(234, 239, 244);
-        private static readonly Color MutedColor = Color.FromArgb(132, 149, 164);
-        private static readonly Color AccentColor = Color.FromArgb(73, 163, 224);
-        private static readonly Color RedColor = Color.FromArgb(235, 75, 75);
-        private static readonly Color GreenColor = Color.FromArgb(60, 200, 100);
-        private static readonly Color YellowColor = Color.FromArgb(240, 195, 45);
+        private static Color Surface => SystemTheme.WindowBackground;
+        private static Color Panel => SystemTheme.PanelSurface;
+        private static Color PanelHover => SystemTheme.PanelHover;
+        private static Color PanelSelected => SystemTheme.SurfaceSelected;
+        private static Color Border => SystemTheme.Border;
+        private static Color TextColor => SystemTheme.PrimaryText;
+        private static Color MutedColor => SystemTheme.MutedText;
+        private static Color AccentColor => SystemTheme.Accent;
+        private static Color RedColor => SystemTheme.Error;
+        private static Color GreenColor => SystemTheme.Success;
+        private static Color YellowColor => SystemTheme.Warning;
 
         private static readonly string[] TabLabels = { "CLOCK", "STOPWATCH", "TIMER" };
         private int activeTab = 0;
@@ -384,18 +384,7 @@ namespace ZonderqOS.GUI.Apps
             for (int i = 0; i < 3; i++)
             {
                 int tx = contentX + 14 + i * (tabW + 6);
-                bool isSelected = (i == activeTab);
-
-                Color bg = isSelected ? PanelSelected : Panel;
-                Color border = isSelected ? SystemTheme.AccentBorder : Border;
-
-                canvas.DrawFilledRectangle(bg, tx, tabY, tabW, tabH);
-                canvas.DrawRectangle(border, tx, tabY, tabW, tabH);
-
-                if (isSelected)
-                    canvas.DrawFilledRectangle(SystemTheme.Accent, tx, tabY + tabH - 3, tabW, 3);
-
-                SmallTextRenderer.DrawCentered(canvas, TabLabels[i], tx, tabY + 11, tabW, isSelected ? SystemTheme.Accent : TextColor);
+                UiControls.DrawTabPill(canvas, tx, tabY, tabW, tabH, TabLabels[i], i == activeTab, false);
             }
 
             // Render Tab Content
@@ -425,10 +414,9 @@ namespace ZonderqOS.GUI.Apps
             int centerY = cy + 96;
             int radius = 75;
 
-            // Clock face circle outline / background
-            canvas.DrawFilledRectangle(Color.FromArgb(14, 18, 24), centerX - radius, centerY - radius, radius * 2, radius * 2);
-            canvas.DrawRectangle(Border, centerX - radius, centerY - radius, radius * 2, radius * 2);
-            canvas.DrawRectangle(SystemTheme.AccentBorder, centerX - radius + 2, centerY - radius + 2, radius * 2 - 4, radius * 2 - 4);
+            // Clock face rounded card
+            UiPainter.RoundedPanel(canvas, centerX - radius, centerY - radius, radius * 2, radius * 2,
+                UiMetrics.WindowRadius, SystemTheme.ChartBackground, SystemTheme.AccentBorder);
 
             // Hour tick marks (12, 3, 6, 9)
             SmallTextRenderer.DrawCentered(canvas, "12", centerX - 10, centerY - radius + 6, 20, TextColor);
@@ -580,13 +568,8 @@ namespace ZonderqOS.GUI.Apps
             int barY = cy + 88;
             int barW = 260;
             int barX = dispX;
-            canvas.DrawFilledRectangle(Color.FromArgb(20, 26, 34), barX, barY, barW, 8);
-            canvas.DrawRectangle(Border, barX, barY, barW, 8);
-
-            float pct = timerTotalSeconds > 0 ? (float)timerRemainingSeconds / timerTotalSeconds : 0;
-            int fillW = (int)(barW * Math.Max(0.0f, Math.Min(1.0f, pct)));
-            if (fillW > 0)
-                canvas.DrawFilledRectangle(SystemTheme.Accent, barX, barY, fillW, 8);
+            int pctInt = timerTotalSeconds > 0 ? (int)((timerRemainingSeconds * 100L) / timerTotalSeconds) : 0;
+            UiComponents.DrawProgressBar(canvas, barX, barY, barW, 10, pctInt, 100, SystemTheme.Accent);
 
             // Adjustment buttons: [+1 min], [+5 min], [+10 min], [-1 min]
             int adjY = cy + 116;
@@ -615,9 +598,8 @@ namespace ZonderqOS.GUI.Apps
 
         private static void DrawBtn(Canvas canvas, string text, int x, int y, int w, int h, Color color)
         {
-            canvas.DrawFilledRectangle(Panel, x, y, w, h);
-            canvas.DrawRectangle(Border, x, y, w, h);
-            SmallTextRenderer.DrawCentered(canvas, text, x, y + (h - 7) / 2, w, color);
+            bool primary = color == GreenColor || color == RedColor;
+            UiControls.DrawButton(canvas, x, y, w, h, text, primary, false, false, false);
         }
 
         private static float FastSin(float rad)

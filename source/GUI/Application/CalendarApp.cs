@@ -33,15 +33,15 @@ namespace ZonderqOS.GUI.Apps
             "MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"
         };
 
-        private static readonly Color Surface = Color.FromArgb(19, 24, 30);
-        private static readonly Color Header = Color.FromArgb(25, 32, 39);
-        private static readonly Color Panel = Color.FromArgb(29, 36, 44);
-        private static readonly Color PanelHover = Color.FromArgb(38, 50, 61);
-        private static readonly Color PanelSelected = Color.FromArgb(37, 57, 74);
-        private static readonly Color Border = Color.FromArgb(55, 68, 80);
-        private static readonly Color Text = Color.FromArgb(232, 237, 242);
-        private static readonly Color Muted = Color.FromArgb(132, 149, 164);
-        private static readonly Color Good = Color.FromArgb(78, 185, 126);
+        private static Color Surface => SystemTheme.WindowBackground;
+        private static Color Header => SystemTheme.PanelSurface;
+        private static Color Panel => SystemTheme.SurfaceElevated;
+        private static Color PanelHover => SystemTheme.PanelHover;
+        private static Color PanelSelected => SystemTheme.SurfaceSelected;
+        private static Color Border => SystemTheme.Border;
+        private static Color Text => SystemTheme.PrimaryText;
+        private static Color Muted => SystemTheme.MutedText;
+        private static Color Good => SystemTheme.Success;
 
         private readonly Action closeCallback;
         private readonly int[] days = new int[42];
@@ -172,12 +172,8 @@ namespace ZonderqOS.GUI.Apps
             int x = Window.X + 18;
             int y = Window.Y + 50;
             int width = Window.Width - 36;
-            UiPainter.RoundedPanel(canvas, x, y, width, 62, UiMetrics.ButtonRadius,
-                Header, Border);
-            canvas.DrawFilledRectangle(SystemTheme.Accent, x + 12, y + 2, width - 24, 2);
-            IconManager.DrawScaled(canvas, IconType.Calendar, x + 15, y + 17, 28, 28);
-            SmallTextRenderer.Draw(canvas, "CALENDAR", x + 55, y + 16, Text);
-            SmallTextRenderer.Draw(canvas, "ARROWS MONTH  |  T TODAY  |  F5 REFRESH", x + 55, y + 37, Muted);
+            UiComponents.DrawAppBanner(canvas, x, y, width, 62,
+                IconType.Calendar, "Calendar", "Arrows Month  |  T Today  |  F5 Refresh", SystemTheme.Accent);
 
             DrawControl(canvas, 0, x + width - 254, y + 13, 54, 36, "<");
             DrawControl(canvas, 1, x + width - 192, y + 13, 122, 36, "TODAY");
@@ -187,11 +183,7 @@ namespace ZonderqOS.GUI.Apps
         private void DrawControl(Canvas canvas, int index, int x, int y, int width, int height, string label)
         {
             bool hover = hoveredControl == index;
-            UiPainter.RoundedPanel(canvas, x, y, width, height, UiMetrics.TileRadius,
-                hover ? PanelHover : Panel, hover ? SystemTheme.AccentBorder : Border);
-            if (hover)
-                canvas.DrawFilledRectangle(SystemTheme.Accent, x, y + height - 2, width, 2);
-            SmallTextRenderer.DrawCentered(canvas, label, x + 4, y + 15, width - 8, hover ? Text : Muted);
+            UiControls.DrawButton(canvas, x, y, width, height, label, index == 1, hover, false, false);
         }
 
         private void RenderCalendar(Canvas canvas)
@@ -253,32 +245,28 @@ namespace ZonderqOS.GUI.Apps
             int y = Window.Y + 124;
             int width = Window.Width - 664;
             int height = 462;
-            canvas.DrawFilledRectangle(Panel, x, y, width, height);
-            canvas.DrawRectangle(Border, x, y, width, height);
-            SmallTextRenderer.Draw(canvas, "SELECTED DATE", x + 16, y + 18, Text);
-            canvas.DrawLine(Border, x + 16, y + 40, x + width - 16, y + 40);
+            UiComponents.DrawDashboardCard(canvas, x, y, width, height, "SELECTED DATE", SystemTheme.Accent);
 
-            DrawInfoLine(canvas, x, y + 63, width, "DAY", selectedDay);
-            SmallTextRenderer.Draw(canvas, "MONTH", x + 16, y + 104, Muted);
-            SmallTextRenderer.DrawClipped(canvas, MonthNames[displayMonth - 1], x + 16, y + 124, width - 32, Text);
-            DrawInfoLine(canvas, x, y + 155, width, "YEAR", displayYear);
+            DrawInfoLine(canvas, x, y + 48, width, "DAY", selectedDay);
+            ModernFontAtlas.DrawText(canvas, "MONTH", x + 16, y + 98, ModernFontSize.Small, Muted, Header);
+            ModernFontAtlas.DrawTextClipped(canvas, MonthNames[displayMonth - 1], x + 16, y + 118, width - 32, ModernFontSize.Body, Text, Header);
+            DrawInfoLine(canvas, x, y + 150, width, "YEAR", displayYear);
 
             int zone = global::ZonderqOS.SystemSettings.TimeZoneOffsetHours;
-            SmallTextRenderer.Draw(canvas, "TIME ZONE", x + 16, y + 207, Muted);
+            ModernFontAtlas.DrawText(canvas, "TIME ZONE", x + 16, y + 205, ModernFontSize.Small, Muted, Header);
             SmallTextRenderer.Draw(canvas, "UTC", x + 16, y + 228, Text);
             if (zone >= 0)
                 SmallTextRenderer.Draw(canvas, "+", x + 43, y + 228, Text);
             SmallTextRenderer.DrawInt(canvas, zone, x + 54, y + 228, Text);
 
-            canvas.DrawFilledRectangle(Color.FromArgb(23, 29, 35), x + 14, y + 278, width - 28, 116);
-            canvas.DrawRectangle(Border, x + 14, y + 278, width - 28, 116);
-            SmallTextRenderer.Draw(canvas, "TODAY", x + 28, y + 295, Muted);
+            UiPainter.RoundedPanel(canvas, x + 14, y + 278, width - 28, 116, UiMetrics.TileRadius, Surface, Border);
+            ModernFontAtlas.DrawText(canvas, "TODAY", x + 28, y + 290, ModernFontSize.Small, Muted, Surface);
             SmallTextRenderer.DrawInt(canvas, todayDay, x + 28, y + 319, Good);
-            SmallTextRenderer.Draw(canvas, MonthNames[todayMonth - 1], x + 28, y + 344, Text);
+            ModernFontAtlas.DrawText(canvas, MonthNames[todayMonth - 1], x + 28, y + 338, ModernFontSize.Body, Text, Surface);
             SmallTextRenderer.DrawInt(canvas, todayYear, x + 28, y + 367, Text);
 
-            SmallTextRenderer.DrawClipped(canvas, "Calendar uses system time and the configured UTC time zone.",
-                x + 16, y + 420, width - 32, Muted);
+            ModernFontAtlas.DrawTextClipped(canvas, "Uses system time and configured UTC offset.",
+                x + 16, y + 416, width - 32, ModernFontSize.Small, Muted, Header);
         }
 
         private static void DrawInfoLine(Canvas canvas, int x, int y, int width, string label, int value)
@@ -293,10 +281,9 @@ namespace ZonderqOS.GUI.Apps
             int x = Window.X + 18;
             int y = Window.Y + Window.Height - 42;
             int width = Window.Width - 36;
-            canvas.DrawFilledRectangle(Header, x, y, width, 27);
-            canvas.DrawRectangle(Border, x, y, width, 27);
-            canvas.DrawFilledRectangle(Good, x + 10, y + 10, 5, 5);
-            SmallTextRenderer.DrawClipped(canvas, statusMessage, x + 25, y + 10, width - 38, Good);
+            UiPainter.RoundedPanel(canvas, x, y, width, 27, UiMetrics.ButtonRadius, Header, Border);
+            UiPainter.RoundedFill(canvas, x + 10, y + 10, 7, 7, 3, Good);
+            ModernFontAtlas.DrawTextClipped(canvas, statusMessage, x + 24, y + 7, width - 38, ModernFontSize.Small, Good, Header);
         }
 
         private void GoToday()

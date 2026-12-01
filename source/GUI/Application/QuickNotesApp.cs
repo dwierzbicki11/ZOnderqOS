@@ -40,7 +40,7 @@ namespace ZonderqOS.GUI.Apps
             closeCallback = onClose;
             notesDirectory = ResolveNotesDirectory();
             notesFilePath = notesDirectory + "/notes.txt";
-            Window = new Window(x, y, 340, 280, "📌 Quick Notes");
+            Window = new Window(x, y, 340, 280, "Quick Notes");
             Window.CloseAction = Close;
 
             LoadNotes();
@@ -306,24 +306,21 @@ namespace ZonderqOS.GUI.Apps
             // Top Note Toolbar
             canvas.DrawFilledRectangle(noteBorder, wx, wy, ww, 28);
             
-            // Color picker pills
+            // Color picker pills (rounded)
             for (int c = 0; c < NoteColors.Length; c++)
             {
                 int px = wx + 10 + c * 24;
                 int py = wy + 5;
-                canvas.DrawFilledRectangle(NoteColors[c], px, py, 18, 18);
-                if (c == activeColorIndex)
-                {
-                    canvas.DrawRectangle(Color.Black, px, py, 18, 18);
-                }
+                UiPainter.RoundedPanel(canvas, px, py, 18, 18, 5, NoteColors[c],
+                    c == activeColorIndex ? TextColor : noteBorder);
             }
 
             // Buttons
-            UiPainter.RoundedPanel(canvas, wx + 180, wy + 4, 65, 20, 3, noteBg, noteBorder);
-            SmallTextRenderer.DrawCentered(canvas, "CLEAR", wx + 180, wy + 8, 65, TextColor);
+            UiPainter.RoundedPanel(canvas, wx + 180, wy + 4, 65, 20, UiMetrics.ButtonRadius, noteBg, noteBorder);
+            ModernFontAtlas.DrawTextCentered(canvas, "CLEAR", wx + 180, wy + 7, 65, ModernFontSize.Small, TextColor, noteBg);
 
-            UiPainter.RoundedPanel(canvas, wx + 252, wy + 4, 75, 20, 3, Color.FromArgb(40, 140, 230), Color.FromArgb(30, 110, 190));
-            SmallTextRenderer.DrawCentered(canvas, "SAVE", wx + 252, wy + 8, 75, Color.White);
+            UiPainter.RoundedPanel(canvas, wx + 252, wy + 4, 75, 20, UiMetrics.ButtonRadius, SystemTheme.Accent, SystemTheme.AccentBorder);
+            ModernFontAtlas.DrawTextCentered(canvas, "SAVE", wx + 252, wy + 7, 75, ModernFontSize.Small, Color.White, SystemTheme.Accent);
 
             // Note lines & text
             int textY = wy + 36;

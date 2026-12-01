@@ -289,15 +289,14 @@ namespace ZonderqOS.GUI.Apps
                 bool selected = exists && visibleIndex == selectedVisibleIndex;
                 bool hovered = exists && row == hoveredRow;
 
-                canvas.DrawFilledRectangle(selected ? PanelSelected : hovered ? PanelHover : Panel,
-                    x, ry, width, RowHeight);
-                canvas.DrawRectangle(selected || hovered ? SystemTheme.AccentBorder : Border,
-                    x, ry, width, RowHeight);
+                Color rowBg = selected ? PanelSelected : hovered ? PanelHover : Panel;
+                UiPainter.RoundedPanel(canvas, x, ry, width, RowHeight, UiMetrics.TileRadius,
+                    rowBg, selected || hovered ? SystemTheme.AccentBorder : Border);
 
                 if (!exists)
                 {
                     if (row == 0 && visibleCount == 0)
-                        SmallTextRenderer.Draw(canvas, "NO APPLICATIONS MATCH THE FILTER", x + 18, ry + 24, Muted);
+                        ModernFontAtlas.DrawTextClipped(canvas, "NO APPLICATIONS MATCH THE FILTER", x + 18, ry + 20, width - 36, ModernFontSize.Small, Muted, rowBg);
                     continue;
                 }
 
@@ -306,17 +305,15 @@ namespace ZonderqOS.GUI.Apps
                     continue;
 
                 if (selected)
-                    canvas.DrawFilledRectangle(SystemTheme.Accent, x, ry + 5, 3, RowHeight - 10);
-                IconManager.DrawScaled(canvas, app.Icon, x + 14, ry + 15, 25, 25);
-                SmallTextRenderer.DrawClipped(canvas, app.Name, x + 52, ry + 14,
-                    Math.Max(20, width - 190), Text);
-                SmallTextRenderer.DrawClipped(canvas, app.Description, x + 52, ry + 34,
-                    Math.Max(20, width - 190), Muted);
+                    UiPainter.RoundedFill(canvas, x + 2, ry + 6, 3, RowHeight - 12, 1, SystemTheme.Accent);
+                IconManager.DrawBadge(canvas, app.Icon, x + 12, ry + 13, 30, 7);
+                ModernFontAtlas.DrawTextClipped(canvas, app.Name, x + 50, ry + 10,
+                    Math.Max(20, width - 180), ModernFontSize.Body, Text, rowBg);
+                ModernFontAtlas.DrawTextClipped(canvas, app.Description, x + 50, ry + 32,
+                    Math.Max(20, width - 180), ModernFontSize.Small, Muted, rowBg);
 
-                int chipX = x + width - 119;
-                canvas.DrawFilledRectangle(Color.FromArgb(23, 31, 37), chipX, ry + 13, 104, 30);
-                canvas.DrawRectangle(Border, chipX, ry + 13, 104, 30);
-                SmallTextRenderer.DrawCentered(canvas, "BUILT-IN", chipX + 5, ry + 25, 94,
+                int chipX = x + width - 114;
+                UiComponents.DrawStatusBadge(canvas, chipX, ry + 17, 100, 22, "BUILT-IN",
                     selected ? SystemTheme.Accent : Good);
             }
         }
@@ -327,35 +324,32 @@ namespace ZonderqOS.GUI.Apps
             int y = Window.Y + ListTopOffset;
             int width = Window.Width - ListWidth - 49;
             const int height = 372;
-            canvas.DrawFilledRectangle(Panel, x, y, width, height);
-            canvas.DrawRectangle(Border, x, y, width, height);
-            SmallTextRenderer.Draw(canvas, "DETAILS", x + 16, y + 17, Text);
-            canvas.DrawLine(Border, x + 16, y + 38, x + width - 16, y + 38);
+            UiComponents.DrawDashboardCard(canvas, x, y, width, height, "APPLICATION DETAILS", SystemTheme.Accent);
 
             AppDescriptor app = SelectedApp();
             if (app == null)
             {
-                SmallTextRenderer.Draw(canvas, "NO APPLICATION SELECTED", x + 16, y + 62, Muted);
+                UiComponents.DrawEmptyState(canvas, x + 14, y + 54, width - 28, 130,
+                    IconType.Apps, "NO APPLICATION SELECTED", "Select an app from the list");
                 return;
             }
 
-            IconManager.DrawScaled(canvas, app.Icon, x + 16, y + 55, 46, 46);
-            SmallTextRenderer.DrawClipped(canvas, app.Name, x + 76, y + 66,
-                Math.Max(50, width - 92), Text);
-            SmallTextRenderer.Draw(canvas, "ZONDERQOS BUILT-IN", x + 76, y + 87, Good);
+            IconManager.DrawBadge(canvas, app.Icon, x + 16, y + 48, 46, 10);
+            UiTypography.Subheading(canvas, app.Name, x + 74, y + 52,
+                Math.Max(50, width - 90), Text, Panel);
+            UiComponents.DrawStatusBadge(canvas, x + 74, y + 76, 136, 20, "ZONDERQOS BUILT-IN", Good);
 
-            DrawDetailLine(canvas, x, y + 127, width, "CATEGORY", CategoryLabel(app.Category), Text);
-            DrawDetailLine(canvas, x, y + 158, width, "STATUS", "INSTALLED", Good);
-            DrawDetailLine(canvas, x, y + 189, width, "SOURCE", "SYSTEM", Text);
-            DrawDetailLine(canvas, x, y + 220, width, "ACTION", "LAUNCH", SystemTheme.Accent);
+            DrawDetailLine(canvas, x, y + 122, width, "CATEGORY", CategoryLabel(app.Category), Text);
+            DrawDetailLine(canvas, x, y + 153, width, "STATUS", "INSTALLED", Good);
+            DrawDetailLine(canvas, x, y + 184, width, "SOURCE", "SYSTEM", Text);
+            DrawDetailLine(canvas, x, y + 215, width, "ACTION", "LAUNCH", SystemTheme.Accent);
 
-            canvas.DrawFilledRectangle(Color.FromArgb(23, 29, 35), x + 14, y + 262, width - 28, 82);
-            canvas.DrawRectangle(Border, x + 14, y + 262, width - 28, 82);
-            SmallTextRenderer.DrawClipped(canvas, app.Description, x + 27, y + 281,
-                Math.Max(40, width - 54), Text);
-            SmallTextRenderer.DrawClipped(canvas,
-                "App Center does not yet install packages from the network.", x + 27, y + 317,
-                Math.Max(40, width - 54), Warning);
+            UiPainter.RoundedPanel(canvas, x + 14, y + 258, width - 28, 88, UiMetrics.TileRadius, Surface, Border);
+            ModernFontAtlas.DrawTextClipped(canvas, app.Description, x + 26, y + 274,
+                Math.Max(40, width - 52), ModernFontSize.Small, Text, Surface);
+            ModernFontAtlas.DrawTextClipped(canvas,
+                "App Center launches built-in ZonderqOS applications.", x + 26, y + 312,
+                Math.Max(40, width - 52), ModernFontSize.Small, Warning, Surface);
         }
 
         private static string CategoryLabel(AppCategory appCategory)
@@ -388,13 +382,7 @@ namespace ZonderqOS.GUI.Apps
             IconType icon, Color textColor)
         {
             bool hovered = hoveredAction == index;
-            canvas.DrawFilledRectangle(hovered ? PanelHover : Header, x, y, width, 42);
-            canvas.DrawRectangle(hovered ? SystemTheme.AccentBorder : Border, x, y, width, 42);
-            if (hovered)
-                canvas.DrawFilledRectangle(SystemTheme.Accent, x, y, 3, 42);
-            IconManager.DrawScaled(canvas, icon, x + 12, y + 11, 20, 20);
-            SmallTextRenderer.DrawClipped(canvas, label, x + 42, y + 18,
-                Math.Max(20, width - 54), textColor);
+            UiControls.DrawButton(canvas, x, y, width, 42, label, index == 0, hovered, false, index == 0 && visibleCount == 0);
         }
 
         private void RenderStatus(Canvas canvas)
@@ -402,11 +390,10 @@ namespace ZonderqOS.GUI.Apps
             int x = Window.X + 18;
             int y = Window.Y + Window.Height - 42;
             int width = Window.Width - 36;
-            canvas.DrawFilledRectangle(Color.FromArgb(20, 25, 31), x, y, width, 27);
-            canvas.DrawRectangle(Border, x, y, width, 27);
-            canvas.DrawFilledRectangle(statusColor, x + 10, y + 11, 5, 5);
-            SmallTextRenderer.DrawClipped(canvas, statusMessage, x + 25, y + 11,
-                Math.Max(40, width - 35), statusColor);
+            UiPainter.RoundedPanel(canvas, x, y, width, 27, UiMetrics.ButtonRadius, Header, Border);
+            UiPainter.RoundedFill(canvas, x + 10, y + 10, 7, 7, 3, statusColor);
+            ModernFontAtlas.DrawTextClipped(canvas, statusMessage, x + 24, y + 7,
+                Math.Max(40, width - 35), ModernFontSize.Small, statusColor, Header);
         }
 
         private void UpdateHover(int mouseX, int mouseY)

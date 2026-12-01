@@ -35,11 +35,13 @@ namespace ZonderqOS.GUI.Apps
         private int pageMode; // 0 kernel, 1 memory/gc, 2 hardware
 
         public KernelAdvancedApp(int x, int y)
-            : base("Panel kernela", "Advanced Kernel - ZOnderqOS", x, y, 960, 620)
+            : base("Kernel Panel", "Advanced Kernel - ZOnderqOS", x, y, 960, 620)
         {
             cpuInfo = CpuHardwareInfo.Detect();
             RefreshData();
         }
+
+        protected override IconType HeaderIcon => IconType.Monitor;
 
         protected override void RenderContent(Canvas canvas)
         {
@@ -61,7 +63,7 @@ namespace ZonderqOS.GUI.Apps
             DrawRow(canvas, 1, IconType.Settings,
                 "SCHEDULER", "Cosmos Gen3 scheduler active", schedulerName, Text);
             DrawNumericRow(canvas, 2, IconType.Settings,
-                "WATKI", "Scheduler thread count", (ulong)System.Math.Max(0, threadCount), "");
+                "THREADS", "Scheduler thread count", (ulong)System.Math.Max(0, threadCount), "");
             DrawNumericRow(canvas, 3, IconType.Settings,
                 "ONLINE CPU", "CPUs currently managed by the scheduler", cpuCount, "");
             DrawRow(canvas, 4, IconType.Settings,
@@ -75,13 +77,13 @@ namespace ZonderqOS.GUI.Apps
         private void RenderMemory(Canvas canvas)
         {
             DrawNumericRow(canvas, 1, IconType.Settings,
-                "RAM CALKOWITY", "Physical RAM (Limine / BIOS)", totalRamMb, " MB");
+                "TOTAL RAM", "Physical RAM (Limine / BIOS)", totalRamMb, " MB");
             DrawNumericRow(canvas, 2, IconType.Settings,
                 "FREE RAM", "Free physical pages", freeRamMb, " MB");
             DrawNumericRow(canvas, 3, IconType.Settings,
                 "GC HEAP / COMMITTED", "OrionGC heap; committed memory shown in the status description", gcHeapMb, " MB");
             DrawNumericRow(canvas, 4, IconType.Settings,
-                "FRAGMENTACJA GC", "Free/fragmented blocks in heap", gcFragmentedKb, " KB");
+                "GC FRAGMENTATION", "Free/fragmented blocks in heap", gcFragmentedKb, " KB");
             DrawNumericRow(canvas, 5, IconType.Settings,
                 "PINNED OBJECTS", "Pinned objects reported by OrionGC", gcPinned, "");
             DrawNumericRow(canvas, 6, IconType.Refresh,
@@ -103,13 +105,13 @@ namespace ZonderqOS.GUI.Apps
             DrawRow(canvas, 2, IconType.Settings,
                 "CPU", info.CpuVendor, info.CpuBrand, Text);
             DrawRow(canvas, 3, IconType.Settings,
-                "TOPOLOGIA", "Cores / logical CPUs / threads per core",
+                "TOPOLOGY", "Cores / logical CPUs / threads per core",
                 cachedTopologyText, Text);
             DrawRow(canvas, 4, IconType.Settings,
                 "CACHE", "L1 / L2 / L3",
                 cachedCacheText, Text);
             DrawRow(canvas, 5, IconType.Settings,
-                "WIRTUALIZACJA",
+                "VIRTUALIZATION",
                 info.HypervisorPresent ? "Hypervisor detected" : "No hypervisor detected",
                 info.VirtualizationSupported ? "SUPPORTED" : "N/A", Text);
             DrawRow(canvas, 6, IconType.Settings,
