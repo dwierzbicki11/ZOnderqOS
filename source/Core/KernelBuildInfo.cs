@@ -4,7 +4,7 @@ namespace ZonderqOS.SystemCore
 {
     /// <summary>
     /// Single source of truth for ZonderqOS version, release channel, build number, and runtime slot.
-    /// - DisplayVersion ("v2.0.0-alfa") is the ZonderqOS Alpha release line displayed across GUI/About/Sysinfo.
+    /// - DisplayVersion ("v2.1.1-alpha") is the ZonderqOS Alpha release line displayed across GUI/About/Sysinfo.
     /// - KernelVersion ("1.0.2") and KernelBuild (3120) preserve wire/manifest compatibility with existing
     ///   OTA manifests and historical update records without overwriting history.
     /// </summary>
@@ -12,8 +12,8 @@ namespace ZonderqOS.SystemCore
     {
         public const string ProductName = "ZonderqOS";
         public const string ReleaseChannel = "Alpha";
-        public const string DisplayVersion = "v2.0.0-alfa";
-        public const string DisplayTitle = "ZonderqOS v2.0.0-alfa";
+        public const string DisplayVersion = "v2.1.1-alpha";
+        public const string DisplayTitle = "ZonderqOS " + DisplayVersion;
 
         public const string KernelVersion = "1.0.2";
         public const int KernelBuild = 3120;
@@ -44,14 +44,18 @@ namespace ZonderqOS.SystemCore
         /// </summary>
         public static bool IsHealthyAndConfirmed { get; internal set; } = false;
 
+        // Built once: these are drawn from render paths (Task Manager, desktop watermark).
+        private static readonly string BuildBadge = DisplayTitle + " (Build " + KernelBuild + ")";
+        private static readonly string KernelSubtitle = "Kernel " + KernelVersion + " - " + CosmosVersion + " [" + Architecture + "]";
+
         public static string GetBuildBadge()
         {
-            return $"{DisplayTitle} (Build {KernelBuild})";
+            return BuildBadge;
         }
 
         public static string GetKernelSubtitle()
         {
-            return $"Kernel {KernelVersion} - {CosmosVersion} [{Architecture}]";
+            return KernelSubtitle;
         }
 
         public static string GetSummary()

@@ -48,7 +48,7 @@ namespace ZonderqOS.SystemCore
 
             string overallTier = ClassifyOverallCompatibility(hasDisplay, hasStorage, hasNetwork);
 
-            sb.AppendLine("=== ZONDERQOS v2.0.0-alfa HARDWARE COMPATIBILITY REPORT ===");
+            sb.AppendLine("=== " + KernelBuildInfo.DisplayTitle.ToUpperInvariant() + " HARDWARE COMPATIBILITY REPORT ===");
             sb.AppendLine("Kernel: " + KernelBuildInfo.CosmosVersion + " (" + KernelBuildInfo.KernelVersion + ")");
             sb.AppendLine("Compatibility Tier: " + overallTier);
             sb.AppendLine();
