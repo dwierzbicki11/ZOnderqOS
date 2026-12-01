@@ -8,19 +8,19 @@ namespace ZonderqOS.GUI.Apps
 {
     public sealed class MusicPlayerApp : Application
     {
-        private static readonly Color Surface = Color.FromArgb(18, 23, 29);
-        private static readonly Color LeftPanelBg = Color.FromArgb(24, 30, 38);
-        private static readonly Color HeaderBg = Color.FromArgb(28, 36, 46);
-        private static readonly Color ItemHover = Color.FromArgb(36, 46, 58);
-        private static readonly Color ItemActive = Color.FromArgb(38, 62, 86);
-        private static readonly Color Border = Color.FromArgb(57, 70, 82);
-        private static readonly Color ButtonNormal = Color.FromArgb(33, 42, 52);
-        private static readonly Color ButtonHover = Color.FromArgb(48, 62, 78);
-        private static readonly Color TextColor = Color.FromArgb(234, 239, 244);
-        private static readonly Color MutedColor = Color.FromArgb(132, 149, 164);
-        private static readonly Color AccentColor = Color.FromArgb(78, 185, 126);
-        private static readonly Color BarCyan = Color.FromArgb(73, 163, 224);
-        private static readonly Color BarMint = Color.FromArgb(78, 185, 126);
+        private static Color Surface => SystemTheme.WindowBackground;
+        private static Color LeftPanelBg => SystemTheme.SidebarSurface;
+        private static Color HeaderBg => SystemTheme.PanelSurface;
+        private static Color ItemHover => SystemTheme.PanelHover;
+        private static Color ItemActive => SystemTheme.SurfaceSelected;
+        private static Color Border => SystemTheme.Border;
+        private static Color ButtonNormal => SystemTheme.ButtonBackground;
+        private static Color ButtonHover => SystemTheme.PanelHover;
+        private static Color TextColor => SystemTheme.PrimaryText;
+        private static Color MutedColor => SystemTheme.MutedText;
+        private static Color AccentColor => SystemTheme.Success;
+        private static Color BarCyan => SystemTheme.Accent;
+        private static Color BarMint => SystemTheme.Success;
 
         private readonly MelodyPlayer player = new MelodyPlayer();
         private readonly Action closeCallback;
@@ -212,17 +212,16 @@ namespace ZonderqOS.GUI.Apps
 
             // Track Info Card
             int cardY = contentY + 10;
-            int cardH = 54;
-            canvas.DrawFilledRectangle(HeaderBg, rightX, cardY, rightWidth, cardH);
-            canvas.DrawFilledRectangle(Border, rightX, cardY, rightWidth, cardH);
+            int cardH = 58;
+            UiPainter.RoundedPanel(canvas, rightX, cardY, rightWidth, cardH, UiMetrics.TileRadius, HeaderBg, Border);
+            canvas.DrawFilledRectangle(AccentColor, rightX + 10, cardY + 1, Math.Max(8, rightWidth - 20), 2);
 
             Track cur = player.CurrentTrack;
             string curTitle = cur != null ? cur.Title : "No track";
-            SmallTextRenderer.Draw(canvas, curTitle, rightX + 14, cardY + 12, TextColor);
+            ModernFontAtlas.DrawTextClipped(canvas, curTitle, rightX + 14, cardY + 10, Math.Max(40, rightWidth - 104), ModernFontSize.Body, TextColor, HeaderBg);
             if (cur != null)
             {
-                SmallTextRenderer.Draw(canvas, "Composer: ", rightX + 14, cardY + 28, MutedColor);
-                SmallTextRenderer.Draw(canvas, cur.Author, rightX + 86, cardY + 28, MutedColor);
+                ModernFontAtlas.DrawTextClipped(canvas, "Composer: " + cur.Author, rightX + 14, cardY + 32, Math.Max(40, rightWidth - 104), ModernFontSize.Small, MutedColor, HeaderBg);
             }
 
             int freq = player.CurrentFrequency;
@@ -231,14 +230,13 @@ namespace ZonderqOS.GUI.Apps
                 int digits = freq >= 1000 ? 4 : (freq >= 100 ? 3 : (freq >= 10 ? 2 : 1));
                 int fw = (digits + 3) * 6;
                 int fx = rightX + rightWidth - fw - 14;
-                SmallTextRenderer.DrawUInt(canvas, (ulong)freq, fx, cardY + 18, AccentColor);
-                SmallTextRenderer.Draw(canvas, " Hz", fx + digits * 6, cardY + 18, AccentColor);
+                SmallTextRenderer.DrawUInt(canvas, (ulong)freq, fx, cardY + 20, AccentColor);
+                SmallTextRenderer.Draw(canvas, " Hz", fx + digits * 6, cardY + 20, AccentColor);
             }
             else
             {
-                string freqStr = player.IsPlaying ? "Paused" : "Stopped";
-                int fw = SmallTextRenderer.Width(freqStr);
-                SmallTextRenderer.Draw(canvas, freqStr, rightX + rightWidth - fw - 14, cardY + 18, MutedColor);
+                string freqStr = player.IsPlaying ? "PAUSED" : "STOPPED";
+                UiComponents.DrawStatusBadge(canvas, rightX + rightWidth - 88, cardY + 18, 78, 22, freqStr, MutedColor);
             }
 
             // Animated Spectrum Visualizer (8 bars)
@@ -246,8 +244,7 @@ namespace ZonderqOS.GUI.Apps
             int eqY = contentY + 84;
             int maxBarH = 75;
 
-            canvas.DrawFilledRectangle(Color.FromArgb(14, 18, 23), eqX - 10, eqY, 280, maxBarH + 20);
-            canvas.DrawFilledRectangle(Border, eqX - 10, eqY, 280, maxBarH + 20);
+            UiPainter.RoundedPanel(canvas, eqX - 10, eqY, 280, maxBarH + 20, UiMetrics.TileRadius, SystemTheme.ChartBackground, Border);
 
             for (int b = 0; b < 8; b++)
             {
@@ -257,9 +254,8 @@ namespace ZonderqOS.GUI.Apps
                 int by = eqY + maxBarH - bh + 10;
 
                 Color c = (b < 4) ? BarCyan : BarMint;
-                canvas.DrawFilledRectangle(c, barX, by, 22, bh);
-                // Top highlight
-                canvas.DrawFilledRectangle(Color.White, barX, by, 22, 2);
+                UiPainter.RoundedFill(canvas, barX, by, 22, bh, 3, c);
+                canvas.DrawFilledRectangle(Color.White, barX + 2, by, 18, 2);
             }
 
             // Interactive Piano Keyboard (C4 to B5)
@@ -269,17 +265,13 @@ namespace ZonderqOS.GUI.Apps
 
             // Bottom Playback Controls Bar
             int ctrlY = contentY + contentHeight - 42;
-            DrawCtrlButton(canvas, rightX, ctrlY, 54, 28, "|<", hoveredBtn == 0);
-
+            UiControls.DrawButton(canvas, rightX, ctrlY, 54, 28, "|<", false, hoveredBtn == 0, false, false);
             string playText = player.IsPlaying ? "||" : ">";
-            DrawCtrlButton(canvas, rightX + 60, ctrlY, 54, 28, playText, hoveredBtn == 1);
-
-            DrawCtrlButton(canvas, rightX + 120, ctrlY, 54, 28, "[ ]", hoveredBtn == 2);
-            DrawCtrlButton(canvas, rightX + 180, ctrlY, 54, 28, ">|", hoveredBtn == 3);
-
+            UiControls.DrawButton(canvas, rightX + 60, ctrlY, 54, 28, playText, true, hoveredBtn == 1, false, false);
+            UiControls.DrawButton(canvas, rightX + 120, ctrlY, 54, 28, "STOP", false, hoveredBtn == 2, false, false);
+            UiControls.DrawButton(canvas, rightX + 180, ctrlY, 54, 28, ">|", false, hoveredBtn == 3, false, false);
             string muteText = Speaker.Enabled ? "SOUND" : "MUTED";
-            Color muteColor = Speaker.Enabled ? AccentColor : Color.FromArgb(240, 70, 70);
-            DrawCtrlButton(canvas, rightX + 248, ctrlY, 68, 28, muteText, hoveredBtn == 4, muteColor);
+            UiControls.DrawButton(canvas, rightX + 248, ctrlY, 68, 28, muteText, Speaker.Enabled, hoveredBtn == 4, false, false);
         }
 
         private static readonly int[] WhiteFreqs =

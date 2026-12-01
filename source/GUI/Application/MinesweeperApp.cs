@@ -350,42 +350,40 @@ namespace ZonderqOS.GUI.Apps
             int headerY = contentY + 6;
             int headerWidth = contentWidth - 16;
             int headerHeight = 42;
-            canvas.DrawFilledRectangle(HeaderPanel, headerX, headerY, headerWidth, headerHeight);
-            canvas.DrawFilledRectangle(Border, headerX, headerY + headerHeight - 1, headerWidth, 1);
+            UiComponents.DrawToolbarStrip(canvas, headerX, headerY, headerWidth, headerHeight);
 
             // Mine counter (left)
-            SmallTextRenderer.Draw(canvas, "MINES", headerX + 10, headerY + 7, MutedColor);
+            SmallTextRenderer.Draw(canvas, "MINES", headerX + 12, headerY + 7, SystemTheme.MutedText);
             ulong minesDisplay = remainingMines >= 0 ? (ulong)remainingMines : 0;
-            SmallTextRenderer.DrawUInt(canvas, minesDisplay, headerX + 10, headerY + 22, TextColor);
+            SmallTextRenderer.DrawUInt(canvas, minesDisplay, headerX + 12, headerY + 22, SystemTheme.Error);
 
             // Face button (center)
             int faceX = Window.X + (Window.Width - 30) / 2;
             int faceY = headerY + 6;
-            canvas.DrawFilledRectangle(Border, faceX, faceY, 30, 30);
-            canvas.DrawFilledRectangle(CellUnrevealed, faceX + 1, faceY + 1, 28, 28);
+            UiPainter.RoundedPanel(canvas, faceX, faceY, 30, 30, UiMetrics.ButtonRadius, SystemTheme.ButtonBackground, SystemTheme.AccentBorder);
 
             string faceIcon = ":)";
-            Color faceColor = Color.FromArgb(240, 210, 50);
+            Color faceColor = SystemTheme.Warning;
             if (status == GameStatus.Won)
             {
                 faceIcon = "B)";
-                faceColor = Color.FromArgb(80, 220, 120);
+                faceColor = SystemTheme.Success;
             }
             else if (status == GameStatus.Lost)
             {
                 faceIcon = "X(";
-                faceColor = Color.FromArgb(240, 70, 70);
+                faceColor = SystemTheme.Error;
             }
             else if (isLeftHeld && hoveredCell >= 0)
             {
                 faceIcon = ":o";
             }
-            SmallTextRenderer.DrawCentered(canvas, faceIcon, faceX, faceY + 8, 30, faceColor);
+            SmallTextRenderer.DrawCentered(canvas, faceIcon, faceX, faceY + 10, 30, faceColor);
 
             // Timer (right)
-            int timerX = headerX + headerWidth - 45;
-            SmallTextRenderer.Draw(canvas, "TIME", timerX, headerY + 7, MutedColor);
-            SmallTextRenderer.DrawUInt(canvas, elapsedSeconds, timerX, headerY + 22, TextColor);
+            int timerX = headerX + headerWidth - 48;
+            SmallTextRenderer.Draw(canvas, "TIME", timerX, headerY + 7, SystemTheme.MutedText);
+            SmallTextRenderer.DrawUInt(canvas, elapsedSeconds, timerX, headerY + 22, SystemTheme.Accent);
 
             // Board grid
             int gridOriginX = Window.X + (Window.Width - (GridCols * CellSize)) / 2;

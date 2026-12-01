@@ -439,30 +439,27 @@ namespace ZonderqOS.GUI.Apps
             canvas.DrawFilledRectangle(Surface, contentX, contentY, contentWidth, contentHeight);
 
             // Header panel
-            canvas.DrawFilledRectangle(HeaderPanel, contentX + 8, contentY + 6, contentWidth - 16, 32);
-            canvas.DrawRectangle(Border, contentX + 8, contentY + 6, contentWidth - 16, 32);
+            UiComponents.DrawToolbarStrip(canvas, contentX + 8, contentY + 6, contentWidth - 16, 32);
 
             // Header Stats
-            SmallTextRenderer.Draw(canvas, "SCORE", contentX + 16, contentY + 11, MutedColor);
-            SmallTextRenderer.DrawUInt(canvas, score, contentX + 16, contentY + 23, AccentColor);
+            SmallTextRenderer.Draw(canvas, "SCORE", contentX + 16, contentY + 11, SystemTheme.MutedText);
+            SmallTextRenderer.DrawUInt(canvas, score, contentX + 16, contentY + 23, SystemTheme.Accent);
 
-            SmallTextRenderer.Draw(canvas, "BEST", contentX + 80, contentY + 11, MutedColor);
-            SmallTextRenderer.DrawUInt(canvas, highScore, contentX + 80, contentY + 23, TextColor);
+            SmallTextRenderer.Draw(canvas, "BEST", contentX + 80, contentY + 11, SystemTheme.MutedText);
+            SmallTextRenderer.DrawUInt(canvas, highScore, contentX + 80, contentY + 23, SystemTheme.PrimaryText);
 
-            SmallTextRenderer.Draw(canvas, "LIVES", contentX + 155, contentY + 11, MutedColor);
-            SmallTextRenderer.DrawUInt(canvas, (ulong)Math.Max(0, lives), contentX + 155, contentY + 23, RedColor);
+            SmallTextRenderer.Draw(canvas, "LIVES", contentX + 155, contentY + 11, SystemTheme.MutedText);
+            SmallTextRenderer.DrawUInt(canvas, (ulong)Math.Max(0, lives), contentX + 155, contentY + 23, SystemTheme.Error);
 
-            SmallTextRenderer.Draw(canvas, "CEGLY", contentX + 215, contentY + 11, MutedColor);
-            SmallTextRenderer.DrawUInt(canvas, (ulong)bricksRemaining, contentX + 215, contentY + 23, YellowColor);
+            SmallTextRenderer.Draw(canvas, "BRICKS", contentX + 215, contentY + 11, SystemTheme.MutedText);
+            SmallTextRenderer.DrawUInt(canvas, (ulong)bricksRemaining, contentX + 215, contentY + 23, SystemTheme.Warning);
 
             // Header button [NEW GAME]
             int btnW = 80;
             int btnH = 24;
             int btnX = contentX + 288;
             int btnY = contentY + 10;
-            canvas.DrawFilledRectangle(Color.FromArgb(36, 45, 55), btnX, btnY, btnW, btnH);
-            canvas.DrawRectangle(Border, btnX, btnY, btnW, btnH);
-            SmallTextRenderer.DrawCentered(canvas, "NEW GAME", btnX, btnY + 8, btnW, TextColor);
+            UiControls.DrawButton(canvas, btnX, btnY, btnW, btnH, "NEW GAME", true, false, false, false);
 
             // Playing Field
             int fieldX = contentX + 12;
@@ -536,13 +533,13 @@ namespace ZonderqOS.GUI.Apps
         private void DrawOverlayBanner(Canvas canvas, int fx, int fy, int fw, int fh, string text, Color color)
         {
             int bw = 300;
-            int bh = 34;
+            int bh = 38;
             int bx = fx + (fw - bw) / 2;
             int by = fy + (fh - bh) / 2 + 30;
 
-            canvas.DrawFilledRectangle(Color.FromArgb(14, 18, 24), bx, by, bw, bh);
-            canvas.DrawRectangle(Border, bx, by, bw, bh);
-            SmallTextRenderer.DrawCentered(canvas, text, bx, by + 13, bw, color);
+            UiPainter.Shadow(canvas, bx, by, bw, bh, UiMetrics.TileRadius);
+            UiPainter.RoundedPanel(canvas, bx, by, bw, bh, UiMetrics.TileRadius, SystemTheme.SurfaceElevated, color);
+            ModernFontAtlas.DrawTextCentered(canvas, text, bx + 6, by + 11, bw - 12, ModernFontSize.Small, color, SystemTheme.SurfaceElevated);
         }
 
         private static float Abs(float v) => v < 0 ? -v : v;

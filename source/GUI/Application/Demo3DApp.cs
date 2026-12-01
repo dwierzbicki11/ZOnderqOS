@@ -493,11 +493,7 @@ namespace ZonderqOS.GUI.Apps
 
         private static void DrawBtn(Canvas canvas, string text, int x, int y, int w, int h, bool active)
         {
-            Color bg = active ? SystemTheme.SurfaceSelected : SystemTheme.ButtonBackground;
-            Color border = active ? SystemTheme.AccentBorder : SystemTheme.Border;
-            UiPainter.RoundedPanel(canvas, x, y, w, h, UiMetrics.TileRadius, bg, border);
-            ModernFontAtlas.DrawTextCentered(canvas, text, x + 2, y + (h - 14) / 2, w - 4,
-                ModernFontSize.Small, active ? SystemTheme.Accent : SystemTheme.PrimaryText, bg);
+            UiControls.DrawButton(canvas, x, y, w, h, text, active, false, false, false);
         }
     }
 }
