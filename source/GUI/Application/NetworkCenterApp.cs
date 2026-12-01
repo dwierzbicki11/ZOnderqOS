@@ -309,31 +309,31 @@ namespace ZonderqOS.GUI.Apps
             // 4. Diagnostics card (Target input + GW/GITHUB presets + PING + DNS LOOKUP)
             int diagY = cfgY + 116;
             int targetW = Math.Max(140, mainW - 280);
-            if (Hit(mouseX, mouseY, mainX + 12, diagY + 26, targetW, 24))
+            if (Hit(mouseX, mouseY, mainX + 12, diagY + 30, targetW, 24))
             {
                 focusedField = FieldDiagTarget;
                 return;
             }
             int dx = mainX + 20 + targetW;
-            if (Hit(mouseX, mouseY, dx, diagY + 26, 42, 24))
+            if (Hit(mouseX, mouseY, dx, diagY + 30, 42, 24))
             {
                 NetworkDeviceInfo dev = GetSelectedDevice();
                 diagTarget = (dev != null && !string.IsNullOrEmpty(dev.DefaultGateway) && dev.DefaultGateway != "0.0.0.0")
                     ? dev.DefaultGateway : "10.0.2.2";
                 return;
             }
-            if (Hit(mouseX, mouseY, dx + 48, diagY + 26, 62, 24))
+            if (Hit(mouseX, mouseY, dx + 48, diagY + 30, 62, 24))
             {
                 diagTarget = "github.com";
                 return;
             }
-            if (Hit(mouseX, mouseY, dx + 116, diagY + 26, 62, 24))
+            if (Hit(mouseX, mouseY, dx + 116, diagY + 30, 62, 24))
             {
                 focusedField = FieldNone;
                 RunPingAsync();
                 return;
             }
-            if (Hit(mouseX, mouseY, dx + 184, diagY + 26, 76, 24))
+            if (Hit(mouseX, mouseY, dx + 184, diagY + 30, 76, 24))
             {
                 focusedField = FieldNone;
                 RunDnsLookupAsync();
@@ -591,55 +591,59 @@ namespace ZonderqOS.GUI.Apps
             // Right panel: Selected Interface Live Details
             NetworkDeviceInfo dev = GetSelectedDevice();
             bool online = dev != null && dev.DriverSupported && dev.Ready && dev.LinkUp && dev.IpAddress != "0.0.0.0";
-            UiPainter.RoundedPanel(canvas, mainX, mainY, mainW, 176, 6, Panel, online ? Good : Border);
+            Color statusAccent = dev == null ? Warn : (!dev.DriverSupported ? Warn : (online ? Good : Danger));
+            UiComponents.DrawDashboardCard(canvas, mainX, mainY, mainW, 176, "ACTIVE INTERFACE DETAILS", statusAccent);
             if (dev == null)
             {
-                SmallTextRenderer.Draw(canvas, "STATUS: DISCONNECTED (NO ADAPTER DETECTED)", mainX + 12, mainY + 12, Warn);
-                SmallTextRenderer.DrawClipped(canvas, "Supported: Intel E1000E, VirtIO-Net, USB Tethering (RNDIS/CDC-ECM/CDC-NCM)", mainX + 12, mainY + 34, mainW - 24, Muted);
+                ModernFontAtlas.DrawTextClipped(canvas, "DISCONNECTED (NO ADAPTER DETECTED)", mainX + 12, mainY + 34, mainW - 24, ModernFontSize.Body, Warn, Panel);
+                ModernFontAtlas.DrawTextClipped(canvas, "Supported: Intel E1000E, VirtIO-Net, USB Tethering (RNDIS/CDC-ECM/CDC-NCM)", mainX + 12, mainY + 58, mainW - 24, ModernFontSize.Small, Muted, Panel);
             }
             else
             {
+                string badgeText = !dev.DriverSupported ? "NO DRIVER" : (online ? "CONNECTED" : "OFFLINE");
+                UiComponents.DrawStatusBadge(canvas, mainX + mainW - 118, mainY + 5, 108, 19, badgeText, statusAccent);
+
                 string hdr = !dev.DriverSupported
-                    ? ("UNSUPPORTED DRIVER - " + dev.HardwareModel + " [" + dev.VendorDeviceId + "]")
-                    : ((online ? "CONNECTED" : "DISCONNECTED") + " - " + dev.Name + " (" + dev.HardwareModel + ")");
-                SmallTextRenderer.DrawClipped(canvas, hdr, mainX + 12, mainY + 10, mainW - 24,
-                    !dev.DriverSupported ? Warn : (online ? Good : Danger));
+                    ? (dev.HardwareModel + " [" + dev.VendorDeviceId + "]")
+                    : (dev.Name + " - " + dev.HardwareModel);
+                ModernFontAtlas.DrawTextClipped(canvas, hdr, mainX + 12, mainY + 30, mainW - 24,
+                    ModernFontSize.Body, TextColor, Panel);
 
                 int col2X = mainX + mainW / 2;
-                DrawKv(canvas, mainX + 12, mainY + 32, "MAC:", dev.MacAddress, col2X - mainX - 20);
-                DrawKv(canvas, col2X, mainY + 32, "LINK:", dev.DriverSupported ? (dev.LinkUp ? "UP (READY)" : "DOWN") : "NO DRIVER", mainW / 2 - 16);
+                DrawKv(canvas, mainX + 12, mainY + 52, "MAC:", dev.MacAddress, col2X - mainX - 20);
+                DrawKv(canvas, col2X, mainY + 52, "LINK:", dev.DriverSupported ? (dev.LinkUp ? "UP (READY)" : "DOWN") : "NO DRIVER", mainW / 2 - 16);
 
-                DrawKv(canvas, mainX + 12, mainY + 52, "IPv4:", dev.IpAddress, col2X - mainX - 20);
-                DrawKv(canvas, col2X, mainY + 52, "MASK:", dev.SubnetMask, mainW / 2 - 16);
+                DrawKv(canvas, mainX + 12, mainY + 72, "IPv4:", dev.IpAddress, col2X - mainX - 20);
+                DrawKv(canvas, col2X, mainY + 72, "MASK:", dev.SubnetMask, mainW / 2 - 16);
 
-                DrawKv(canvas, mainX + 12, mainY + 72, "GATEWAY:", dev.DefaultGateway, col2X - mainX - 20);
-                DrawKv(canvas, col2X, mainY + 72, "DNS:", dev.DnsServer, mainW / 2 - 16);
+                DrawKv(canvas, mainX + 12, mainY + 92, "GATEWAY:", dev.DefaultGateway, col2X - mainX - 20);
+                DrawKv(canvas, col2X, mainY + 92, "DNS:", dev.DnsServer, mainW / 2 - 16);
 
                 string dhcpTxt = !dev.DriverSupported ? "N/A (PCI card has no bound Cosmos driver)"
                     : (dev.DhcpEnabled
                         ? (dev.DhcpLeaseSeconds > 0 ? ("DHCP Active (" + dev.DhcpRemainingSeconds + "s / " + dev.DhcpLeaseSeconds + "s, srv " + dev.DhcpServer + ")") : "DHCP (No Lease)")
                         : "Static IPv4");
-                DrawKv(canvas, mainX + 12, mainY + 94, "MODE:", dhcpTxt, mainW - 24);
-                DrawKv(canvas, mainX + 12, mainY + 116, "BUS/ID:", dev.PciAddress + " [" + dev.VendorDeviceId + "] " + dev.InterfaceKind, mainW - 24);
+                DrawKv(canvas, mainX + 12, mainY + 114, "MODE:", dhcpTxt, mainW - 24);
+                DrawKv(canvas, mainX + 12, mainY + 134, "BUS/ID:", dev.PciAddress + " [" + dev.VendorDeviceId + "] " + dev.InterfaceKind, mainW - 24);
 
                 string traffic = Network.FormatTrafficCounters(dev.RxPackets, dev.RxBytes, dev.RxErrors, dev.TxPackets, dev.TxBytes, dev.TxErrors);
-                DrawKv(canvas, mainX + 12, mainY + 140, "TRAFFIC:", traffic, mainW - 24);
+                DrawKv(canvas, mainX + 12, mainY + 154, "TRAFFIC:", traffic, mainW - 24);
             }
 
             // Action Bar: Connect / Disconnect / Renew DHCP / Refresh
             int actionY = mainY + 186;
             int btnGap = 8;
             int btnW = (mainW - 3 * btnGap) / 4;
-            DrawBtn(canvas, mainX, actionY, btnW, 28, "CONNECT", Accent);
-            DrawBtn(canvas, mainX + (btnW + btnGap), actionY, btnW, 28, "DISCONNECT", Panel);
-            DrawBtn(canvas, mainX + 2 * (btnW + btnGap), actionY, btnW, 28, "RENEW DHCP", Panel);
-            DrawBtn(canvas, mainX + 3 * (btnW + btnGap), actionY, btnW, 28, "REFRESH (F5)", Panel);
+            UiControls.DrawButton(canvas, mainX, actionY, btnW, 28, "CONNECT", true, false, false, false);
+            UiControls.DrawButton(canvas, mainX + (btnW + btnGap), actionY, btnW, 28, "DISCONNECT", false, false, false, false);
+            UiControls.DrawButton(canvas, mainX + 2 * (btnW + btnGap), actionY, btnW, 28, "RENEW DHCP", false, false, false, false);
+            UiControls.DrawButton(canvas, mainX + 3 * (btnW + btnGap), actionY, btnW, 28, "REFRESH (F5)", false, false, false, false);
 
             // IPv4 Config Card (DHCP / Static Editor + Save)
             int cfgY = mainY + 224;
-            UiPainter.RoundedPanel(canvas, mainX, cfgY, mainW, 108, 6, Panel, Border);
-            DrawBtn(canvas, mainX + 12, cfgY + 8, 170, 24, editUseDhcp ? "MODE: DHCP (AUTO)" : "MODE: STATIC IPv4", Accent);
-            DrawBtn(canvas, mainX + mainW - 144, cfgY + 8, 132, 24, "SAVE CONFIG", Good);
+            UiPainter.RoundedPanel(canvas, mainX, cfgY, mainW, 108, UiMetrics.TileRadius, Panel, Border);
+            UiControls.DrawButton(canvas, mainX + 12, cfgY + 8, 170, 24, editUseDhcp ? "MODE: DHCP (AUTO)" : "MODE: STATIC IPv4", true, false, false, false);
+            UiControls.DrawButton(canvas, mainX + mainW - 144, cfgY + 8, 132, 24, "SAVE CONFIG", true, false, false, false);
 
             int colW = (mainW - 36) / 2;
             DrawInputField(canvas, mainX + 12, cfgY + 42, colW, 24, "IP:", editIp, focusedField == FieldIp, editUseDhcp);
@@ -650,22 +654,22 @@ namespace ZonderqOS.GUI.Apps
             // Diagnostics Card (Ping + DNS Lookup)
             int diagY = cfgY + 116;
             int diagH = Math.Max(78, mainH - (diagY - mainY) - 34);
-            UiPainter.RoundedPanel(canvas, mainX, diagY, mainW, diagH, 6, Panel, Border);
-            SmallTextRenderer.Draw(canvas, "NETWORK DIAGNOSTICS (PING & DNS LOOKUP)", mainX + 12, diagY + 8, Muted);
+            UiComponents.DrawDashboardCard(canvas, mainX, diagY, mainW, diagH, "NETWORK DIAGNOSTICS (PING & DNS LOOKUP)", Accent);
 
             int targetW = Math.Max(140, mainW - 280);
-            DrawInputField(canvas, mainX + 12, diagY + 26, targetW, 24, "HOST:", diagTarget, focusedField == FieldDiagTarget, false);
+            DrawInputField(canvas, mainX + 12, diagY + 30, targetW, 24, "HOST:", diagTarget, focusedField == FieldDiagTarget, false);
             int dx = mainX + 20 + targetW;
-            DrawBtn(canvas, dx, diagY + 26, 42, 24, "GW", Surface);
-            DrawBtn(canvas, dx + 48, diagY + 26, 62, 24, "GITHUB", Surface);
-            DrawBtn(canvas, dx + 116, diagY + 26, 62, 24, "PING", Accent);
-            DrawBtn(canvas, dx + 184, diagY + 26, 76, 24, "DNS", Accent);
-            SmallTextRenderer.DrawClipped(canvas, diagOutput, mainX + 12, diagY + 58, mainW - 24, diagColor);
+            UiControls.DrawButton(canvas, dx, diagY + 30, 42, 24, "GW", false, false, false, false);
+            UiControls.DrawButton(canvas, dx + 48, diagY + 30, 62, 24, "GITHUB", false, false, false, false);
+            UiControls.DrawButton(canvas, dx + 116, diagY + 30, 62, 24, "PING", true, false, false, false);
+            UiControls.DrawButton(canvas, dx + 184, diagY + 30, 76, 24, "DNS", true, false, false, false);
+            ModernFontAtlas.DrawTextClipped(canvas, diagOutput, mainX + 12, diagY + 60, mainW - 24, ModernFontSize.Small, diagColor, Panel);
 
             // Status Bar
             int statusY = Window.Y + Window.Height - 30;
-            UiPainter.RoundedPanel(canvas, mainX, statusY, mainW, 22, 4, Surface, Border);
-            SmallTextRenderer.DrawClipped(canvas, statusLine, mainX + 10, statusY + 6, mainW - 20, statusColor);
+            UiPainter.RoundedPanel(canvas, mainX, statusY, mainW, 22, UiMetrics.ButtonRadius, Panel, Border);
+            UiPainter.RoundedFill(canvas, mainX + 8, statusY + 7, 7, 7, 3, statusColor);
+            ModernFontAtlas.DrawTextClipped(canvas, statusLine, mainX + 20, statusY + 4, mainW - 28, ModernFontSize.Small, statusColor, Panel);
         }
 
         private void GetLayout(out int sideX, out int sideY, out int sideW, out int sideH,

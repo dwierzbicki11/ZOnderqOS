@@ -13,16 +13,16 @@ namespace ZonderqOS.GUI.Apps
 {
     public sealed class SecurityCenterApp : Application
     {
-        private static readonly Color Surface = Color.FromArgb(18, 22, 28);
-        private static readonly Color Panel = Color.FromArgb(26, 33, 42);
-        private static readonly Color PanelHover = Color.FromArgb(38, 48, 62);
-        private static readonly Color Border = Color.FromArgb(52, 66, 84);
-        private static readonly Color TextColor = Color.FromArgb(238, 244, 250);
-        private static readonly Color MutedColor = Color.FromArgb(135, 150, 168);
-        private static readonly Color AccentColor = Color.FromArgb(40, 140, 230);
-        private static readonly Color GreenColor = Color.FromArgb(55, 215, 105);
-        private static readonly Color GoldColor = Color.FromArgb(245, 195, 45);
-        private static readonly Color RedColor = Color.FromArgb(235, 75, 75);
+        private static Color Surface => SystemTheme.WindowBackground;
+        private static Color Panel => SystemTheme.PanelSurface;
+        private static Color PanelHover => SystemTheme.PanelHover;
+        private static Color Border => SystemTheme.Border;
+        private static Color TextColor => SystemTheme.PrimaryText;
+        private static Color MutedColor => SystemTheme.MutedText;
+        private static Color AccentColor => SystemTheme.Accent;
+        private static Color GreenColor => SystemTheme.Success;
+        private static Color GoldColor => SystemTheme.Warning;
+        private static Color RedColor => SystemTheme.Error;
 
         private const int HeaderHeight = 38;
         private const int FooterButtonYOffset = 326;
@@ -385,8 +385,8 @@ namespace ZonderqOS.GUI.Apps
             cachedDashAnomaliesText = "Detected " + anomalies + " system file issues. Check the Integrity tab.";
             cachedDashSafeText = "All " + total + " monitored /etc files are authentic. The firewall is active.";
             cachedIntCardStatus = anomalies == 0
-                ? "✓ " + passed + "/" + total + " files verified (SHA-256)"
-                : "⚠ " + anomalies + " anomalies detected!";
+                ? "OK: " + passed + "/" + total + " files verified (SHA-256)"
+                : "ALERT: " + anomalies + " anomalies detected!";
         }
 
         private void EnsureFirewallCache()
@@ -491,31 +491,33 @@ namespace ZonderqOS.GUI.Apps
             int heroW = ww - 32;
             int heroH = 100;
             Color heroBorder = (!isIntegrityClean) ? RedColor : (!isFirewallActive ? GoldColor : GreenColor);
-            UiPainter.RoundedPanel(canvas, wx + 16, cy + 2, heroW, heroH, 6, Panel, heroBorder);
+            UiPainter.RoundedPanel(canvas, wx + 16, cy + 2, heroW, heroH, UiMetrics.TileRadius, Panel, heroBorder);
+            canvas.DrawFilledRectangle(heroBorder, wx + 26, cy + 3, Math.Max(8, heroW - 20), 2);
 
             // Shield icon/badge
             int badgeX = wx + 32;
-            int badgeY = cy + 18;
+            int badgeY = cy + 20;
             DrawShieldEmblem(canvas, badgeX, badgeY, heroBorder);
 
-            int textX = badgeX + 60;
+            int textX = badgeX + 56;
+            int textMaxW = Math.Max(60, heroW - 86);
             if (!isIntegrityClean)
             {
-                SmallTextRenderer.Draw(canvas, "THREAT OR INTEGRITY VIOLATION DETECTED!", textX, cy + 22, RedColor);
-                SmallTextRenderer.Draw(canvas, cachedDashAnomaliesText, textX, cy + 44, TextColor);
-                SmallTextRenderer.Draw(canvas, "Immediate inspection of SHA-256 checksums and file permissions is recommended.", textX, cy + 64, MutedColor);
+                ModernFontAtlas.DrawTextClipped(canvas, "THREAT OR INTEGRITY VIOLATION DETECTED!", textX, cy + 16, textMaxW, ModernFontSize.Body, RedColor, Panel);
+                ModernFontAtlas.DrawTextClipped(canvas, cachedDashAnomaliesText, textX, cy + 40, textMaxW, ModernFontSize.Small, TextColor, Panel);
+                ModernFontAtlas.DrawTextClipped(canvas, "Inspect SHA-256 checksums and file permissions immediately.", textX, cy + 60, textMaxW, ModernFontSize.Small, MutedColor, Panel);
             }
             else if (!isFirewallActive)
             {
-                SmallTextRenderer.Draw(canvas, "FIREWALL IS DISABLED - TRAFFIC IS UNFILTERED", textX, cy + 22, GoldColor);
-                SmallTextRenderer.Draw(canvas, "System files match the baseline, but the computer is not protected against network attacks.", textX, cy + 44, TextColor);
-                SmallTextRenderer.Draw(canvas, "Enable the firewall below or in the Firewall tab.", textX, cy + 64, MutedColor);
+                ModernFontAtlas.DrawTextClipped(canvas, "FIREWALL IS DISABLED - TRAFFIC IS UNFILTERED", textX, cy + 16, textMaxW, ModernFontSize.Body, GoldColor, Panel);
+                ModernFontAtlas.DrawTextClipped(canvas, "System files match baseline, but network filtering is off.", textX, cy + 40, textMaxW, ModernFontSize.Small, TextColor, Panel);
+                ModernFontAtlas.DrawTextClipped(canvas, "Enable the firewall below or in the Firewall tab.", textX, cy + 60, textMaxW, ModernFontSize.Small, MutedColor, Panel);
             }
             else
             {
-                SmallTextRenderer.Draw(canvas, "SYSTEM IS SECURE AND FULLY PROTECTED", textX, cy + 22, GreenColor);
-                SmallTextRenderer.Draw(canvas, cachedDashSafeText, textX, cy + 44, TextColor);
-                SmallTextRenderer.Draw(canvas, "Brute-force protection: PBKDF2-HMAC-SHA256 (4096 rounds) and AuthenticationGuard.", textX, cy + 64, MutedColor);
+                ModernFontAtlas.DrawTextClipped(canvas, "SYSTEM IS SECURE AND FULLY PROTECTED", textX, cy + 16, textMaxW, ModernFontSize.Body, GreenColor, Panel);
+                ModernFontAtlas.DrawTextClipped(canvas, cachedDashSafeText, textX, cy + 40, textMaxW, ModernFontSize.Small, TextColor, Panel);
+                ModernFontAtlas.DrawTextClipped(canvas, "Brute-force protection: PBKDF2-HMAC-SHA256 & AuthenticationGuard.", textX, cy + 60, textMaxW, ModernFontSize.Small, MutedColor, Panel);
             }
 
             // 4 Telemetry Status Cards
@@ -524,38 +526,35 @@ namespace ZonderqOS.GUI.Apps
             int cardH = 75;
 
             // Card 1: Integrity
-            UiPainter.RoundedPanel(canvas, wx + 16, cardY, cardW, cardH, 4, Panel, Border);
-            SmallTextRenderer.Draw(canvas, "ANTI-TAMPER & INTEGRITY", wx + 26, cardY + 10, GoldColor);
-            SmallTextRenderer.Draw(canvas, cachedIntCardStatus, wx + 26, cardY + 30, isIntegrityClean ? GreenColor : RedColor);
-            SmallTextRenderer.Draw(canvas, "Database: /etc/integrity.db", wx + 26, cardY + 50, MutedColor);
+            UiComponents.DrawDashboardCard(canvas, wx + 16, cardY, cardW, cardH, "ANTI-TAMPER & INTEGRITY", isIntegrityClean ? GreenColor : RedColor);
+            ModernFontAtlas.DrawTextClipped(canvas, cachedIntCardStatus, wx + 26, cardY + 32, cardW - 20, ModernFontSize.Small, isIntegrityClean ? GreenColor : RedColor, Panel);
+            ModernFontAtlas.DrawTextClipped(canvas, "Database: /etc/integrity.db", wx + 26, cardY + 52, cardW - 20, ModernFontSize.Small, MutedColor, Panel);
 
             // Card 2: Firewall
-            UiPainter.RoundedPanel(canvas, wx + 16 + cardW + 18, cardY, cardW, cardH, 4, Panel, Border);
-            SmallTextRenderer.Draw(canvas, "FIREWALL (FIREWALL)", wx + 26 + cardW + 18, cardY + 10, AccentColor);
-            SmallTextRenderer.Draw(canvas, cachedFwCardStatus, wx + 26 + cardW + 18, cardY + 30, isFirewallActive ? GreenColor : GoldColor);
-            SmallTextRenderer.Draw(canvas, cachedFwLastBlockText, wx + 26 + cardW + 18, cardY + 50, MutedColor);
+            int col2X = wx + 16 + cardW + 18;
+            UiComponents.DrawDashboardCard(canvas, col2X, cardY, cardW, cardH, "PACKET FIREWALL", isFirewallActive ? AccentColor : GoldColor);
+            ModernFontAtlas.DrawTextClipped(canvas, cachedFwCardStatus, col2X + 10, cardY + 32, cardW - 20, ModernFontSize.Small, isFirewallActive ? GreenColor : GoldColor, Panel);
+            ModernFontAtlas.DrawTextClipped(canvas, cachedFwLastBlockText, col2X + 10, cardY + 52, cardW - 20, ModernFontSize.Small, MutedColor, Panel);
 
             // Card 3: Auth Security
             int row2Y = cardY + cardH + 10;
-            UiPainter.RoundedPanel(canvas, wx + 16, row2Y, cardW, cardH, 4, Panel, Border);
-            SmallTextRenderer.Draw(canvas, "ACCOUNT AND LOGIN PROTECTION", wx + 26, row2Y + 10, GreenColor);
-            SmallTextRenderer.Draw(canvas, "✓ AuthenticationGuard throttling active", wx + 26, row2Y + 30, TextColor);
-            SmallTextRenderer.Draw(canvas, "Password policy: minimum 8 characters, a digit and a letter", wx + 26, row2Y + 50, MutedColor);
+            UiComponents.DrawDashboardCard(canvas, wx + 16, row2Y, cardW, cardH, "ACCOUNT & LOGIN PROTECTION", GreenColor);
+            ModernFontAtlas.DrawTextClipped(canvas, "OK: AuthenticationGuard throttling active", wx + 26, row2Y + 32, cardW - 20, ModernFontSize.Small, TextColor, Panel);
+            ModernFontAtlas.DrawTextClipped(canvas, "Policy: min 8 chars, digit and letter", wx + 26, row2Y + 52, cardW - 20, ModernFontSize.Small, MutedColor, Panel);
 
             // Card 4: Audit Logs
-            UiPainter.RoundedPanel(canvas, wx + 16 + cardW + 18, row2Y, cardW, cardH, 4, Panel, Border);
-            SmallTextRenderer.Draw(canvas, "EVENT LOG (AUDIT)", wx + 26 + cardW + 18, row2Y + 10, AccentColor);
-            SmallTextRenderer.Draw(canvas, GetLastLogShort(), wx + 26 + cardW + 18, row2Y + 30, TextColor);
-            SmallTextRenderer.Draw(canvas, "File: /var/log/auth.log", wx + 26 + cardW + 18, row2Y + 50, MutedColor);
+            UiComponents.DrawDashboardCard(canvas, col2X, row2Y, cardW, cardH, "EVENT LOG (AUDIT)", AccentColor);
+            ModernFontAtlas.DrawTextClipped(canvas, GetLastLogShort(), col2X + 10, row2Y + 32, cardW - 20, ModernFontSize.Small, TextColor, Panel);
+            ModernFontAtlas.DrawTextClipped(canvas, "File: /var/log/auth.log", col2X + 10, row2Y + 52, cardW - 20, ModernFontSize.Small, MutedColor, Panel);
 
             // Bottom Action Buttons
             int btnY = cy + 280;
-            DrawButton(canvas, "🔍 Quick Scan", wx + 16, btnY, 170, 30, PanelHover);
-            DrawButton(canvas, "🧱 Toggle Firewall", wx + 196, btnY, 170, 30, isFirewallActive ? PanelHover : AccentColor);
-            DrawButton(canvas, "↺ Refresh Data", wx + 376, btnY, 150, 30, PanelHover);
+            UiControls.DrawButton(canvas, wx + 16, btnY, 170, 30, "Quick Scan", true, false, false, false);
+            UiControls.DrawButton(canvas, wx + 196, btnY, 170, 30, "Toggle Firewall", !isFirewallActive, false, false, false);
+            UiControls.DrawButton(canvas, wx + 376, btnY, 150, 30, "Refresh Data", false, false, false, false);
 
             // Status message
-            SmallTextRenderer.Draw(canvas, GetStatusLine(), wx + 20, btnY + 42, MutedColor);
+            ModernFontAtlas.DrawTextClipped(canvas, GetStatusLine(), wx + 20, btnY + 39, ww - 40, ModernFontSize.Small, MutedColor, Surface);
         }
 
         private void DrawShieldEmblem(Canvas canvas, int x, int y, Color color)
@@ -605,13 +604,13 @@ namespace ZonderqOS.GUI.Apps
                 SmallTextRenderer.Draw(canvas, r.Path, wx + 26, rowY + 4, TextColor);
                 SmallTextRenderer.DrawInt(canvas, r.CurrentPerms, wx + 210, rowY + 4, TextColor);
 
-                string st = "✓ MATCH";
+                string st = "MATCH";
                 Color stCol = GreenColor;
-                if (r.Status == IntegrityStatus.Modified) { st = "⚠ MODIFIED"; stCol = RedColor; }
-                else if (r.Status == IntegrityStatus.Missing) { st = "✕ FILE MISSING"; stCol = RedColor; }
-                else if (r.Status == IntegrityStatus.PermissionMismatch) { st = "⚠ INVALID CHMOD"; stCol = GoldColor; }
+                if (r.Status == IntegrityStatus.Modified) { st = "MODIFIED"; stCol = RedColor; }
+                else if (r.Status == IntegrityStatus.Missing) { st = "MISSING"; stCol = RedColor; }
+                else if (r.Status == IntegrityStatus.PermissionMismatch) { st = "CHMOD ERR"; stCol = GoldColor; }
 
-                SmallTextRenderer.Draw(canvas, st, wx + 270, rowY + 4, stCol);
+                UiComponents.DrawStatusBadge(canvas, wx + 266, rowY + 1, 98, 19, st, stCol);
 
                 if (!string.IsNullOrEmpty(r.CurrentHash) && r.CurrentHash.Length >= 16)
                 {
@@ -623,16 +622,16 @@ namespace ZonderqOS.GUI.Apps
                     SmallTextRenderer.Draw(canvas, "---", wx + 380, rowY + 4, MutedColor);
                 }
 
-                canvas.DrawLine(Color.FromArgb(36, 46, 58), wx + 20, rowY + rowH - 2, wx + panelW + 10, rowY + rowH - 2);
+                canvas.DrawLine(Border, wx + 20, rowY + rowH - 2, wx + panelW + 10, rowY + rowH - 2);
                 rowY += rowH;
             }
 
             // Buttons
             int btnY = cy + 280;
-            DrawButton(canvas, "🔍 Scan All", wx + 16, btnY, 170, 30, AccentColor);
-            DrawButton(canvas, "💾 Update Baseline", wx + 196, btnY, 210, 30, PanelHover);
+            UiControls.DrawButton(canvas, wx + 16, btnY, 170, 30, "Scan All", true, false, false, false);
+            UiControls.DrawButton(canvas, wx + 196, btnY, 210, 30, "Update Baseline", false, false, false, false);
 
-            SmallTextRenderer.Draw(canvas, GetStatusLine(), wx + 20, btnY + 42, MutedColor);
+            ModernFontAtlas.DrawTextClipped(canvas, GetStatusLine(), wx + 20, btnY + 39, ww - 40, ModernFontSize.Small, MutedColor, Surface);
         }
 
         // =========================================================================
@@ -703,16 +702,13 @@ namespace ZonderqOS.GUI.Apps
 
             // Buttons
             int btnY = cy + 280;
-            DrawButton(canvas, "↺ Restore Defaults", wx + 16, btnY, 200, 30, PanelHover);
-            SmallTextRenderer.Draw(canvas, GetStatusLine(), wx + 20, btnY + 42, MutedColor);
+            UiControls.DrawButton(canvas, wx + 16, btnY, 200, 30, "Restore Defaults", false, false, false, false);
+            ModernFontAtlas.DrawTextClipped(canvas, GetStatusLine(), wx + 20, btnY + 39, ww - 40, ModernFontSize.Small, MutedColor, Surface);
         }
 
         private void DrawModeBtn(Canvas canvas, string text, int x, int y, int w, int h, bool active)
         {
-            Color fill = active ? AccentColor : Surface;
-            Color bdr = active ? AccentColor : Border;
-            UiPainter.RoundedPanel(canvas, x, y, w, h, 3, fill, bdr);
-            SmallTextRenderer.DrawCentered(canvas, text, x, y + 6, w, active ? Color.White : TextColor);
+            UiControls.DrawButton(canvas, x, y, w, h, text, active, false, false, false);
         }
 
         // =========================================================================
@@ -748,8 +744,8 @@ namespace ZonderqOS.GUI.Apps
             }
 
             int btnY = cy + 280;
-            DrawButton(canvas, "↺ Refresh Logs", wx + 16, btnY, 150, 30, AccentColor);
-            SmallTextRenderer.Draw(canvas, GetStatusLine(), wx + 20, btnY + 42, MutedColor);
+            UiControls.DrawButton(canvas, wx + 16, btnY, 150, 30, "Refresh Logs", true, false, false, false);
+            ModernFontAtlas.DrawTextClipped(canvas, GetStatusLine(), wx + 20, btnY + 39, ww - 40, ModernFontSize.Small, MutedColor, Surface);
         }
 
         private static bool IsRootSession() =>

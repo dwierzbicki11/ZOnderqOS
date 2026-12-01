@@ -1,6 +1,7 @@
 using System.Drawing;
 using Cosmos.Kernel.System.Graphics;
 using ZonderqOS.GUI;
+using ZonderqOS.GUI.Icons;
 
 namespace ZonderqOS.GUI.Apps
 {
@@ -9,13 +10,14 @@ namespace ZonderqOS.GUI.Apps
     /// </summary>
     public sealed class NetworkAdvancedApp : Application
     {
-        private static readonly Color Surface = Color.FromArgb(20, 24, 30);
-        private static readonly Color TextColor = Color.FromArgb(235, 240, 245);
-        private static readonly Color Muted = Color.FromArgb(145, 160, 178);
+        private static Color Surface => SystemTheme.WindowBackground;
+        private static Color Panel => SystemTheme.PanelSurface;
+        private static Color TextColor => SystemTheme.PrimaryText;
+        private static Color Muted => SystemTheme.MutedText;
 
         public NetworkAdvancedApp(int x, int y) : base("Network Diagnostics")
         {
-            Window = new Window(x, y, 540, 220, "Network Diagnostics");
+            Window = new Window(x, y, 560, 248, "Network Diagnostics");
             Window.CloseAction = Close;
         }
 
@@ -32,14 +34,28 @@ namespace ZonderqOS.GUI.Apps
 
             base.Render(canvas);
             int wx = Window.X;
-            int wy = Window.Y + 34;
-            canvas.DrawFilledRectangle(Surface, wx + 1, wy, Window.Width - 2, Window.Height - 35);
+            int wy = Window.Y + 38;
+            int ww = Window.Width;
+            int wh = Window.Height - 39;
+            canvas.DrawFilledRectangle(Surface, wx + 1, wy, ww - 2, wh);
 
-            SmallTextRenderer.Draw(canvas, "Use Network Center or terminal commands:", wx + 20, wy + 20, TextColor);
-            SmallTextRenderer.Draw(canvas, "  net info / net dhcp / ip info / ping <host>", wx + 20, wy + 48, Muted);
-            SmallTextRenderer.Draw(canvas, "  dns <domain> / httpget <https://url>", wx + 20, wy + 72, Muted);
-            SmallTextRenderer.Draw(canvas, "  zupdate check / zupdate ota-download / zupdate install", wx + 20, wy + 96, Muted);
-            SmallTextRenderer.Draw(canvas, Network.IsReady ? "STATUS: ONLINE" : "STATUS: OFFLINE", wx + 20, wy + 132, TextColor);
+            UiComponents.DrawAppBanner(canvas, wx + 14, wy + 10, ww - 28, 52,
+                IconType.Network, "Network Diagnostics",
+                "CLI reference and live link status", SystemTheme.Accent);
+
+            UiComponents.DrawDashboardCard(canvas, wx + 14, wy + 70, ww - 28, wh - 84,
+                "TERMINAL COMMANDS", SystemTheme.Accent);
+
+            ModernFontAtlas.DrawTextClipped(canvas, "net info / net dhcp / ip info / ping <host>",
+                wx + 26, wy + 104, ww - 52, ModernFontSize.Small, TextColor, Panel);
+            ModernFontAtlas.DrawTextClipped(canvas, "dns <domain> / httpget <https://url>",
+                wx + 26, wy + 124, ww - 52, ModernFontSize.Small, Muted, Panel);
+            ModernFontAtlas.DrawTextClipped(canvas, "zupdate check / zupdate ota-download / zupdate install",
+                wx + 26, wy + 144, ww - 52, ModernFontSize.Small, Muted, Panel);
+
+            UiComponents.DrawStatusBadge(canvas, wx + 26, wy + 172, 134, 24,
+                Network.IsReady ? "STATUS: ONLINE" : "STATUS: OFFLINE",
+                Network.IsReady ? SystemTheme.Success : SystemTheme.Warning);
         }
     }
 }
