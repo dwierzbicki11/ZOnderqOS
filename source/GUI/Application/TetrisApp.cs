@@ -488,10 +488,9 @@ namespace ZonderqOS.GUI.Apps
             int sideW = contentWidth - (sideX - contentX) - 10;
 
             // Next Piece Box
-            SmallTextRenderer.Draw(canvas, "NEXT", sideX, sideY, MutedColor);
-            int previewBoxY = sideY + 16;
-            canvas.DrawFilledRectangle(HeaderPanel, sideX, previewBoxY, 80, 80);
-            canvas.DrawFilledRectangle(Border, sideX, previewBoxY, 80, 80);
+            ModernFontAtlas.DrawText(canvas, "NEXT", sideX, sideY, ModernFontSize.Small, SystemTheme.MutedText, Surface);
+            int previewBoxY = sideY + 18;
+            UiPainter.RoundedPanel(canvas, sideX, previewBoxY, 80, 80, UiMetrics.TileRadius, SystemTheme.PanelSurface, SystemTheme.Border);
 
             if (nextPiece >= 0 && nextPiece < 7)
             {
@@ -506,22 +505,21 @@ namespace ZonderqOS.GUI.Apps
                 }
             }
 
-            // Score
-            int statsY = previewBoxY + 95;
-            SmallTextRenderer.Draw(canvas, "SCORE", sideX, statsY, MutedColor);
-            SmallTextRenderer.DrawUInt(canvas, score, sideX, statsY + 14, AccentColor);
+            // Score Card
+            int statsY = previewBoxY + 90;
+            UiPainter.RoundedPanel(canvas, sideX, statsY, Math.Max(80, sideW), 104, UiMetrics.TileRadius, SystemTheme.PanelSurface, SystemTheme.Border);
+            SmallTextRenderer.Draw(canvas, "SCORE", sideX + 8, statsY + 8, SystemTheme.MutedText);
+            SmallTextRenderer.DrawUInt(canvas, score, sideX + 8, statsY + 21, SystemTheme.Accent);
 
-            // Lines
-            SmallTextRenderer.Draw(canvas, "LINES", sideX, statsY + 36, MutedColor);
-            SmallTextRenderer.DrawUInt(canvas, linesCleared, sideX, statsY + 50, TextColor);
+            SmallTextRenderer.Draw(canvas, "LINES", sideX + 8, statsY + 40, SystemTheme.MutedText);
+            SmallTextRenderer.DrawUInt(canvas, linesCleared, sideX + 8, statsY + 53, SystemTheme.PrimaryText);
 
-            // Level
-            SmallTextRenderer.Draw(canvas, "LEVEL", sideX, statsY + 72, MutedColor);
-            SmallTextRenderer.DrawUInt(canvas, level, sideX, statsY + 86, Color.FromArgb(240, 210, 50));
+            SmallTextRenderer.Draw(canvas, "LEVEL", sideX + 8, statsY + 72, SystemTheme.MutedText);
+            SmallTextRenderer.DrawUInt(canvas, level, sideX + 8, statsY + 85, SystemTheme.Warning);
 
             // Controls legend
-            int controlsY = statsY + 118;
-            SmallTextRenderer.Draw(canvas, "CONTROLS", sideX, controlsY, MutedColor);
+            int controlsY = statsY + 114;
+            SmallTextRenderer.Draw(canvas, "CONTROLS", sideX, controlsY, SystemTheme.MutedText);
             SmallTextRenderer.Draw(canvas, "< > - Move", sideX, controlsY + 14, TextColor);
             SmallTextRenderer.Draw(canvas, "^   - Rotate", sideX, controlsY + 26, TextColor);
             SmallTextRenderer.Draw(canvas, "v   - Drop", sideX, controlsY + 38, TextColor);
@@ -531,15 +529,15 @@ namespace ZonderqOS.GUI.Apps
             // Overlay message for Ready / GameOver / Paused
             if (status == GameStatus.Ready)
             {
-                RenderCenterPrompt(canvas, gridX, gridY, "SPACE: START", AccentColor);
+                RenderCenterPrompt(canvas, gridX, gridY, "SPACE: START", SystemTheme.Accent);
             }
             else if (status == GameStatus.GameOver)
             {
-                RenderCenterPrompt(canvas, gridX, gridY, "GAME OVER!", Color.FromArgb(240, 70, 70));
+                RenderCenterPrompt(canvas, gridX, gridY, "GAME OVER!", SystemTheme.Error);
             }
             else if (status == GameStatus.Paused)
             {
-                RenderCenterPrompt(canvas, gridX, gridY, "PAUSED", Color.FromArgb(240, 200, 50));
+                RenderCenterPrompt(canvas, gridX, gridY, "PAUSED", SystemTheme.Warning);
             }
         }
 
@@ -548,13 +546,13 @@ namespace ZonderqOS.GUI.Apps
             int bw = BoardCols * CellSize;
             int bh = BoardRows * CellSize;
             int px = gx + 10;
-            int py = gy + bh / 2 - 20;
+            int py = gy + bh / 2 - 22;
             int pw = bw - 20;
-            int ph = 40;
+            int ph = 44;
 
-            canvas.DrawFilledRectangle(Color.FromArgb(10, 14, 18), px, py, pw, ph);
-            canvas.DrawFilledRectangle(Border, px, py, pw, ph);
-            SmallTextRenderer.DrawCentered(canvas, text, px, py + 14, pw, color);
+            UiPainter.Shadow(canvas, px, py, pw, ph, UiMetrics.TileRadius);
+            UiPainter.RoundedPanel(canvas, px, py, pw, ph, UiMetrics.TileRadius, SystemTheme.SurfaceElevated, color);
+            ModernFontAtlas.DrawTextCentered(canvas, text, px + 4, py + 14, pw - 8, ModernFontSize.Body, color, SystemTheme.SurfaceElevated);
         }
     }
 }

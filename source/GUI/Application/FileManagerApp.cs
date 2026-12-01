@@ -41,9 +41,10 @@ namespace ZonderqOS.GUI.Apps
         private int dialogMode;
         private string dialogName = "";
 
-        // Extended Beta Sprint 2 state: list/grid view, sorting, Back/Forward history,
-        // rename/delete/properties target metadata.
+        // Extended Beta Sprint 2 & V4 state: Grid/List/Details views, sorting, Back/Forward history,
+        // breadcrumbs cache, transfer progress overlay, and rename/delete/properties target metadata.
         private bool listViewMode;
+        private FileManagerViewMode viewMode = FileManagerViewMode.Grid;
         private int sortMode; // 0 = Name, 1 = Size, 2 = Type
         private readonly List<string> backHistory = new List<string>(32);
         private readonly List<string> forwardHistory = new List<string>(32);
@@ -54,8 +55,26 @@ namespace ZonderqOS.GUI.Apps
         private string propertiesSummaryLine3 = "";
         private string propertiesSummaryLine4 = "";
 
+        // V4 Copy/Move progress overlay state
+        private bool transferOverlayVisible;
+        private string transferTitle = "";
+        private string transferDetail = "";
+        private int transferPercent;
+
+        // V4 Zero-allocation interactive breadcrumb layout cache
+        private readonly BreadcrumbSegment[] breadcrumbRaw = new BreadcrumbSegment[FileManagerBreadcrumbs.MaxSegments];
+        private readonly BreadcrumbSegment[] breadcrumbVisible = new BreadcrumbSegment[FileManagerBreadcrumbs.MaxSegments];
+        private readonly int[] breadcrumbX = new int[FileManagerBreadcrumbs.MaxSegments];
+        private readonly int[] breadcrumbW = new int[FileManagerBreadcrumbs.MaxSegments];
+        private int breadcrumbVisibleCount;
+        private string cachedBreadcrumbPath = "";
+        private int cachedBreadcrumbWidth = -1;
+
         internal const int ListHeaderHeight = 24;
         internal const int ListRowHeight = 26;
+        internal const int ListRowHeightV4 = 38;
+        internal const int DetailsHeaderHeightV4 = 30;
+        internal const int DetailsRowHeightV4 = 30;
 
         internal const int ToolbarTop = 4;
         internal const int ToolbarHeight = 40;
@@ -148,7 +167,7 @@ namespace ZonderqOS.GUI.Apps
             nanoLauncher = openFile;
             ZonderqOS.Storage.VolumeMountEngine.EnsureClipboardHooksBound();
             currentPath = ResolveSessionHome();
-            Window = new Window(x, y, 820, 520, "ZonderqOS File Manager");
+            Window = new Window(x, y, 1240, 680, "ZonderqOS File Manager");
             Window.CloseAction = Close;
             // The first frame may be rendered before Update() runs.
             // Initialize the client to the already-constrained Window size,
@@ -441,6 +460,34 @@ namespace ZonderqOS.GUI.Apps
                 return;
             }
 
+            int gridLeft = SidebarWidthForView + 8;
+            int cmdOffset = FileManagerViewLayout.GetCommandBarOffset(GridWidthForView, GridHeightForView);
+            if (cmdOffset > 0 && x >= gridLeft && y >= ContentTop && y < ContentTop + FileManagerViewLayout.CommandBarHeightV4)
+            {
+                ResetClickSequence();
+                HandleCommandBarClick(x - gridLeft, y - ContentTop);
+                return;
+            }
+
+            FileManagerInspectorMetrics inspector = FileManagerViewLayout.ComputeInspector(
+                gridLeft, GridWidthForView, view.Width, view.Height);
+            if (inspector.Visible && x >= inspector.X && y >= ContentTop + cmdOffset)
+            {
+                ResetClickSequence();
+                HandleInspectorClick(x - inspector.X, y - (ContentTop + cmdOffset));
+                return;
+            }
+
+            if (viewMode == FileManagerViewMode.Details && x >= gridLeft &&
+                x < gridLeft + inspector.ContentWidth &&
+                y >= ContentTop + cmdOffset &&
+                y < ContentTop + cmdOffset + DetailsHeaderHeightV4)
+            {
+                ResetClickSequence();
+                HandleDetailsHeaderClick(x - gridLeft, inspector.ContentWidth);
+                return;
+            }
+
             int index = HitEntryIndex(x, y);
             if (index < 0 || index >= entries.Count)
             {
@@ -501,26 +548,59 @@ namespace ZonderqOS.GUI.Apps
             if (relativeX < 0 || relativeX >= GridWidthForView ||
                 relativeY < 0 || relativeY >= GridHeightForView)
                 return -1;
+
+            int cmdOffset = FileManagerViewLayout.GetCommandBarOffset(GridWidthForView, GridHeightForView);
+            FileManagerInspectorMetrics inspector = FileManagerViewLayout.ComputeInspector(
+                gridLeft, GridWidthForView, view.Width, view.Height);
+            int activeContentW = inspector.Visible ? inspector.ContentWidth : GridWidthForView;
+            if (relativeX >= activeContentW)
+                return -1;
+
+            int filesRelY = relativeY - cmdOffset;
+            int filesHeight = GridHeightForView - cmdOffset;
+            if (filesRelY < 0 || filesHeight < MinPartialTileHeight)
+                return -1;
+
+            if (viewMode == FileManagerViewMode.Details)
+            {
+                if (filesRelY < DetailsHeaderHeightV4)
+                    return -1;
+                int detRow = (filesRelY - DetailsHeaderHeightV4) / DetailsRowHeightV4;
+                int maxDetRows = Math.Max(1, (filesHeight - DetailsHeaderHeightV4) / DetailsRowHeightV4);
+                if (detRow < 0 || detRow >= maxDetRows)
+                    return -1;
+                long detIndex = (long)scrollIndex + detRow;
+                return detIndex >= 0 && detIndex < entries.Count ? (int)detIndex : -1;
+            }
             if (listViewMode)
             {
-                if (relativeY < ListHeaderHeight)
+                int rowH = filesHeight >= 140 ? ListRowHeightV4 : ListRowHeight;
+                int hdrH = filesHeight >= 140 ? 6 : ListHeaderHeight;
+                if (filesRelY < hdrH)
                     return -1;
-                int listRow = (relativeY - ListHeaderHeight) / ListRowHeight;
-                int maxListRows = Math.Max(1, (GridHeightForView - ListHeaderHeight) / ListRowHeight);
+                int listRow = (filesRelY - hdrH) / rowH;
+                int maxListRows = Math.Max(1, (filesHeight - hdrH) / rowH);
                 if (listRow < 0 || listRow >= maxListRows)
                     return -1;
                 long listIndex = (long)scrollIndex + listRow;
                 return listIndex >= 0 && listIndex < entries.Count ? (int)listIndex : -1;
             }
+
+            columns = Math.Max(1, (activeContentW + TileGap) / strideX);
             int col = relativeX / strideX;
-            int row = relativeY / strideY;
+            int row = filesRelY / strideY;
             // Grid() paints only rows that have >=40px of space. Any
             // smaller trailing fragment is deliberately noninteractive.
             int visibleRows = GridRowsForView;
+            if (cmdOffset > 0)
+            {
+                visibleRows = Math.Min(visibleRows,
+                    (int)Math.Max(1L, ((long)filesHeight + TileHeight + TileGap - MinPartialTileHeight) / strideY));
+            }
 
             if (col < 0 || col >= columns || row < 0 || row >= visibleRows)
                 return -1;
-            if (relativeX % strideX >= TileWidth || relativeY % strideY >= TileHeight)
+            if (relativeX % strideX >= TileWidth || filesRelY % strideY >= TileHeight)
                 return -1;
 
             // Hit testing must use the same bounded tile index as rendering.
@@ -1049,6 +1129,21 @@ namespace ZonderqOS.GUI.Apps
                     GoForward();
                     return;
                 }
+                if (key.Key == ConsoleKeyEx.D1)
+                {
+                    SetViewMode(FileManagerViewMode.Grid);
+                    return;
+                }
+                if (key.Key == ConsoleKeyEx.D2)
+                {
+                    SetViewMode(FileManagerViewMode.List);
+                    return;
+                }
+                if (key.Key == ConsoleKeyEx.D3)
+                {
+                    SetViewMode(FileManagerViewMode.Details);
+                    return;
+                }
             }
 
             if (HandleAltNavigationShortcut(key))
@@ -1186,6 +1281,18 @@ namespace ZonderqOS.GUI.Apps
                 return;
             }
 
+            if (key.Key == ConsoleKeyEx.F7)
+            {
+                BeginCreate(2);
+                return;
+            }
+
+            if (key.Key == ConsoleKeyEx.F8)
+            {
+                BeginCreate(1);
+                return;
+            }
+
             if (key.Key == ConsoleKeyEx.Delete)
             {
                 BeginDeleteSelected();
@@ -1286,16 +1393,22 @@ namespace ZonderqOS.GUI.Apps
                 return;
             }
             string destinationPath = null;
+            bool wasCut = FileClipboard.IsCut;
+            string sourceName = FileClipboard.DisplayName;
+            transferOverlayVisible = true;
+            transferTitle = (wasCut ? "Moving " : "Copying ") + (sourceName ?? "item");
+            transferDetail = "Destination: " + currentPath;
+            transferPercent = 0;
             FileClipboard.ProgressCallback = (copied, total, pct) =>
             {
-                status = "Copying: " + pct + "% (" + FormatFileBytes(copied) + " / " + FormatFileBytes(total) + ")";
+                transferPercent = UiChartMath.ClampPercent(pct);
+                transferDetail = FormatFileBytes(copied) + " / " + FormatFileBytes(total) + " -> " + currentPath;
+                status = (wasCut ? "Moving: " : "Copying: ") + pct + "% (" + FormatFileBytes(copied) + " / " + FormatFileBytes(total) + ")";
             };
             try
             {
                 string error;
-                bool wasCut = FileClipboard.IsCut;
-                string sourceName = FileClipboard.DisplayName;
-    
+
                 if (!FileClipboard.TryPaste(currentPath, out destinationPath, out error))
                 {
                     status = "Paste error: " + (string.IsNullOrEmpty(error) ? "unknown error" : error);
@@ -1306,11 +1419,11 @@ namespace ZonderqOS.GUI.Apps
                         RefreshKeepStatus();
                     return;
                 }
-    
+
                 string targetName = Path.GetFileName((destinationPath ?? "").TrimEnd('/', '\\'));
                 if (string.IsNullOrEmpty(targetName))
                     targetName = sourceName;
-    
+
                 status = (wasCut ? "Moved: " : "Pasted: ") + targetName;
                 RefreshKeepStatus();
             }
@@ -1327,6 +1440,7 @@ namespace ZonderqOS.GUI.Apps
             finally
             {
                 FileClipboard.ProgressCallback = null;
+                transferOverlayVisible = false;
             }
 
         }
@@ -2404,6 +2518,8 @@ namespace ZonderqOS.GUI.Apps
         public int DialogMode { get { return dialogMode; } }
         public string DialogName { get { return dialogName; } }
         public bool IsListViewMode { get { return listViewMode; } }
+        public FileManagerViewMode ViewMode { get { return viewMode; } }
+        public string ViewModeLabel { get { return FileManagerViewLayout.GetLabel(viewMode); } }
         public int SortMode { get { return sortMode; } }
         public string SortModeLabel { get { return sortMode == 1 ? "SIZE" : (sortMode == 2 ? "TYPE" : "NAME"); } }
         public bool CanGoBack { get { return backHistory.Count > 0; } }
@@ -2413,21 +2529,69 @@ namespace ZonderqOS.GUI.Apps
         public string PropertiesLine2 { get { return propertiesSummaryLine2; } }
         public string PropertiesLine3 { get { return propertiesSummaryLine3; } }
         public string PropertiesLine4 { get { return propertiesSummaryLine4; } }
+        public bool IsTransferOverlayVisible { get { return transferOverlayVisible; } }
+        public string TransferTitle { get { return transferTitle; } }
+        public string TransferDetail { get { return transferDetail; } }
+        public int TransferPercent { get { return transferPercent; } }
+
+        internal BreadcrumbSegment[] VisibleBreadcrumbs { get { return breadcrumbVisible; } }
+        internal int[] VisibleBreadcrumbX { get { return breadcrumbX; } }
+        internal int[] VisibleBreadcrumbW { get { return breadcrumbW; } }
+        internal int VisibleBreadcrumbCount { get { return breadcrumbVisibleCount; } }
+
+        internal void EnsureBreadcrumbs(int availableWidth)
+        {
+            string path = currentPath ?? "/";
+            if (availableWidth == cachedBreadcrumbWidth &&
+                string.Equals(path, cachedBreadcrumbPath, StringComparison.Ordinal))
+                return;
+
+            cachedBreadcrumbPath = path;
+            cachedBreadcrumbWidth = availableWidth;
+            int rawCount = FileManagerBreadcrumbs.BuildSegments(path, breadcrumbRaw);
+            breadcrumbVisibleCount = FileManagerBreadcrumbs.ComputeVisibleLayout(
+                breadcrumbRaw, rawCount, availableWidth, 7, 10, 14,
+                breadcrumbVisible, breadcrumbX, breadcrumbW);
+        }
+
+        internal void CountEntryKinds(out int folderCount, out int fileCount)
+        {
+            folderCount = 0;
+            fileCount = 0;
+            for (int i = 0; i < entries.Count; i++)
+            {
+                if (entries[i].IsDirectory)
+                    folderCount++;
+                else
+                    fileCount++;
+            }
+        }
+
+        public void SetViewMode(FileManagerViewMode mode)
+        {
+            viewMode = mode;
+            listViewMode = mode != FileManagerViewMode.Grid;
+            scrollIndex = 0;
+            EnsureSelectionVisible();
+            status = "View: " + FileManagerViewLayout.GetLabel(viewMode);
+        }
 
         public void ToggleViewMode()
         {
-            listViewMode = !listViewMode;
-            scrollIndex = 0;
-            EnsureSelectionVisible();
-            status = listViewMode ? "View: List" : "View: Grid";
+            SetViewMode(FileManagerViewLayout.Next(viewMode));
+        }
+
+        public void SetSortMode(int mode)
+        {
+            sortMode = ((mode % 3) + 3) % 3;
+            Sort(cachedEntries);
+            ApplySearchFilter();
+            status = "Sorted by: " + SortModeLabel;
         }
 
         public void CycleSortMode()
         {
-            sortMode = (sortMode + 1) % 3;
-            Sort(cachedEntries);
-            ApplySearchFilter();
-            status = "Sorted by: " + SortModeLabel;
+            SetSortMode((sortMode + 1) % 3);
         }
 
         private void RecordNavigationHistory(string previousPath, string newPath)
@@ -2805,28 +2969,194 @@ namespace ZonderqOS.GUI.Apps
 
         internal bool HandleToolbarPathBarChips(int x)
         {
-            if (view.Width < 560)
+            if (view.Width < 308)
                 return false;
 
-            int rightEdge = view.Width - 12;
-            // Right-to-left chips inside the path bar:
-            // [PROP:44] [DEL:36] [REN:36] [SORT:68] [VIEW:44] [>:24] [<:24]
-            int propX = rightEdge - 44;
-            int delX = propX - 40;
-            int renX = delX - 40;
-            int sortX = renX - 72;
-            int viewX = sortX - 48;
-            int fwdX = viewX - 28;
-            int backX = fwdX - 28;
+            int pathX = 180;
+            int pathW = view.Width - 188;
+            bool showSearchField = view.Width >= 520;
+            int searchW = showSearchField ? Math.Min(230, Math.Max(148, pathW / 3)) : 0;
+            int crumbAreaW = showSearchField ? Math.Max(60, pathW - searchW - 8) : pathW;
 
-            if (x >= propX && x < propX + 44) { ShowSelectedProperties(); return true; }
-            if (x >= delX && x < delX + 36) { BeginDeleteSelected(); return true; }
-            if (x >= renX && x < renX + 36) { BeginRenameSelected(); return true; }
-            if (x >= sortX && x < sortX + 68) { CycleSortMode(); return true; }
-            if (x >= viewX && x < viewX + 44) { ToggleViewMode(); return true; }
-            if (x >= fwdX && x < fwdX + 24) { GoForward(); return true; }
-            if (x >= backX && x < backX + 24) { GoBack(); return true; }
+            if (showSearchField && x >= pathX + crumbAreaW + 8 && x < pathX + pathW)
+            {
+                if (!string.IsNullOrEmpty(searchText) && x >= pathX + pathW - 26)
+                {
+                    searchText = "";
+                    ApplySearchFilter();
+                    status = "Search cleared";
+                }
+                else
+                {
+                    status = "Type on keyboard to filter files (ESC clears)";
+                }
+                return true;
+            }
+
+            if (x >= pathX && x < pathX + crumbAreaW)
+            {
+                EnsureBreadcrumbs(Math.Max(24, crumbAreaW - 12));
+                int relX = x - (pathX + 6);
+                for (int i = 0; i < breadcrumbVisibleCount; i++)
+                {
+                    if (relX >= breadcrumbX[i] && relX < breadcrumbX[i] + breadcrumbW[i])
+                    {
+                        string target = breadcrumbVisible[i].FullPath;
+                        if (!string.IsNullOrEmpty(target) &&
+                            !string.Equals(target, currentPath, StringComparison.Ordinal))
+                        {
+                            NavigateTo(target);
+                        }
+                        return true;
+                    }
+                }
+            }
+
             return false;
+        }
+
+        internal void HandleCommandBarClick(int localX, int localY)
+        {
+            if (localY < 4 || localY >= FileManagerViewLayout.CommandBarHeightV4 - 4)
+                return;
+
+            int barW = GridWidthForView;
+            // Right-aligned view switcher [Grid][List][Details] + Sort button
+            int sortW = barW >= 620 ? 84 : 68;
+            int tabW = barW >= 620 ? 58 : 48;
+            int rightCursor = barW - 8;
+
+            int sortX = rightCursor - sortW;
+            if (localX >= sortX && localX < sortX + sortW) { CycleSortMode(); return; }
+            rightCursor = sortX - 8;
+
+            int detailsX = rightCursor - tabW;
+            if (localX >= detailsX && localX < detailsX + tabW) { SetViewMode(FileManagerViewMode.Details); return; }
+            int listX = detailsX - tabW - 4;
+            if (localX >= listX && localX < listX + tabW) { SetViewMode(FileManagerViewMode.List); return; }
+            int gridX = listX - tabW - 4;
+            if (localX >= gridX && localX < gridX + tabW) { SetViewMode(FileManagerViewMode.Grid); return; }
+
+            int leftLimit = gridX - 8;
+            int cx = 8;
+
+            // Back / Forward
+            if (cx + 28 <= leftLimit)
+            {
+                if (localX >= cx && localX < cx + 28) { GoBack(); return; }
+                cx += 32;
+            }
+            if (cx + 28 <= leftLimit)
+            {
+                if (localX >= cx && localX < cx + 28) { GoForward(); return; }
+                cx += 38;
+            }
+
+            // + Folder / + File
+            int newFolderW = barW >= 780 ? 80 : 62;
+            if (cx + newFolderW <= leftLimit)
+            {
+                if (localX >= cx && localX < cx + newFolderW) { BeginCreate(2); return; }
+                cx += newFolderW + 6;
+            }
+            int newFileW = barW >= 780 ? 64 : 52;
+            if (cx + newFileW <= leftLimit)
+            {
+                if (localX >= cx && localX < cx + newFileW) { BeginCreate(1); return; }
+                cx += newFileW + 10;
+            }
+
+            // Copy / Cut / Paste
+            int actW = barW >= 820 ? 54 : 44;
+            if (cx + actW <= leftLimit)
+            {
+                if (localX >= cx && localX < cx + actW) { CopySelected(false); return; }
+                cx += actW + 4;
+            }
+            if (cx + actW <= leftLimit)
+            {
+                if (localX >= cx && localX < cx + actW) { CopySelected(true); return; }
+                cx += actW + 4;
+            }
+            int pasteW = barW >= 820 ? 58 : 48;
+            if (cx + pasteW <= leftLimit)
+            {
+                if (localX >= cx && localX < cx + pasteW) { PasteClipboard(); return; }
+                cx += pasteW + 10;
+            }
+
+            // Rename / Props / Delete
+            int renW = barW >= 860 ? 64 : 50;
+            if (cx + renW <= leftLimit)
+            {
+                if (localX >= cx && localX < cx + renW) { BeginRenameSelected(); return; }
+                cx += renW + 4;
+            }
+            int propW = barW >= 860 ? 56 : 46;
+            if (cx + propW <= leftLimit)
+            {
+                if (localX >= cx && localX < cx + propW) { ShowSelectedProperties(); return; }
+                cx += propW + 4;
+            }
+            int delW = barW >= 860 ? 60 : 48;
+            if (cx + delW <= leftLimit)
+            {
+                if (localX >= cx && localX < cx + delW) { BeginDeleteSelected(); return; }
+            }
+        }
+
+        internal void HandleInspectorClick(int localX, int localY)
+        {
+            int gridLeft = SidebarWidthForView + 8;
+            FileManagerInspectorMetrics inspector = FileManagerViewLayout.ComputeInspector(
+                gridLeft, GridWidthForView, view.Width, view.Height);
+            if (!inspector.Visible)
+                return;
+
+            int panelW = inspector.Width;
+            int panelH = GridHeightForView - FileManagerViewLayout.GetCommandBarOffset(GridWidthForView, GridHeightForView);
+            int btnW = (panelW - 30) / 2;
+            int btnY1 = panelH - 72;
+            int btnY2 = panelH - 36;
+
+            bool hasSelection = selectedIndex >= 0 && selectedIndex < entries.Count;
+            if (hasSelection)
+            {
+                if (localY >= btnY1 && localY < btnY1 + 28)
+                {
+                    if (localX >= 12 && localX < 12 + btnW) { OpenEntry(selectedIndex); return; }
+                    if (localX >= 18 + btnW && localX < 18 + btnW * 2) { BeginRenameSelected(); return; }
+                }
+                if (localY >= btnY2 && localY < btnY2 + 28)
+                {
+                    if (localX >= 12 && localX < 12 + btnW) { ShowSelectedProperties(); return; }
+                    if (localX >= 18 + btnW && localX < 18 + btnW * 2) { BeginDeleteSelected(); return; }
+                }
+            }
+            else if (FileClipboard.HasItem && localY >= btnY2 && localY < btnY2 + 28 &&
+                     localX >= 12 && localX < panelW - 12)
+            {
+                PasteClipboard();
+            }
+        }
+
+        internal void HandleDetailsHeaderClick(int localX, int tableW)
+        {
+            int accessColW = tableW >= 540 ? 116 : 0;
+            int sizeColW = 86;
+            int typeColW = Math.Min(138, Math.Max(0, tableW - accessColW - sizeColW - 190));
+            int nameColW = Math.Max(60, tableW - accessColW - sizeColW - typeColW - 36);
+
+            int nameEnd = 34 + nameColW;
+            int typeEnd = nameEnd + typeColW;
+            int sizeEnd = typeEnd + sizeColW;
+
+            if (localX < nameEnd)
+                SetSortMode(0);
+            else if (typeColW >= 56 && localX < typeEnd)
+                SetSortMode(2);
+            else if (localX < sizeEnd)
+                SetSortMode(1);
         }
 
         internal static string FormatFileBytes(long bytes)
@@ -3000,22 +3330,51 @@ namespace ZonderqOS.GUI.Apps
 
             if (sidebarW > 0 && contentH > 0)
             {
-                canvas.DrawFilledRectangle(SidebarBackground, sidebarX, contentY, sidebarW, contentH);
-                canvas.DrawRectangle(ChromeBorder, sidebarX, contentY, sidebarW, contentH);
+                UiPainter.RoundedPanel(canvas, sidebarX, contentY, sidebarW, contentH,
+                    UiMetrics.TileRadius, SidebarBackground, ChromeBorder);
                 RenderSidebar(canvas, sidebarX, contentY, sidebarW, contentH);
             }
 
             if (contentH > 0 && gridW > 0)
             {
-                canvas.DrawFilledRectangle(ContentBackground, gridX, contentY, gridW, contentH);
-                canvas.DrawRectangle(ChromeBorder, gridX, contentY, gridW, contentH);
-                Grid(canvas, gridX, contentY, gridW, contentH);
+                int cmdOffset = FileManagerViewLayout.GetCommandBarOffset(gridW, contentH);
+                if (cmdOffset > 0)
+                {
+                    RenderCommandBarV4(canvas, gridX, contentY, gridW, FileManagerViewLayout.CommandBarHeightV4);
+                }
+
+                int bodyY = contentY + cmdOffset;
+                int bodyH = Math.Max(0, contentH - cmdOffset);
+                FileManagerInspectorMetrics inspector = FileManagerViewLayout.ComputeInspector(
+                    gridX, gridW, Width, Height);
+                int filesW = inspector.Visible ? inspector.ContentWidth : gridW;
+
+                if (bodyH > 0 && filesW > 0)
+                {
+                    if (app.ViewMode == FileManagerViewMode.Details)
+                    {
+                        RenderDetailsViewV4(canvas, gridX, bodyY, filesW, bodyH);
+                    }
+                    else
+                    {
+                        UiPainter.RoundedPanel(canvas, gridX, bodyY, filesW, bodyH,
+                            UiMetrics.TileRadius, ContentBackground, ChromeBorder);
+                        Grid(canvas, gridX, bodyY, filesW, bodyH);
+                    }
+                }
+
+                if (inspector.Visible && bodyH >= 120)
+                {
+                    RenderInspectorPaneV4(canvas, inspector.X, bodyY, inspector.Width, bodyH);
+                }
             }
 
             RenderFooter(canvas, footerY);
 
             if (app.ContextMenuVisible)
                 Menu(canvas);
+            if (app.IsTransferOverlayVisible)
+                RenderTransferOverlayV4(canvas);
             if (app.DialogMode != 0)
                 Dialog(canvas);
         }
@@ -3027,8 +3386,8 @@ namespace ZonderqOS.GUI.Apps
             // the actual client. The same height gate applies to hit-testing.
             if (Width <= 8 || Height <= 4)
                 return;
-            canvas.DrawFilledRectangle(ChromeRaised, X + 4, Y + 4,
-                Width - 8, Math.Min(40, Height - 4));
+            UiPainter.RoundedPanel(canvas, X + 4, Y + 4, Width - 8, Math.Min(40, Height - 4),
+                UiMetrics.TileRadius, ChromeRaised, ChromeBorder);
             if (app.ToolbarButtonCountForView > 0)
                 ToolbarButton(canvas, IconType.ArrowUp, 8);
             if (app.ToolbarButtonCountForView > 1)
@@ -3046,26 +3405,215 @@ namespace ZonderqOS.GUI.Apps
                 // Reserve the same 8px right inset as the toolbar background.
                 // At 300-307px a forced 120px bar overran the client edge.
                 int pathW = Width - 188;
-                UiPainter.RoundedPanel(canvas, pathX, Y + 9, pathW, 30,
-                    UiMetrics.ButtonRadius, SystemTheme.InputBackground, UiPalette.AccentBorder);
+                bool showSearch = Width >= 520;
+                int searchW = showSearch ? Math.Min(230, Math.Max(148, pathW / 3)) : 0;
+                int crumbBoxW = showSearch ? Math.Max(64, pathW - searchW - 8) : pathW;
 
-                ModernFontAtlas.DrawTextClipped(canvas, app.CurrentPath, pathX + 10, Y + 16,
-                    Math.Max(20, pathW - (Width >= 560 ? 316 : 20)), ModernFontSize.Body, MainText, SystemTheme.InputBackground);
+                // Interactive V4 Breadcrumb bar
+                Color crumbBg = SystemTheme.InputBackground;
+                UiPainter.RoundedPanel(canvas, pathX, Y + 8, crumbBoxW, 32,
+                    UiMetrics.ButtonRadius, crumbBg, ChromeBorder);
+                RenderBreadcrumbsV4(canvas, pathX + 6, Y + 12, Math.Max(20, crumbBoxW - 12), 24, crumbBg);
 
-                if (Width >= 560)
+                if (showSearch)
                 {
-                    RenderToolbarActionChips(canvas);
+                    int searchX = pathX + crumbBoxW + 8;
+                    string placeholder = "Filter files...";
+                    UiComponents.DrawSearchField(canvas, searchX, Y + 8, searchW, 32,
+                        app.SearchText, placeholder, !string.IsNullOrEmpty(app.SearchText));
+                    if (!string.IsNullOrEmpty(app.SearchText) && searchW >= 110)
+                    {
+                        int clearX = searchX + searchW - 22;
+                        UiPainter.RoundedPanel(canvas, clearX, Y + 14, 16, 20, 4,
+                            SystemTheme.ButtonBackground, ChromeBorder);
+                        ModernFontAtlas.DrawTextCentered(canvas, "x", clearX, Y + 17, 16,
+                            ModernFontSize.Small, SecondaryText, SystemTheme.ButtonBackground);
+                    }
                 }
                 else if (!string.IsNullOrEmpty(app.SearchText) && pathW >= 250)
                 {
-                    int searchWidth = Math.Min(170, pathW / 3);
-                    int searchX = pathX + pathW - searchWidth - 8;
-                    canvas.DrawFilledRectangle(Color.FromArgb(35, 47, 58), searchX, Y + 14, searchWidth, 20);
-                    IconManager.DrawScaled(canvas, IconType.Search, searchX + 4, Y + 16, 14, 14);
-                    SmallTextRenderer.DrawClipped(canvas, app.SearchText, searchX + 22, Y + 21,
-                        searchWidth - 27, Color.FromArgb(166, 202, 231));
+                    int miniW = Math.Min(150, pathW / 3);
+                    int miniX = pathX + pathW - miniW - 6;
+                    UiComponents.DrawSearchField(canvas, miniX, Y + 11, miniW, 26,
+                        app.SearchText, "Filter", true);
                 }
             }
+        }
+
+        private void RenderBreadcrumbsV4(Canvas canvas, int x, int y, int width, int height, Color barBg)
+        {
+            app.EnsureBreadcrumbs(width);
+            int count = app.VisibleBreadcrumbCount;
+            if (count <= 0)
+            {
+                ModernFontAtlas.DrawTextClipped(canvas, app.CurrentPath ?? "/", x + 4, y + 4,
+                    Math.Max(16, width - 8), ModernFontSize.Small, MainText, barBg);
+                return;
+            }
+
+            BreadcrumbSegment[] segs = app.VisibleBreadcrumbs;
+            int[] xs = app.VisibleBreadcrumbX;
+            int[] ws = app.VisibleBreadcrumbW;
+
+            for (int i = 0; i < count; i++)
+            {
+                bool isLast = i == count - 1;
+                int px = x + xs[i];
+                int pw = ws[i];
+                if (px + pw > x + width)
+                    pw = Math.Max(20, x + width - px);
+
+                Color pillBg = isLast
+                    ? SystemTheme.SurfaceSelected
+                    : (segs[i].IsEllipsis ? SystemTheme.PanelSurface : SystemTheme.ButtonBackground);
+                Color pillBorder = isLast ? SystemTheme.AccentBorder : ChromeBorder;
+                Color textColor = isLast ? MainText : (segs[i].IsEllipsis ? SecondaryText : SystemTheme.SecondaryText);
+
+                UiPainter.RoundedPanel(canvas, px, y, pw, height, 6, pillBg, pillBorder);
+                if (isLast && pw >= 24)
+                    canvas.DrawFilledRectangle(Accent, px + 6, y + height - 2, Math.Max(8, pw - 12), 2);
+
+                ModernFontAtlas.DrawTextCentered(canvas, segs[i].Label, px + 4, y + 5,
+                    Math.Max(10, pw - 8), ModernFontSize.Small, textColor, pillBg);
+
+                if (i + 1 < count)
+                {
+                    int sepX = px + pw + 3;
+                    if (sepX + 8 <= x + width)
+                    {
+                        ModernFontAtlas.DrawText(canvas, ">", sepX, y + 5,
+                            ModernFontSize.Small, SecondaryText, barBg);
+                    }
+                }
+            }
+        }
+
+        private void RenderCommandBarV4(Canvas canvas, int x, int y, int width, int height)
+        {
+            UiComponents.DrawToolbarStrip(canvas, x, y, width, height);
+
+            int btnY = y + 6;
+            int btnH = Math.Max(22, height - 12);
+            bool hasSelection = app.SelectedIndex >= 0 && app.SelectedIndex < app.Entries.Count;
+            bool hasClipboard = FileClipboard.HasItem;
+
+            // Right-aligned view mode segmented switcher [Grid][List][Details] + Sort button
+            int sortW = width >= 620 ? 84 : 68;
+            int tabW = width >= 620 ? 58 : 48;
+            int rightCursor = x + width - 8;
+
+            int sortX = rightCursor - sortW;
+            string sortLabel = width >= 620 ? ("Sort: " + app.SortModeLabel) : app.SortModeLabel;
+            UiControls.DrawButton(canvas, sortX, btnY, sortW, btnH, sortLabel, null, UiButtonVariant.Secondary, false);
+            rightCursor = sortX - 8;
+
+            int detailsX = rightCursor - tabW;
+            int listX = detailsX - tabW - 4;
+            int gridX = listX - tabW - 4;
+
+            UiControls.DrawTabPill(canvas, gridX, btnY, tabW, btnH, "Grid",
+                app.ViewMode == FileManagerViewMode.Grid, false);
+            UiControls.DrawTabPill(canvas, listX, btnY, tabW, btnH, "List",
+                app.ViewMode == FileManagerViewMode.List, false);
+            UiControls.DrawTabPill(canvas, detailsX, btnY, tabW, btnH, width >= 620 ? "Details" : "Det",
+                app.ViewMode == FileManagerViewMode.Details, false);
+
+            int leftLimit = gridX - 8;
+            int cx = x + 8;
+
+            // Back / Forward history controls
+            if (cx + 28 <= leftLimit)
+            {
+                DrawCommandChipV4(canvas, cx, btnY, 28, btnH, "<", app.CanGoBack, UiButtonVariant.Secondary);
+                cx += 32;
+            }
+            if (cx + 28 <= leftLimit)
+            {
+                DrawCommandChipV4(canvas, cx, btnY, 28, btnH, ">", app.CanGoForward, UiButtonVariant.Secondary);
+                cx += 34;
+                if (cx < leftLimit)
+                    canvas.DrawLine(ChromeBorder, cx, btnY + 4, cx, btnY + btnH - 4);
+                cx += 4;
+            }
+
+            // Primary creation actions
+            int newFolderW = width >= 780 ? 80 : 62;
+            if (cx + newFolderW <= leftLimit)
+            {
+                DrawCommandChipV4(canvas, cx, btnY, newFolderW, btnH,
+                    width >= 780 ? "+ Folder" : "+ Dir", true, UiButtonVariant.Primary);
+                cx += newFolderW + 6;
+            }
+            int newFileW = width >= 780 ? 64 : 52;
+            if (cx + newFileW <= leftLimit)
+            {
+                DrawCommandChipV4(canvas, cx, btnY, newFileW, btnH,
+                    "+ File", true, UiButtonVariant.Secondary);
+                cx += newFileW + 6;
+                if (cx < leftLimit)
+                    canvas.DrawLine(ChromeBorder, cx, btnY + 4, cx, btnY + btnH - 4);
+                cx += 4;
+            }
+
+            // Clipboard group
+            int actW = width >= 820 ? 54 : 44;
+            if (cx + actW <= leftLimit)
+            {
+                DrawCommandChipV4(canvas, cx, btnY, actW, btnH, "Copy", hasSelection, UiButtonVariant.Secondary);
+                cx += actW + 4;
+            }
+            if (cx + actW <= leftLimit)
+            {
+                DrawCommandChipV4(canvas, cx, btnY, actW, btnH, "Cut", hasSelection, UiButtonVariant.Secondary);
+                cx += actW + 4;
+            }
+            int pasteW = width >= 820 ? 58 : 48;
+            if (cx + pasteW <= leftLimit)
+            {
+                DrawCommandChipV4(canvas, cx, btnY, pasteW, btnH, "Paste", hasClipboard,
+                    hasClipboard ? UiButtonVariant.Primary : UiButtonVariant.Secondary);
+                cx += pasteW + 6;
+                if (cx < leftLimit)
+                    canvas.DrawLine(ChromeBorder, cx, btnY + 4, cx, btnY + btnH - 4);
+                cx += 4;
+            }
+
+            // Selection mutation & metadata group
+            int renW = width >= 860 ? 64 : 50;
+            if (cx + renW <= leftLimit)
+            {
+                DrawCommandChipV4(canvas, cx, btnY, renW, btnH, width >= 860 ? "Rename" : "Ren",
+                    hasSelection, UiButtonVariant.Secondary);
+                cx += renW + 4;
+            }
+            int propW = width >= 860 ? 56 : 46;
+            if (cx + propW <= leftLimit)
+            {
+                DrawCommandChipV4(canvas, cx, btnY, propW, btnH, width >= 860 ? "Props" : "Info",
+                    hasSelection, UiButtonVariant.Secondary);
+                cx += propW + 4;
+            }
+            int delW = width >= 860 ? 60 : 48;
+            if (cx + delW <= leftLimit)
+            {
+                DrawCommandChipV4(canvas, cx, btnY, delW, btnH, width >= 860 ? "Delete" : "Del",
+                    hasSelection, hasSelection ? UiButtonVariant.Danger : UiButtonVariant.Secondary);
+            }
+        }
+
+        private static void DrawCommandChipV4(Canvas canvas, int x, int y, int w, int h,
+            string text, bool enabled, UiButtonVariant variant)
+        {
+            if (enabled)
+            {
+                UiControls.DrawButton(canvas, x, y, w, h, text, null, variant, false);
+                return;
+            }
+
+            Color bg = UiPalette.DisabledSurface;
+            UiPainter.RoundedPanel(canvas, x, y, w, h, UiMetrics.ButtonRadius, bg, SystemTheme.Border);
+            ModernFontAtlas.DrawTextCentered(canvas, text, x + 3, y + Math.Max(2, (h - 14) / 2),
+                Math.Max(10, w - 6), ModernFontSize.Small, UiPalette.DisabledText, bg);
         }
 
         private void RenderSidebar(Canvas canvas, int x, int y, int width, int height)
@@ -3082,51 +3630,76 @@ namespace ZonderqOS.GUI.Apps
 
                 if (entry.IsSection)
                 {
-                    IconManager.DrawScaled(canvas, entry.Icon, x + 10, itemY + 4, 14, 14);
-                    SmallTextRenderer.DrawClipped(canvas, entry.Label, x + 30, itemY + 7,
-                        width - 40, Color.FromArgb(104, 130, 151));
+                    if (width >= 96)
+                    {
+                        ModernFontAtlas.DrawTextClipped(canvas, entry.Label, x + 12, itemY + 4,
+                            Math.Max(20, width - 24), ModernFontSize.Small, Accent, SidebarBackground);
+                        canvas.DrawLine(ChromeBorder, x + 10, itemY + rowHeight - 2,
+                            x + width - 10, itemY + rowHeight - 2);
+                    }
                     itemY += rowHeight;
                     continue;
                 }
 
                 bool active = IsEntryActive(entry);
+                Color rowBg = active ? SystemTheme.SurfaceSelected : SidebarBackground;
                 if (active)
                 {
-                    canvas.DrawFilledRectangle(Color.FromArgb(37, 62, 83), x + 4, itemY + 1, width - 8, rowHeight - 2);
-                    canvas.DrawFilledRectangle(Accent, x + 4, itemY + 1, 3, rowHeight - 2);
+                    UiPainter.RoundedPanel(canvas, x + 6, itemY + 2, width - 12, rowHeight - 4,
+                        UiMetrics.ButtonRadius, rowBg, SystemTheme.AccentBorder);
+                    UiPainter.RoundedFill(canvas, x + 8, itemY + 8, 3, rowHeight - 16, 1, Accent);
                 }
 
-                int iconY = itemY + 8;
-                canvas.DrawFilledRectangle(Color.FromArgb(31, 38, 45), x + 10, iconY - 3, 26, 26);
-                IconManager.DrawScaled(canvas, entry.Icon, x + 14, iconY + 1, 18, 18);
+                int iconY = itemY + 6;
+                IconManager.DrawBadge(canvas, entry.Icon, x + 14, iconY, 24, 6);
 
                 int actionReserve = entry.IsVolume && entry.PartitionIndex > 0 ? 30 : 0;
                 // At 96-139px the icon and volume M/U control remain
                 // available; text would overlap the mount control.
                 if (width >= 140)
                 {
-                    SmallTextRenderer.DrawClipped(canvas, entry.Label, x + 44, itemY + 8,
-                        Math.Max(20, width - 52 - actionReserve), active ? Color.WhiteSmoke : MainText);
-                    SmallTextRenderer.DrawClipped(canvas, entry.Detail, x + 44, itemY + 21,
-                        Math.Max(20, width - 52 - actionReserve), active ? Color.FromArgb(143, 190, 226) : SecondaryText);
+                    int textW = Math.Max(20, width - 52 - actionReserve);
+                    ModernFontAtlas.DrawTextClipped(canvas, entry.Label, x + 44, itemY + 4,
+                        textW, ModernFontSize.Small, active ? MainText : SystemTheme.SecondaryText, rowBg);
+                    SmallTextRenderer.DrawClipped(canvas, entry.Detail, x + 44, itemY + 22,
+                        textW, active ? Accent : SecondaryText);
                 }
 
                 if (entry.IsVolume && entry.PartitionIndex > 0)
                 {
                     int actionX = x + width - 27;
                     Color actionBackground = entry.IsMounted
-                        ? Color.FromArgb(69, 48, 52)
-                        : Color.FromArgb(35, 64, 87);
+                        ? (SystemTheme.IsLightTheme ? Color.FromArgb(248, 224, 228) : Color.FromArgb(72, 36, 42))
+                        : SystemTheme.AccentSoft;
                     Color actionBorder = entry.IsMounted
-                        ? Color.FromArgb(121, 70, 76)
-                        : Color.FromArgb(67, 126, 171);
-                    canvas.DrawFilledRectangle(actionBackground, actionX, itemY + 7, 20, 22);
-                    canvas.DrawRectangle(actionBorder, actionX, itemY + 7, 20, 22);
-                    SmallTextRenderer.DrawCentered(canvas, entry.IsMounted ? "U" : "M",
-                        actionX, itemY + 15, 20, Color.WhiteSmoke);
+                        ? SystemTheme.Error
+                        : SystemTheme.AccentBorder;
+                    UiPainter.RoundedPanel(canvas, actionX, itemY + 7, 20, 22, 5, actionBackground, actionBorder);
+                    ModernFontAtlas.DrawTextCentered(canvas, entry.IsMounted ? "U" : "M",
+                        actionX, itemY + 11, 20, ModernFontSize.Small,
+                        entry.IsMounted ? SystemTheme.Error : MainText, actionBackground);
                 }
 
                 itemY += rowHeight;
+            }
+
+            // Responsive bottom summary card in sidebar when vertical space allows
+            int remainingH = (y + height) - itemY;
+            if (width >= 148 && remainingH >= 88)
+            {
+                int cardH = Math.Min(92, remainingH - 12);
+                int cardY = y + height - cardH - 8;
+                app.CountEntryKinds(out int folders, out int files);
+                UiComponents.DrawDashboardCard(canvas, x + 8, cardY, width - 16, cardH, "SUMMARY", Accent);
+                Color cardBg = SystemTheme.PanelSurface;
+                ModernFontAtlas.DrawTextClipped(canvas, folders + " dirs  |  " + files + " files",
+                    x + 18, cardY + 34, width - 36, ModernFontSize.Small, MainText, cardBg);
+                string clipText = FileClipboard.HasItem
+                    ? ((FileClipboard.IsCut ? "Cut: " : "Copy: ") + (FileClipboard.DisplayName ?? ""))
+                    : ("View: " + app.ViewModeLabel);
+                ModernFontAtlas.DrawTextClipped(canvas, clipText,
+                    x + 18, cardY + 56, width - 36, ModernFontSize.Small,
+                    FileClipboard.HasItem ? SystemTheme.Success : SecondaryText, cardBg);
             }
         }
 
@@ -3144,30 +3717,91 @@ namespace ZonderqOS.GUI.Apps
                 return;
             int footerX = X + 4;
             int footerW = Width - 8;
+            Color footerBg = SystemTheme.SurfaceElevated;
 
-            canvas.DrawFilledRectangle(Color.FromArgb(24, 29, 35), footerX, footerY, footerW, FileManagerApp.FooterHeight);
-            canvas.DrawLine(Color.FromArgb(72, 84, 96), footerX, footerY, footerX + footerW, footerY);
+            UiPainter.RoundedPanel(canvas, footerX, footerY, footerW, FileManagerApp.FooterHeight,
+                6, footerBg, ChromeBorder);
 
-            string hint = Width >= 760
-                ? "CTRL+C COPY   CTRL+X CUT   CTRL+V PASTE   F5 REFRESH"
-                : "COPY CUT PASTE: RIGHT CLICK";
+            string statusText = app.Status ?? "";
+            string hint = Width >= 920
+                ? (app.ViewModeLabel + "  |  Sort: " + app.SortModeLabel + "  |  F3 View  F7 New Dir  F2 Rename  F4 Props  Del Delete")
+                : (Width >= 620
+                    ? (app.ViewModeLabel + "  |  F3 View  F7 Dir  F2 Ren  F4 Props")
+                    : "F3 VIEW  F5 REFRESH");
 
-            int hintWidth = SmallTextRenderer.Width(hint);
-            int hintX = Math.Max(X + Width / 2, X + Width - 10 - hintWidth);
-            int hintMaxWidth = Math.Max(0, X + Width - 10 - hintX);
-            int statusX = X + 10;
+            if (Width >= 460)
+            {
+                Color dotColor = ResolveStatusDotColor(statusText);
+                UiPainter.RoundedFill(canvas, footerX + 10, footerY + 9, 6, 6, 3, dotColor);
+
+                int hintW = ModernFontAtlas.MeasureWidth(hint, ModernFontSize.Small);
+                int hintX = Math.Max(X + Width / 2, X + Width - 14 - hintW);
+                int hintMaxWidth = Math.Max(0, X + Width - 10 - hintX);
+                int statusX = X + 24;
+                int statusMaxWidth = Math.Max(0, Math.Min(hintX - statusX - 12,
+                    X + Width - 10 - statusX));
+
+                // Optional live clipboard badge on wide status bars
+                if (FileClipboard.HasItem && Width >= 820 && statusMaxWidth > 220)
+                {
+                    string clipBadge = (FileClipboard.IsCut ? "CUT: " : "COPY: ") + (FileClipboard.DisplayName ?? "");
+                    int clipW = Math.Min(170, Math.Max(84, ModernFontAtlas.MeasureWidth(clipBadge, ModernFontSize.Small) + 22));
+                    int clipX = hintX - clipW - 12;
+                    if (clipX > statusX + 120)
+                    {
+                        UiComponents.DrawStatusBadge(canvas, clipX, footerY + 3, clipW, 18,
+                            clipBadge, FileClipboard.IsCut ? SystemTheme.Warning : SystemTheme.Success);
+                        statusMaxWidth = Math.Max(0, clipX - statusX - 10);
+                    }
+                }
+
+                if (statusMaxWidth > 0)
+                    ModernFontAtlas.DrawTextClipped(canvas, statusText,
+                        statusX, footerY + 5, statusMaxWidth, ModernFontSize.Small, MainText, footerBg);
+                if (hintMaxWidth > 0)
+                    ModernFontAtlas.DrawTextClipped(canvas, hint,
+                        hintX, footerY + 5, hintMaxWidth, ModernFontSize.Small, SecondaryText, footerBg);
+                return;
+            }
+
+            int smallHintWidth = SmallTextRenderer.Width(hint);
+            int smallHintX = Math.Max(X + Width / 2, X + Width - 10 - smallHintWidth);
+            int smallHintMaxWidth = Math.Max(0, X + Width - 10 - smallHintX);
+            int smallStatusX = X + 10;
             // A forced 18px label overran the right edge on very narrow
             // clients. Never request text beyond the actual footer bounds.
-            int statusMaxWidth = Math.Max(0, Math.Min(hintX - statusX - 12,
-                X + Width - 10 - statusX));
+            int smallStatusMaxWidth = Math.Max(0, Math.Min(smallHintX - smallStatusX - 12,
+                X + Width - 10 - smallStatusX));
             int textY = footerY + 8;
 
-            if (statusMaxWidth > 0)
-                SmallTextRenderer.DrawClipped(canvas, app.Status ?? "",
-                    statusX, textY, statusMaxWidth, FooterText);
-            if (hintMaxWidth > 0)
+            if (smallStatusMaxWidth > 0)
+                SmallTextRenderer.DrawClipped(canvas, statusText,
+                    smallStatusX, textY, smallStatusMaxWidth, FooterText);
+            if (smallHintMaxWidth > 0)
                 SmallTextRenderer.DrawClipped(canvas, hint,
-                    hintX, textY, hintMaxWidth, SecondaryText);
+                    smallHintX, textY, smallHintMaxWidth, SecondaryText);
+        }
+
+        private static Color ResolveStatusDotColor(string status)
+        {
+            if (string.IsNullOrEmpty(status))
+                return Accent;
+            if (status.IndexOf("error", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                status.IndexOf("denied", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                status.IndexOf("Blocked", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                status.IndexOf("unavailable", StringComparison.OrdinalIgnoreCase) >= 0)
+                return SystemTheme.Error;
+            if (status.IndexOf("Cut:", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                status.IndexOf("Confirm", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                status.IndexOf("Read-only", StringComparison.OrdinalIgnoreCase) >= 0)
+                return SystemTheme.Warning;
+            if (status.IndexOf("Created", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                status.IndexOf("Renamed", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                status.IndexOf("Pasted", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                status.IndexOf("Moved", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                status.IndexOf("Copied", StringComparison.OrdinalIgnoreCase) >= 0)
+                return SystemTheme.Success;
+            return Accent;
         }
 
         private void Grid(Canvas canvas, int x, int y, int width, int height)
@@ -3176,18 +3810,34 @@ namespace ZonderqOS.GUI.Apps
             // the compact 40px tile; keep it noninteractive and unpainted.
             if (height < FileManagerApp.MinPartialTileHeight)
                 return;
+            if (app.ViewMode == FileManagerViewMode.Details)
+            {
+                RenderDetailsViewV4(canvas, x, y, width, height);
+                return;
+            }
             if (app.IsListViewMode)
             {
                 RenderListView(canvas, x, y, width, height);
                 return;
             }
+
+            if (app.Entries.Count == 0 && width >= 180 && height >= 110)
+            {
+                bool filtering = !string.IsNullOrEmpty(app.SearchText);
+                UiComponents.DrawEmptyState(canvas, x + 16, y + 16, width - 32, Math.Min(170, height - 32),
+                    filtering ? IconType.Search : IconType.Folder,
+                    filtering ? "No matching files" : "This folder is empty",
+                    filtering ? ("No items match '" + app.SearchText + "' (press ESC to clear)") : "Press F7 to create a folder or F8 to create a file");
+                return;
+            }
+
             int iconSize = 42;
             int tileWidth = Math.Min(FileManagerApp.TileWidth, width);
-            int labelWidth = Math.Min(88, Math.Max(1, tileWidth - 12));
-            int labelHeight = 18;
             int cols = Math.Max(1, (width + FileManagerApp.TileGap) /
                 (FileManagerApp.TileWidth + FileManagerApp.TileGap));
-            int rows = app.GridRowsForView;
+            int rows = Math.Min(app.GridRowsForView,
+                (int)Math.Max(1L, ((long)height + FileManagerApp.TileHeight + FileManagerApp.TileGap - FileManagerApp.MinPartialTileHeight) /
+                    (FileManagerApp.TileHeight + FileManagerApp.TileGap)));
             int count = cols * rows;
 
             for (int i = 0; i < count; i++)
@@ -3205,13 +3855,21 @@ namespace ZonderqOS.GUI.Apps
                 if (visibleTileHeight <= 0)
                     break;
 
-                if (index == app.SelectedIndex)
+                bool selected = index == app.SelectedIndex;
+                Color tileBg = selected ? SystemTheme.SurfaceSelected : SystemTheme.PanelSurface;
+                Color tileBorder = selected ? SystemTheme.AccentBorder : ChromeBorder;
+
+                if (visibleTileHeight >= 32 && tileWidth >= 32)
                 {
-                    canvas.DrawFilledRectangle(Color.FromArgb(41, 66, 87), tileX, tileY,
-                        tileWidth, visibleTileHeight);
-                    canvas.DrawRectangle(Accent, tileX, tileY,
-                        tileWidth, visibleTileHeight);
+                    UiPainter.RoundedPanel(canvas, tileX, tileY, tileWidth, visibleTileHeight,
+                        UiMetrics.TileRadius, tileBg, tileBorder);
+                }
+
+                if (selected)
+                {
                     canvas.DrawFilledRectangle(Accent, tileX, tileY, Math.Min(3, tileWidth), visibleTileHeight);
+                    if (tileWidth >= 32)
+                        canvas.DrawFilledRectangle(Accent, tileX + 8, tileY + 1, Math.Max(4, tileWidth - 16), 2);
                 }
 
                 if (visibleTileHeight < iconSize + 33 || tileWidth < 88)
@@ -3226,22 +3884,28 @@ namespace ZonderqOS.GUI.Apps
                         if (tileWidth >= 48)
                             SmallTextRenderer.DrawClipped(canvas, entry.Name ?? "",
                                 tileX + 36, tileY + 17, tileWidth - 42,
-                                index == app.SelectedIndex ? Color.WhiteSmoke : MainText);
+                                selected ? Color.WhiteSmoke : MainText);
                     }
                 }
                 else
                 {
-                    int iconX = tileX + (tileWidth - iconSize) / 2;
-                    canvas.DrawFilledRectangle(Color.FromArgb(34, 40, 47), iconX - 5, tileY + 3, iconSize + 10, iconSize + 8);
-                    IconManager.DrawScaled(canvas, ResolveEntryIcon(entry),
-                        iconX, tileY + 7, iconSize, iconSize);
+                    int badgeSize = 44;
+                    int iconX = tileX + (tileWidth - badgeSize) / 2;
+                    IconManager.DrawBadge(canvas, ResolveEntryIcon(entry),
+                        iconX, tileY + 8, badgeSize, 11);
 
-                    DrawWrappedName(canvas, entry.Name ?? "",
-                        tileX + (tileWidth - labelWidth) / 2,
-                        tileY + iconSize + 15,
-                        labelWidth,
-                        labelHeight,
-                        index == app.SelectedIndex ? Color.WhiteSmoke : MainText);
+                    ModernFontAtlas.DrawTextCentered(canvas, entry.Name ?? "",
+                        tileX + 6, tileY + badgeSize + 13,
+                        Math.Max(16, tileWidth - 12), ModernFontSize.Small,
+                        selected ? MainText : SystemTheme.SecondaryText, tileBg);
+
+                    if (visibleTileHeight >= 88)
+                    {
+                        string sub = entry.IsDirectory ? "Folder" : entry.GetFormattedSize();
+                        SmallTextRenderer.DrawCentered(canvas, sub,
+                            tileX + 6, tileY + badgeSize + 31,
+                            Math.Max(16, tileWidth - 12), selected ? Accent : SecondaryText);
+                    }
                 }
             }
         }
@@ -3253,55 +3917,45 @@ namespace ZonderqOS.GUI.Apps
             return entry.Icon;
         }
 
-        private void DrawWrappedName(Canvas canvas, string name, int x, int y, int width, int height, Color color)
+        private static Color ResolveTypeAccent(FileEntry entry)
         {
-            const int glyphWidth = 5;
-            const int spacing = 1;
-            const int lineHeight = 9;
-            int maxChars = Math.Max(1, (width + spacing) / (glyphWidth + spacing));
-
-            if (string.IsNullOrEmpty(name))
-                return;
-
-            int position = 0;
-            int maxLines = Math.Max(1, height / lineHeight);
-
-            for (int line = 0; line < maxLines && position < name.Length; line++)
+            if (entry == null)
+                return SystemTheme.MutedText;
+            if (entry.IsDirectory)
+                return SystemTheme.Accent;
+            switch (entry.Extension)
             {
-                int take = Math.Min(maxChars, name.Length - position);
-                if (position + take < name.Length)
-                {
-                    int breakAt = name.LastIndexOf(' ', position + take - 1, take);
-                    if (breakAt >= position)
-                        take = breakAt - position;
-                }
-
-                if (take <= 0)
-                    take = Math.Min(maxChars, name.Length - position);
-
-                bool truncated = position + take < name.Length && line == maxLines - 1;
-                int drawTake = truncated && take >= 3 ? take - 3 : take;
-                int textWidth = drawTake * 6 - (drawTake > 0 ? 1 : 0);
-                if (truncated)
-                    textWidth += 18;
-
-                int textX = x + Math.Max(0, (width - textWidth) / 2);
-                SmallTextRenderer.DrawRange(canvas, name, position, drawTake, textX, y + line * lineHeight, color);
-                if (truncated)
-                    SmallTextRenderer.Draw(canvas, "...", textX + drawTake * 6, y + line * lineHeight, color);
-
-                position += take;
-                while (position < name.Length && name[position] == ' ')
-                    position++;
+                case ".txt":
+                case ".md":
+                case ".log":
+                    return SystemTheme.Success;
+                case ".png":
+                case ".bmp":
+                case ".jpg":
+                case ".jpeg":
+                    return Color.FromArgb(196, 128, 255);
+                case ".sh":
+                case ".cs":
+                case ".bas":
+                case ".elf":
+                case ".efi":
+                    return SystemTheme.Warning;
+                case ".conf":
+                case ".cfg":
+                case ".ini":
+                    return Color.FromArgb(88, 196, 224);
+                default:
+                    return SystemTheme.SecondaryText;
             }
         }
 
         private void ToolbarButton(Canvas canvas, IconType type, int offset)
         {
             int buttonX = X + offset;
+            Color bg = SystemTheme.ButtonBackground;
             UiPainter.RoundedPanel(canvas, buttonX, Y + 7, 36, 30,
-                UiMetrics.TileRadius, UiPalette.SurfaceRaised, UiPalette.Border);
-            IconManager.Draw(canvas, type, buttonX + 9, Y + 11, Color.WhiteSmoke);
+                UiMetrics.ButtonRadius, bg, UiPalette.Border);
+            IconManager.DrawTinted(canvas, type, buttonX + 9, Y + 13, 18, 18, MainText, bg);
         }
 
         private void Menu(Canvas canvas)
@@ -3324,7 +3978,7 @@ namespace ZonderqOS.GUI.Apps
             DrawMenuItem(canvas, "Copy", "Ctrl+C", x, y + 0 * rowHeight, selected, 0);
             DrawMenuItem(canvas, "Cut", "Ctrl+X", x, y + 1 * rowHeight, selected, 1);
             DrawMenuItem(canvas, "Paste", "Ctrl+V", x, y + 2 * rowHeight, canEdit && FileClipboard.HasItem, 2);
-            canvas.DrawLine(Color.FromArgb(63, 73, 84), x + 8, y + 3 * rowHeight,
+            canvas.DrawLine(SystemTheme.Border, x + 8, y + 3 * rowHeight,
                 x + menuWidth - 8, y + 3 * rowHeight);
             DrawMenuItem(canvas, "New file", "", x, y + 3 * rowHeight, canEdit, 3);
             DrawMenuItem(canvas, "New folder", "", x, y + 4 * rowHeight, canEdit, 4);
@@ -3334,11 +3988,14 @@ namespace ZonderqOS.GUI.Apps
 
         private void DrawMenuItem(Canvas canvas, string text, string shortcut, int x, int y, bool enabled, int index)
         {
-            if (enabled && app.ContextMenuSelection == index)
-                canvas.DrawFilledRectangle(Color.FromArgb(53, 78, 99),
-                    x + 4, y + 1, Math.Max(1, app.ContextMenuWidthForView - 8),
-                    Math.Max(1, app.ContextMenuItemHeightForView - 2));
-            Color color = enabled ? MainText : Color.FromArgb(91, 103, 114);
+            bool highlighted = enabled && app.ContextMenuSelection == index;
+            Color rowBg = highlighted ? SystemTheme.SurfaceHover : UiPalette.SurfaceRaised;
+            if (highlighted)
+                UiPainter.RoundedFill(canvas, x + 4, y + 1,
+                    Math.Max(1, app.ContextMenuWidthForView - 8),
+                    Math.Max(1, app.ContextMenuItemHeightForView - 2),
+                    UiMetrics.TileRadius, rowBg);
+            Color color = enabled ? MainText : UiPalette.DisabledText;
             int menuWidth = app.ContextMenuWidthForView;
             int textOffset = Math.Max(0, (app.ContextMenuItemHeightForView - 9) / 2);
             // At 24-159px there is no room for shortcut labels. Clip the
@@ -3347,6 +4004,20 @@ namespace ZonderqOS.GUI.Apps
             int shortcutWidth = showShortcut ? SmallTextRenderer.Width(shortcut) : 0;
             int labelWidth = Math.Max(0, menuWidth - 20 -
                 (showShortcut ? shortcutWidth + 10 : 0));
+
+            if (app.ContextMenuItemHeightForView >= 22 && menuWidth >= 160)
+            {
+                int modernY = y + Math.Max(2, (app.ContextMenuItemHeightForView - 14) / 2);
+                if (labelWidth > 0)
+                    ModernFontAtlas.DrawTextClipped(canvas, text, x + 12, modernY, labelWidth,
+                        ModernFontSize.Small, color, rowBg);
+                if (showShortcut)
+                    ModernFontAtlas.DrawTextRight(canvas, shortcut, x + menuWidth - 10, modernY,
+                        Math.Max(24, shortcutWidth + 16), ModernFontSize.Small,
+                        enabled ? SecondaryText : UiPalette.DisabledText, rowBg);
+                return;
+            }
+
             if (labelWidth > 0)
                 SmallTextRenderer.DrawClipped(canvas, text,
                     x + 10, y + textOffset, labelWidth, color);
@@ -3354,7 +4025,7 @@ namespace ZonderqOS.GUI.Apps
             if (showShortcut)
                 SmallTextRenderer.Draw(canvas, shortcut,
                     x + menuWidth - shortcutWidth - 10, y + textOffset,
-                    enabled ? SecondaryText : Color.FromArgb(75, 86, 96));
+                    enabled ? SecondaryText : UiPalette.DisabledText);
         }
 
         private void Dialog(Canvas canvas)
@@ -3362,6 +4033,12 @@ namespace ZonderqOS.GUI.Apps
             if (app.DialogMode >= 4)
             {
                 RenderExtendedDialog(canvas);
+                return;
+            }
+
+            if (Width >= 460 && Height >= 260)
+            {
+                RenderModernInputDialogV4(canvas);
                 return;
             }
 
@@ -3375,13 +4052,13 @@ namespace ZonderqOS.GUI.Apps
             int x = X + (Width - width) / 2;
             int y = Y + (Height - height) / 2;
 
-            canvas.DrawFilledRectangle(Color.FromArgb(20, 24, 29), x + 4, y + 4, width, height);
-            canvas.DrawFilledRectangle(Color.FromArgb(38, 44, 51), x, y, width, height);
-            canvas.DrawRectangle(Accent, x, y, width, height);
+            UiPainter.Shadow(canvas, x, y, width, height, UiMetrics.MenuRadius);
+            UiPainter.RoundedPanel(canvas, x, y, width, height, UiMetrics.MenuRadius,
+                SystemTheme.SurfaceElevated, Accent);
 
             string title = app.DialogMode == 1 ? "New file" : (app.DialogMode == 2 ? "New folder" : "Rename item");
             SmallTextRenderer.DrawClipped(canvas, title, x + 12, y + 12,
-                width - 24, Color.FromArgb(235, 239, 243));
+                width - 24, MainText);
 
             // Compact the input field vertically; omit it rather than draw
             // beyond the client when the framebuffer is extremely short.
@@ -3389,15 +4066,12 @@ namespace ZonderqOS.GUI.Apps
             int fieldHeight = Math.Min(30, Math.Max(0, height - (fieldY - y) - 8));
             if (width >= 48 && fieldHeight >= 18)
             {
-                canvas.DrawFilledRectangle(Color.FromArgb(26, 31, 37),
-                    x + 12, fieldY, width - 24, fieldHeight);
-                canvas.DrawRectangle(Color.FromArgb(83, 96, 110),
-                    x + 12, fieldY, width - 24, fieldHeight);
+                UiPainter.Input(canvas, x + 12, fieldY, width - 24, fieldHeight, true);
                 string dialogName = app.DialogName ?? string.Empty;
                 int textX = x + 18;
                 int textY = fieldY + Math.Min(12, fieldHeight - 9);
                 int maxTextWidth = width - 36;
-                Color textColor = Color.FromArgb(226, 232, 238);
+                Color textColor = MainText;
                 SmallTextRenderer.DrawClipped(canvas, dialogName,
                     textX, textY, maxTextWidth, textColor);
                 int caretX = textX + (dialogName.Length > 0 ? SmallTextRenderer.Width(dialogName) + 1 : 0);
@@ -3411,56 +4085,200 @@ namespace ZonderqOS.GUI.Apps
                     x + 12, y + 94, width - 24, SecondaryText);
         }
 
-        private void RenderToolbarActionChips(Canvas canvas)
+        private void RenderModernInputDialogV4(Canvas canvas)
         {
-            int rightEdge = X + Width - 12;
-            int chipY = Y + 14;
-            int chipH = 20;
+            int width = Math.Min(500, Width - 32);
+            int height = 216;
+            int x = X + (Width - width) / 2;
+            int y = Y + (Height - height) / 2;
+            Color dlgBg = SystemTheme.SurfaceElevated;
 
-            int propX = rightEdge - 44;
-            int delX = propX - 40;
-            int renX = delX - 40;
-            int sortX = renX - 72;
-            int viewX = sortX - 48;
-            int fwdX = viewX - 28;
-            int backX = fwdX - 28;
+            UiPainter.Shadow(canvas, x, y, width, height, UiMetrics.WindowRadius);
+            UiPainter.RoundedPanel(canvas, x, y, width, height, UiMetrics.WindowRadius, dlgBg, SystemTheme.AccentBorder);
+            UiPainter.RoundedTop(canvas, x + 1, y + 1, width - 2, 42, UiMetrics.WindowRadius - 1, SystemTheme.WindowTitlebar);
+            canvas.DrawFilledRectangle(Accent, x + 12, y + 1, width - 24, 2);
 
-            DrawChip(canvas, backX, chipY, 24, chipH, "<", app.CanGoBack);
-            DrawChip(canvas, fwdX, chipY, 24, chipH, ">", app.CanGoForward);
-            DrawChip(canvas, viewX, chipY, 44, chipH, app.IsListViewMode ? "LIST" : "GRID", true);
-            DrawChip(canvas, sortX, chipY, 68, chipH, "S:" + app.SortModeLabel, true);
-            bool hasSel = app.SelectedIndex >= 0 && app.SelectedIndex < app.Entries.Count;
-            DrawChip(canvas, renX, chipY, 36, chipH, "REN", hasSel);
-            DrawChip(canvas, delX, chipY, 36, chipH, "DEL", hasSel);
-            DrawChip(canvas, propX, chipY, 44, chipH, "PROP", hasSel);
-        }
+            bool isRename = app.DialogMode == 3;
+            bool isFolder = app.DialogMode == 2;
+            IconType icon = isFolder ? IconType.Folder : (isRename && app.ModalTargetEntry != null ? ResolveEntryIcon(app.ModalTargetEntry) : IconType.File);
+            string title = isRename ? "Rename Item" : (isFolder ? "Create New Folder" : "Create New File");
+            string subtitle = isRename
+                ? ("Target: " + (app.ModalTargetEntry?.FullPath ?? app.CurrentPath))
+                : ("Location: " + (app.CurrentPath ?? "/"));
 
-        private static void DrawChip(Canvas canvas, int x, int y, int w, int h, string text, bool enabled)
-        {
-            Color bg = enabled ? Color.FromArgb(38, 52, 66) : Color.FromArgb(26, 31, 38);
-            Color fg = enabled ? Color.WhiteSmoke : Color.FromArgb(95, 108, 120);
-            canvas.DrawFilledRectangle(bg, x, y, w, h);
-            canvas.DrawRectangle(enabled ? SystemTheme.AccentBorder : Color.FromArgb(52, 62, 72), x, y, w, h);
-            SmallTextRenderer.DrawCentered(canvas, text, x + 2, y + 6, w - 4, fg);
+            IconManager.DrawBadge(canvas, icon, x + 14, y + 9, 26, 6);
+            ModernFontAtlas.DrawTextClipped(canvas, title, x + 48, y + 13, width - 64,
+                ModernFontSize.Body, MainText, SystemTheme.WindowTitlebar);
+
+            ModernFontAtlas.DrawTextClipped(canvas, subtitle, x + 18, y + 54, width - 36,
+                ModernFontSize.Small, SecondaryText, dlgBg);
+            ModernFontAtlas.DrawTextClipped(canvas, isRename ? "New name:" : "Enter name:", x + 18, y + 76, width - 36,
+                ModernFontSize.Small, MainText, dlgBg);
+
+            int fieldX = x + 18;
+            int fieldY = y + 98;
+            int fieldW = width - 36;
+            int fieldH = 38;
+            Color inputBg = SystemTheme.InputBackground;
+            UiPainter.RoundedPanel(canvas, fieldX, fieldY, fieldW, fieldH, UiMetrics.ButtonRadius, inputBg, SystemTheme.AccentBorder);
+
+            string value = app.DialogName ?? string.Empty;
+            ModernFontAtlas.DrawTextClipped(canvas, value, fieldX + 12, fieldY + 10, fieldW - 28,
+                ModernFontSize.Body, MainText, inputBg);
+            int caretOffset = value.Length > 0 ? ModernFontAtlas.MeasureWidth(value, ModernFontSize.Body) + 2 : 0;
+            int caretX = fieldX + 12 + Math.Min(caretOffset, fieldW - 26);
+            canvas.DrawFilledRectangle(Accent, caretX, fieldY + 8, 2, fieldH - 16);
+
+            // Footer action buttons
+            canvas.DrawLine(ChromeBorder, x + 16, y + height - 56, x + width - 16, y + height - 56);
+            UiControls.DrawButton(canvas, x + width - 148, y + height - 44, 130, 32,
+                isRename ? "Rename [Enter]" : "Create [Enter]", null, UiButtonVariant.Primary, false);
+            UiControls.DrawButton(canvas, x + width - 268, y + height - 44, 110, 32,
+                "Cancel [Esc]", null, UiButtonVariant.Secondary, false);
         }
 
         private void RenderListView(Canvas canvas, int x, int y, int width, int height)
         {
+            if (app.Entries.Count == 0 && width >= 180 && height >= 110)
+            {
+                bool filtering = !string.IsNullOrEmpty(app.SearchText);
+                UiComponents.DrawEmptyState(canvas, x + 16, y + 16, width - 32, Math.Min(170, height - 32),
+                    filtering ? IconType.Search : IconType.Folder,
+                    filtering ? "No matching files" : "This folder is empty",
+                    filtering ? ("No items match '" + app.SearchText + "'") : "Press F7 to create a folder");
+                return;
+            }
+
+            if (height >= 140)
+            {
+                int padTop = 6;
+                int rowH = FileManagerApp.ListRowHeightV4;
+                int maxRows = Math.Max(1, (height - padTop - 4) / rowH);
+
+                for (int r = 0; r < maxRows; r++)
+                {
+                    int index = app.ScrollIndex + r;
+                    if (index >= app.Entries.Count)
+                        break;
+
+                    FileEntry entry = app.Entries[index];
+                    int ry = y + padTop + r * rowH;
+                    if (ry + rowH > y + height - 2)
+                        break;
+
+                    bool selected = index == app.SelectedIndex;
+                    Color rowBg = selected
+                        ? SystemTheme.SurfaceSelected
+                        : ((r & 1) != 0 ? SystemTheme.PanelSurface : ContentBackground);
+                    Color rowBorder = selected ? SystemTheme.AccentBorder : ((r & 1) != 0 ? ChromeBorder : ContentBackground);
+
+                    UiPainter.RoundedPanel(canvas, x + 8, ry + 2, Math.Max(20, width - 16), rowH - 4,
+                        UiMetrics.ButtonRadius, rowBg, rowBorder);
+                    if (selected)
+                        UiPainter.RoundedFill(canvas, x + 10, ry + 8, 3, rowH - 16, 1, Accent);
+
+                    IconManager.DrawBadge(canvas, ResolveEntryIcon(entry), x + 18, ry + 7, 24, 6);
+
+                    int sizeW = 84;
+                    int badgeW = width >= 380 ? 114 : 0;
+                    int nameX = x + 52;
+                    int nameW = Math.Max(40, width - 66 - sizeW - (badgeW > 0 ? badgeW + 10 : 0));
+
+                    ModernFontAtlas.DrawTextClipped(canvas, entry.Name ?? "", nameX, ry + 10,
+                        nameW, ModernFontSize.Body, selected ? MainText : SystemTheme.SecondaryText, rowBg);
+
+                    if (badgeW > 0)
+                    {
+                        UiComponents.DrawStatusBadge(canvas, x + width - sizeW - badgeW - 18, ry + 9,
+                            badgeW, 20, entry.FileTypeLabel ?? "File", ResolveTypeAccent(entry));
+                    }
+
+                    ModernFontAtlas.DrawTextRight(canvas, entry.GetFormattedSize(), x + width - 18, ry + 11,
+                        sizeW, ModernFontSize.Small, selected ? MainText : SecondaryText, rowBg);
+                }
+                return;
+            }
+
+            // Compact fallback for tiny heights
             int hdrH = FileManagerApp.ListHeaderHeight;
-            int rowH = FileManagerApp.ListRowHeight;
-            canvas.DrawFilledRectangle(ChromeRaised, x + 1, y + 1, Math.Max(1, width - 2), hdrH);
-            canvas.DrawLine(ChromeBorder, x + 1, y + hdrH, x + width - 1, y + hdrH);
+            int compactRowH = FileManagerApp.ListRowHeight;
+            UiComponents.DrawTableFrame(canvas, x, y, width, height, hdrH);
 
             int sizeColW = 76;
-            int typeColW = Math.Min(120, Math.Max(0, (width - 210)));
+            int typeColW = Math.Min(120, Math.Max(0, width - 210));
             int nameColW = Math.Max(40, width - sizeColW - typeColW - 36);
 
-            SmallTextRenderer.DrawClipped(canvas, "NAME", x + 30, y + 8, nameColW, SecondaryText);
+            ModernFontAtlas.DrawTextClipped(canvas, "NAME", x + 30, y + 6, nameColW, ModernFontSize.Small, SecondaryText, SystemTheme.WindowTitlebar);
             if (typeColW >= 56)
-                SmallTextRenderer.DrawClipped(canvas, "TYPE", x + 30 + nameColW + 6, y + 8, typeColW - 6, SecondaryText);
-            SmallTextRenderer.DrawClipped(canvas, "SIZE", x + width - sizeColW, y + 8, sizeColW - 6, SecondaryText);
+                ModernFontAtlas.DrawTextClipped(canvas, "TYPE", x + 30 + nameColW + 6, y + 6, typeColW - 6, ModernFontSize.Small, SecondaryText, SystemTheme.WindowTitlebar);
+            ModernFontAtlas.DrawTextClipped(canvas, "SIZE", x + width - sizeColW, y + 6, sizeColW - 6, ModernFontSize.Small, SecondaryText, SystemTheme.WindowTitlebar);
 
-            int maxRows = Math.Max(1, (height - hdrH) / rowH);
+            int compactMaxRows = Math.Max(1, (height - hdrH) / compactRowH);
+            for (int r = 0; r < compactMaxRows; r++)
+            {
+                int index = app.ScrollIndex + r;
+                if (index >= app.Entries.Count)
+                    break;
+
+                FileEntry entry = app.Entries[index];
+                int ry = y + hdrH + r * compactRowH;
+                if (ry + compactRowH > y + height)
+                    break;
+
+                bool selected = index == app.SelectedIndex;
+                Color rowBg = UiComponents.DrawTableRowSurface(canvas, x, ry, width, compactRowH, r, selected, false);
+
+                IconManager.DrawScaled(canvas, ResolveEntryIcon(entry), x + 8, ry + 5, 16, 16);
+                ModernFontAtlas.DrawTextClipped(canvas, entry.Name ?? "", x + 30, ry + 6, nameColW, ModernFontSize.Small, MainText, rowBg);
+                if (typeColW >= 56)
+                    ModernFontAtlas.DrawTextClipped(canvas, entry.FileTypeLabel ?? "", x + 30 + nameColW + 6, ry + 6, typeColW - 6, ModernFontSize.Small, SecondaryText, rowBg);
+                ModernFontAtlas.DrawTextClipped(canvas, entry.GetFormattedSize(), x + width - sizeColW, ry + 6, sizeColW - 6, ModernFontSize.Small, SecondaryText, rowBg);
+            }
+        }
+
+        private void RenderDetailsViewV4(Canvas canvas, int x, int y, int width, int height)
+        {
+            int hdrH = FileManagerApp.DetailsHeaderHeightV4;
+            int rowH = FileManagerApp.DetailsRowHeightV4;
+            UiComponents.DrawTableFrame(canvas, x, y, width, height, hdrH);
+
+            int accessColW = width >= 540 ? 116 : 0;
+            int sizeColW = 86;
+            int typeColW = Math.Min(138, Math.Max(0, width - accessColW - sizeColW - 190));
+            int nameColW = Math.Max(60, width - accessColW - sizeColW - typeColW - 38);
+
+            Color hdrBg = SystemTheme.WindowTitlebar;
+            string nameHdr = app.SortMode == 0 ? "NAME ^" : "NAME";
+            string typeHdr = app.SortMode == 2 ? "TYPE ^" : "TYPE";
+            string sizeHdr = app.SortMode == 1 ? "SIZE ^" : "SIZE";
+
+            int colNameX = x + 36;
+            int colTypeX = colNameX + nameColW + 6;
+            int colSizeX = colTypeX + (typeColW >= 56 ? typeColW : 0);
+            int colAccessX = colSizeX + sizeColW;
+
+            ModernFontAtlas.DrawTextClipped(canvas, nameHdr, colNameX, y + 8, nameColW,
+                ModernFontSize.Small, app.SortMode == 0 ? Accent : SecondaryText, hdrBg);
+            if (typeColW >= 56)
+                ModernFontAtlas.DrawTextClipped(canvas, typeHdr, colTypeX, y + 8, typeColW - 6,
+                    ModernFontSize.Small, app.SortMode == 2 ? Accent : SecondaryText, hdrBg);
+            ModernFontAtlas.DrawTextClipped(canvas, sizeHdr, colSizeX, y + 8, sizeColW - 6,
+                ModernFontSize.Small, app.SortMode == 1 ? Accent : SecondaryText, hdrBg);
+            if (accessColW > 0)
+                ModernFontAtlas.DrawTextClipped(canvas, "STORAGE", colAccessX, y + 8, accessColW - 8,
+                    ModernFontSize.Small, SecondaryText, hdrBg);
+
+            if (app.Entries.Count == 0 && width >= 180 && height >= 120)
+            {
+                bool filtering = !string.IsNullOrEmpty(app.SearchText);
+                UiComponents.DrawEmptyState(canvas, x + 16, y + hdrH + 14, width - 32, Math.Min(156, height - hdrH - 28),
+                    filtering ? IconType.Search : IconType.Folder,
+                    filtering ? "No matching entries" : "Folder is empty",
+                    filtering ? ("Filter: '" + app.SearchText + "'") : "Use + Folder (F7) or + File (F8) to add items");
+                return;
+            }
+
+            int maxRows = Math.Max(1, (height - hdrH - 4) / rowH);
             for (int r = 0; r < maxRows; r++)
             {
                 int index = app.ScrollIndex + r;
@@ -3468,60 +4286,256 @@ namespace ZonderqOS.GUI.Apps
                     break;
 
                 FileEntry entry = app.Entries[index];
-                int ry = y + hdrH + r * rowH;
-                if (ry + rowH > y + height)
+                int ry = y + hdrH + 2 + r * rowH;
+                if (ry + rowH > y + height - 2)
                     break;
 
                 bool selected = index == app.SelectedIndex;
-                if (selected)
+                Color rowBg = UiComponents.DrawTableRowSurface(canvas, x, ry, width, rowH, r, selected, false);
+
+                IconManager.DrawBadge(canvas, ResolveEntryIcon(entry), x + 10, ry + 5, 20, 5);
+                ModernFontAtlas.DrawTextClipped(canvas, entry.Name ?? "", colNameX, ry + 8,
+                    nameColW, ModernFontSize.Small, selected ? MainText : SystemTheme.SecondaryText, rowBg);
+
+                if (typeColW >= 56)
                 {
-                    canvas.DrawFilledRectangle(Color.FromArgb(41, 66, 87), x + 2, ry + 1, Math.Max(1, width - 4), rowH - 2);
-                    canvas.DrawFilledRectangle(Accent, x + 2, ry + 1, 3, rowH - 2);
+                    if (typeColW >= 98)
+                    {
+                        UiComponents.DrawStatusBadge(canvas, colTypeX, ry + 5, Math.Min(typeColW - 8, 122), 20,
+                            entry.FileTypeLabel ?? "File", ResolveTypeAccent(entry));
+                    }
+                    else
+                    {
+                        ModernFontAtlas.DrawTextClipped(canvas, entry.FileTypeLabel ?? "", colTypeX, ry + 8,
+                            typeColW - 6, ModernFontSize.Small, SecondaryText, rowBg);
+                    }
                 }
 
-                IconManager.DrawScaled(canvas, ResolveEntryIcon(entry), x + 8, ry + 5, 16, 16);
-                Color fg = selected ? Color.WhiteSmoke : MainText;
-                SmallTextRenderer.DrawClipped(canvas, entry.Name ?? "", x + 30, ry + 9, nameColW, fg);
-                if (typeColW >= 56)
-                    SmallTextRenderer.DrawClipped(canvas, entry.FileTypeLabel ?? "", x + 30 + nameColW + 6, ry + 9, typeColW - 6, SecondaryText);
-                SmallTextRenderer.DrawClipped(canvas, entry.GetFormattedSize(), x + width - sizeColW, ry + 9, sizeColW - 6, SecondaryText);
+                ModernFontAtlas.DrawTextClipped(canvas, entry.GetFormattedSize(), colSizeX, ry + 8,
+                    sizeColW - 6, ModernFontSize.Small, selected ? MainText : SecondaryText, rowBg);
+
+                if (accessColW > 0)
+                {
+                    bool isVirt = VirtualFs.IsVirtualPath(entry.FullPath);
+                    bool isRo = ZonderqOS.Storage.FileStoragePolicy.IsReadOnlyMountPath(entry.FullPath);
+                    string tag = (isVirt ? "VFS" : "FAT32") + (isRo ? " | RO" : " | RW");
+                    ModernFontAtlas.DrawTextClipped(canvas, tag, colAccessX, ry + 8,
+                        accessColW - 10, ModernFontSize.Small, isRo ? SystemTheme.Warning : SecondaryText, rowBg);
+                }
             }
+        }
+
+        private void RenderInspectorPaneV4(Canvas canvas, int x, int y, int width, int height)
+        {
+            bool hasSelection = app.SelectedIndex >= 0 && app.SelectedIndex < app.Entries.Count;
+            FileEntry entry = hasSelection ? app.Entries[app.SelectedIndex] : null;
+            Color cardBg = SystemTheme.PanelSurface;
+
+            UiComponents.DrawDashboardCard(canvas, x, y, width, height,
+                hasSelection ? "INSPECTOR" : "FOLDER OVERVIEW",
+                hasSelection ? ResolveTypeAccent(entry) : Accent);
+
+            if (entry != null)
+            {
+                int badgeSize = 54;
+                IconManager.DrawBadge(canvas, ResolveEntryIcon(entry),
+                    x + (width - badgeSize) / 2, y + 38, badgeSize, 13);
+
+                ModernFontAtlas.DrawTextCentered(canvas, entry.Name ?? "",
+                    x + 12, y + 102, width - 24, ModernFontSize.Body, MainText, cardBg);
+
+                int pillW = Math.Min(width - 36, 136);
+                UiComponents.DrawStatusBadge(canvas, x + (width - pillW) / 2, y + 126, pillW, 22,
+                    entry.FileTypeLabel ?? "File", ResolveTypeAccent(entry));
+
+                int metaY = y + 160;
+                canvas.DrawLine(ChromeBorder, x + 12, metaY, x + width - 12, metaY);
+                metaY += 10;
+
+                bool isVirt = VirtualFs.IsVirtualPath(entry.FullPath);
+                bool isRo = ZonderqOS.Storage.FileStoragePolicy.IsReadOnlyMountPath(entry.FullPath);
+                bool isProt = ZonderqOS.Storage.FileStoragePolicy.IsProtectedSystemPath(entry.FullPath, out _);
+
+                DrawInspectorRow(canvas, x + 14, metaY, width - 28, "Size",
+                    entry.IsDirectory ? "Directory" : entry.GetFormattedSize(), cardBg);
+                metaY += 24;
+                DrawInspectorRow(canvas, x + 14, metaY, width - 28, "FS",
+                    isVirt ? "VirtualFS" : "FAT32", cardBg);
+                metaY += 24;
+                DrawInspectorRow(canvas, x + 14, metaY, width - 28, "Access",
+                    isProt ? "Protected" : (isRo ? "Read-Only" : "Read / Write"), cardBg);
+                metaY += 24;
+
+                if (metaY + 34 < y + height - 86)
+                {
+                    ModernFontAtlas.DrawTextClipped(canvas, "Path", x + 14, metaY, width - 28,
+                        ModernFontSize.Small, SecondaryText, cardBg);
+                    ModernFontAtlas.DrawTextClipped(canvas, entry.FullPath ?? "", x + 14, metaY + 16, width - 28,
+                        ModernFontSize.Small, MainText, cardBg);
+                }
+
+                // Quick action buttons at bottom of inspector
+                if (height >= 280)
+                {
+                    int btnW = (width - 30) / 2;
+                    int btnY1 = y + height - 72;
+                    int btnY2 = y + height - 36;
+                    canvas.DrawLine(ChromeBorder, x + 12, btnY1 - 10, x + width - 12, btnY1 - 10);
+                    UiControls.DrawButton(canvas, x + 12, btnY1, btnW, 28, "Open", null, UiButtonVariant.Primary, false);
+                    UiControls.DrawButton(canvas, x + 18 + btnW, btnY1, btnW, 28, "Rename", null, UiButtonVariant.Secondary, false);
+                    UiControls.DrawButton(canvas, x + 12, btnY2, btnW, 28, "Props", null, UiButtonVariant.Secondary, false);
+                    UiControls.DrawButton(canvas, x + 18 + btnW, btnY2, btnW, 28, "Delete", null, UiButtonVariant.Danger, false);
+                }
+            }
+            else
+            {
+                app.CountEntryKinds(out int folders, out int files);
+                IconManager.DrawBadge(canvas, IconType.Folder, x + (width - 52) / 2, y + 40, 52, 12);
+                ModernFontAtlas.DrawTextCentered(canvas, app.CurrentPath ?? "/",
+                    x + 12, y + 102, width - 24, ModernFontSize.Body, MainText, cardBg);
+
+                int metaY = y + 136;
+                canvas.DrawLine(ChromeBorder, x + 12, metaY, x + width - 12, metaY);
+                metaY += 12;
+                DrawInspectorRow(canvas, x + 14, metaY, width - 28, "Items", app.Entries.Count.ToString(), cardBg);
+                metaY += 24;
+                DrawInspectorRow(canvas, x + 14, metaY, width - 28, "Folders", folders.ToString(), cardBg);
+                metaY += 24;
+                DrawInspectorRow(canvas, x + 14, metaY, width - 28, "Files", files.ToString(), cardBg);
+                metaY += 24;
+                DrawInspectorRow(canvas, x + 14, metaY, width - 28, "View", app.ViewModeLabel, cardBg);
+
+                if (FileClipboard.HasItem && height >= 280)
+                {
+                    int clipY = y + height - 76;
+                    ModernFontAtlas.DrawTextClipped(canvas,
+                        (FileClipboard.IsCut ? "Ready to move: " : "Ready to copy: ") + (FileClipboard.DisplayName ?? ""),
+                        x + 14, clipY, width - 28, ModernFontSize.Small, SystemTheme.Success, cardBg);
+                    UiControls.DrawButton(canvas, x + 12, y + height - 36, width - 24, 28,
+                        "Paste Here [Ctrl+V]", null, UiButtonVariant.Primary, false);
+                }
+            }
+        }
+
+        private static void DrawInspectorRow(Canvas canvas, int x, int y, int width, string label, string value, Color bg)
+        {
+            ModernFontAtlas.DrawTextClipped(canvas, label, x, y, Math.Max(40, width / 2 - 4),
+                ModernFontSize.Small, SystemTheme.MutedText, bg);
+            ModernFontAtlas.DrawTextRight(canvas, value, x + width, y, Math.Max(48, width / 2 + 12),
+                ModernFontSize.Small, SystemTheme.PrimaryText, bg);
+        }
+
+        private void RenderTransferOverlayV4(Canvas canvas)
+        {
+            int width = Math.Min(460, Math.Max(0, Width - 24));
+            int height = 148;
+            if (width < 180 || Height < height + 16)
+                return;
+            int x = X + (Width - width) / 2;
+            int y = Y + (Height - height) / 2;
+            Color dlgBg = SystemTheme.SurfaceElevated;
+
+            UiPainter.Shadow(canvas, x, y, width, height, UiMetrics.WindowRadius);
+            UiPainter.RoundedPanel(canvas, x, y, width, height, UiMetrics.WindowRadius, dlgBg, SystemTheme.AccentBorder);
+            UiPainter.RoundedTop(canvas, x + 1, y + 1, width - 2, 36, UiMetrics.WindowRadius - 1, SystemTheme.WindowTitlebar);
+            canvas.DrawFilledRectangle(Accent, x + 12, y + 1, width - 24, 2);
+
+            ModernFontAtlas.DrawTextClipped(canvas, app.TransferTitle ?? "File Transfer", x + 16, y + 10,
+                width - 32, ModernFontSize.Body, MainText, SystemTheme.WindowTitlebar);
+            ModernFontAtlas.DrawTextClipped(canvas, app.TransferDetail ?? "", x + 16, y + 52,
+                width - 32, ModernFontSize.Small, SecondaryText, dlgBg);
+            UiComponents.DrawProgressBar(canvas, x + 16, y + 80, width - 32, 16, app.TransferPercent, 100, Accent);
+            ModernFontAtlas.DrawTextRight(canvas, app.TransferPercent + "%", x + width - 16, y + 106,
+                60, ModernFontSize.Small, MainText, dlgBg);
         }
 
         private void RenderExtendedDialog(Canvas canvas)
         {
-            int width = Math.Min(480, Math.Max(0, Width - 16));
-            int height = Math.Min(182, Math.Max(0, Height - 16));
+            int width = Math.Min(520, Math.Max(0, Width - 16));
+            int height = Math.Min(256, Math.Max(0, Height - 16));
             if (width < 120 || height < 80)
                 return;
             int x = X + (Width - width) / 2;
             int y = Y + (Height - height) / 2;
 
             bool isDelete = app.DialogMode == 4;
-            Color borderColor = isDelete ? Color.FromArgb(215, 86, 91) : Accent;
-            canvas.DrawFilledRectangle(Color.FromArgb(18, 22, 27), x + 4, y + 4, width, height);
-            canvas.DrawFilledRectangle(Color.FromArgb(34, 40, 48), x, y, width, height);
-            canvas.DrawRectangle(borderColor, x, y, width, height);
-            canvas.DrawFilledRectangle(borderColor, x, y, width, 28);
+            Color accentColor = isDelete ? SystemTheme.Error : Accent;
+            Color dlgBg = SystemTheme.SurfaceElevated;
+            UiPainter.Shadow(canvas, x, y, width, height, UiMetrics.WindowRadius);
+            UiPainter.RoundedPanel(canvas, x, y, width, height, UiMetrics.WindowRadius, dlgBg, accentColor);
+            UiPainter.RoundedTop(canvas, x + 1, y + 1, width - 2, 42, UiMetrics.WindowRadius - 1,
+                isDelete ? accentColor : SystemTheme.WindowTitlebar);
+            if (!isDelete)
+                canvas.DrawFilledRectangle(accentColor, x + 12, y + 1, width - 24, 2);
 
             if (isDelete)
             {
                 FileEntry t = app.ModalTargetEntry;
                 string itemLabel = t != null ? ((t.IsDirectory ? "folder" : "file") + " '" + t.Name + "'") : "item";
-                SmallTextRenderer.DrawClipped(canvas, "CONFIRM PERMANENT DELETE", x + 12, y + 9, width - 24, Color.WhiteSmoke);
-                SmallTextRenderer.DrawClipped(canvas, "Delete " + itemLabel + "?", x + 14, y + 44, width - 28, MainText);
-                SmallTextRenderer.DrawClipped(canvas, "Path: " + (t?.FullPath ?? ""), x + 14, y + 68, width - 28, SecondaryText);
-                SmallTextRenderer.DrawClipped(canvas, "This action cannot be undone on FAT32.", x + 14, y + 94, width - 28, Color.FromArgb(224, 174, 76));
-                SmallTextRenderer.DrawClipped(canvas, "ENTER CONFIRM DELETE   ESC CANCEL", x + 14, y + height - 26, width - 28, Color.WhiteSmoke);
+                ModernFontAtlas.DrawTextClipped(canvas, "Confirm Permanent Delete", x + 16, y + 12,
+                    width - 32, ModernFontSize.Body, Color.White, accentColor);
+
+                if (height >= 180)
+                {
+                    IconManager.DrawBadge(canvas, t != null ? ResolveEntryIcon(t) : IconType.File,
+                        x + 18, y + 56, 40, 9);
+                    ModernFontAtlas.DrawTextClipped(canvas, "Delete " + itemLabel + "?",
+                        x + 70, y + 58, width - 88, ModernFontSize.Body, MainText, dlgBg);
+                    ModernFontAtlas.DrawTextClipped(canvas, "Path: " + (t?.FullPath ?? ""),
+                        x + 70, y + 82, width - 88, ModernFontSize.Small, SecondaryText, dlgBg);
+
+                    Color warnBg = SystemTheme.PanelSurface;
+                    UiPainter.RoundedPanel(canvas, x + 18, y + 112, width - 36, 44, UiMetrics.ButtonRadius,
+                        warnBg, SystemTheme.Warning);
+                    ModernFontAtlas.DrawTextClipped(canvas, "Warning: This deletion is permanent on FAT32 storage.",
+                        x + 30, y + 126, width - 60, ModernFontSize.Small, SystemTheme.Warning, warnBg);
+
+                    canvas.DrawLine(ChromeBorder, x + 16, y + height - 56, x + width - 16, y + height - 56);
+                    UiControls.DrawButton(canvas, x + width - 172, y + height - 44, 154, 32,
+                        "Delete [Enter]", null, UiButtonVariant.Danger, false);
+                    UiControls.DrawButton(canvas, x + width - 294, y + height - 44, 112, 32,
+                        "Cancel [Esc]", null, UiButtonVariant.Secondary, false);
+                }
+                else
+                {
+                    ModernFontAtlas.DrawTextClipped(canvas, "Delete " + itemLabel + "?",
+                        x + 14, y + 50, width - 28, ModernFontSize.Small, MainText, dlgBg);
+                    ModernFontAtlas.DrawTextClipped(canvas, "ENTER CONFIRM   ESC CANCEL",
+                        x + 14, y + height - 24, width - 28, ModernFontSize.Small, SecondaryText, dlgBg);
+                }
             }
             else
             {
-                SmallTextRenderer.DrawClipped(canvas, "PROPERTIES: " + (app.DialogName ?? ""), x + 12, y + 9, width - 24, Color.WhiteSmoke);
-                SmallTextRenderer.DrawClipped(canvas, app.PropertiesLine1, x + 14, y + 44, width - 28, MainText);
-                SmallTextRenderer.DrawClipped(canvas, app.PropertiesLine2, x + 14, y + 68, width - 28, SecondaryText);
-                SmallTextRenderer.DrawClipped(canvas, app.PropertiesLine3, x + 14, y + 92, width - 28, SecondaryText);
-                SmallTextRenderer.DrawClipped(canvas, app.PropertiesLine4, x + 14, y + 116, width - 28, Color.FromArgb(143, 190, 226));
-                SmallTextRenderer.DrawClipped(canvas, "ENTER / ESC CLOSE", x + 14, y + height - 26, width - 28, SecondaryText);
+                FileEntry t = app.ModalTargetEntry;
+                IconManager.DrawBadge(canvas, t != null ? ResolveEntryIcon(t) : IconType.File,
+                    x + 14, y + 9, 26, 6);
+                ModernFontAtlas.DrawTextClipped(canvas, "Properties: " + (app.DialogName ?? ""),
+                    x + 48, y + 12, width - 64, ModernFontSize.Body, MainText, SystemTheme.WindowTitlebar);
+
+                if (height >= 190)
+                {
+                    Color cardBg = SystemTheme.PanelSurface;
+                    UiPainter.RoundedPanel(canvas, x + 16, y + 54, width - 32, height - 118,
+                        UiMetrics.TileRadius, cardBg, ChromeBorder);
+
+                    ModernFontAtlas.DrawTextClipped(canvas, app.PropertiesLine1, x + 28, y + 66,
+                        width - 56, ModernFontSize.Body, MainText, cardBg);
+                    canvas.DrawLine(ChromeBorder, x + 26, y + 92, x + width - 26, y + 92);
+                    ModernFontAtlas.DrawTextClipped(canvas, app.PropertiesLine2, x + 28, y + 100,
+                        width - 56, ModernFontSize.Small, SecondaryText, cardBg);
+                    ModernFontAtlas.DrawTextClipped(canvas, app.PropertiesLine3, x + 28, y + 124,
+                        width - 56, ModernFontSize.Small, SecondaryText, cardBg);
+                    ModernFontAtlas.DrawTextClipped(canvas, app.PropertiesLine4, x + 28, y + 148,
+                        width - 56, ModernFontSize.Small, SystemTheme.AccentHover, cardBg);
+
+                    UiControls.DrawButton(canvas, x + width - 148, y + height - 46, 132, 32,
+                        "Close [Esc]", null, UiButtonVariant.Primary, false);
+                }
+                else
+                {
+                    ModernFontAtlas.DrawTextClipped(canvas, app.PropertiesLine1, x + 14, y + 48, width - 28, ModernFontSize.Small, MainText, dlgBg);
+                    ModernFontAtlas.DrawTextClipped(canvas, app.PropertiesLine2, x + 14, y + 70, width - 28, ModernFontSize.Small, SecondaryText, dlgBg);
+                }
             }
         }
     }

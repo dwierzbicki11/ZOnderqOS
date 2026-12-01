@@ -163,7 +163,7 @@ namespace ZonderqOS.GUI
 
             UiPainter.Shadow(canvas, X, Y, Width, Height, UiMetrics.MenuRadius);
             UiPainter.RoundedPanel(canvas, X, Y, Width, Height, UiMetrics.MenuRadius,
-                UiPalette.Surface, UiPalette.Border);
+                UiPalette.Surface, UiPalette.AccentBorder);
 
             int rowHeight = RowHeight;
             int padding = VerticalPadding;
@@ -173,29 +173,32 @@ namespace ZonderqOS.GUI
                 int itemY = Y + padding + i * rowHeight;
                 if (itemY + rowHeight > Y + Height)
                     break;
-                if (i == hoveredIndex && Width > Padding * 2 && rowHeight > 2)
+                if (i == 3 && rowHeight >= 24 && Width > Padding * 2 + 12)
+                    canvas.DrawLine(UiPalette.Border, X + Padding + 6, itemY - 1, X + Width - Padding - 6, itemY - 1);
+
+                bool isHover = i == hoveredIndex;
+                Color rowBg = isHover ? SystemTheme.SurfaceSelected : UiPalette.Surface;
+                if (isHover && Width > Padding * 2 && rowHeight > 2)
                 {
-                    UiPainter.RoundedFill(canvas, X + Padding, itemY,
-                        Width - Padding * 2, rowHeight - 1, UiMetrics.TileRadius,
-                        UiPalette.SurfaceHover);
-                    if (rowHeight >= 8 && Width > Padding * 2 + 12)
-                        canvas.DrawFilledRectangle(SystemTheme.Accent, X + Padding + 6,
-                            itemY + rowHeight - 4, Width - Padding * 2 - 12, 2);
+                    UiPainter.RoundedPanel(canvas, X + Padding, itemY + 1,
+                        Width - Padding * 2, rowHeight - 2, UiMetrics.TileRadius,
+                        rowBg, UiPalette.Accent);
+                    if (rowHeight >= 14)
+                        UiPainter.RoundedFill(canvas, X + Padding + 3, itemY + 6, 3, rowHeight - 12, 1, SystemTheme.Accent);
                 }
 
                 if (drawIcons)
                 {
                     int iconTop = itemY + (rowHeight - 24) / 2;
-                    UiPainter.RoundedFill(canvas, X + 14, iconTop, 24, 24,
-                        UiMetrics.TileRadius, UiPalette.SurfaceRaised);
-                    IconManager.DrawScaled(canvas, entries[i].Icon, X + 17, iconTop + 3, 18, 18);
+                    IconManager.DrawBadge(canvas, entries[i].Icon, X + 15, iconTop, 24, 6);
                 }
-                int textX = drawIcons ? X + 48 : X + Padding + 4;
-                int textWidth = Width - (textX - X) - 8;
+                int textX = drawIcons ? X + 48 : X + Padding + 6;
+                int textWidth = Width - (textX - X) - 10;
                 if (textWidth > 0)
-                    SmallTextRenderer.DrawClipped(canvas, entries[i].Label, textX,
-                        itemY + Math.Max(0, (rowHeight - 10) / 2), textWidth,
-                        i == hoveredIndex ? Color.WhiteSmoke : Color.FromArgb(221, 228, 234));
+                    UiTypography.Body(canvas, entries[i].Label, textX,
+                        itemY + Math.Max(0, (rowHeight - 15) / 2), textWidth,
+                        isHover ? UiPalette.Text : UiPalette.TextSecondary,
+                        rowBg);
             }
         }
     }

@@ -34,16 +34,16 @@ namespace ZonderqOS.GUI.Apps
             "+/-", "0", ".", "="
         };
 
-        private static readonly Color Surface = Color.FromArgb(20, 25, 31);
-        private static readonly Color Panel = Color.FromArgb(27, 34, 41);
-        private static readonly Color ButtonNormal = Color.FromArgb(34, 42, 50);
-        private static readonly Color ButtonHover = Color.FromArgb(44, 57, 69);
-        private static readonly Color FunctionButton = Color.FromArgb(31, 39, 47);
-        private static readonly Color OperatorButton = Color.FromArgb(31, 49, 63);
-        private static readonly Color ClearButton = Color.FromArgb(58, 40, 44);
-        private static readonly Color Border = Color.FromArgb(57, 70, 82);
-        private static readonly Color Text = Color.FromArgb(234, 239, 244);
-        private static readonly Color Muted = Color.FromArgb(132, 149, 164);
+        private static Color Surface => SystemTheme.WindowBackground;
+        private static Color Panel => SystemTheme.PanelSurface;
+        private static Color ButtonNormal => SystemTheme.ButtonBackground;
+        private static Color ButtonHover => SystemTheme.PanelHover;
+        private static Color FunctionButton => SystemTheme.SurfaceElevated;
+        private static Color OperatorButton => SystemTheme.SurfaceSelected;
+        private static Color ClearButton => SystemTheme.IsLightTheme ? Color.FromArgb(245, 224, 228) : Color.FromArgb(62, 38, 44);
+        private static Color Border => SystemTheme.Border;
+        private static Color Text => SystemTheme.PrimaryText;
+        private static Color Muted => SystemTheme.MutedText;
 
         private readonly Action closeCallback;
         private string entry = "0";
@@ -165,11 +165,11 @@ namespace ZonderqOS.GUI.Apps
 
             if (contentWidth >= 80)
             {
-                IconManager.DrawScaled(canvas, IconType.Calculator, contentX + 8, contentY + 8, 28, 28);
-                SmallTextRenderer.DrawClipped(canvas, "STANDARD CALCULATOR",
-                    contentX + 46, contentY + 12, System.Math.Max(1, contentWidth - 54), Text);
-                SmallTextRenderer.DrawClipped(canvas, "KEYBOARD AND MOUSE",
-                    contentX + 46, contentY + 28, System.Math.Max(1, contentWidth - 54), Muted);
+                IconManager.DrawBadge(canvas, IconType.Calculator, contentX + 6, contentY + 6, 30, 8);
+                UiTypography.Subheading(canvas, "Calculator",
+                    contentX + 44, contentY + 4, System.Math.Max(1, contentWidth - 52), Text, Surface);
+                ModernFontAtlas.DrawTextClipped(canvas, "Standard  |  Keyboard & Mouse",
+                    contentX + 44, contentY + 24, System.Math.Max(1, contentWidth - 52), ModernFontSize.Small, Muted, Surface);
             }
 
             // The full display ends 227px below the top of the window. Below
@@ -231,12 +231,12 @@ namespace ZonderqOS.GUI.Apps
                     System.Math.Max(30, displayWidth - 48), Muted);
 
             string displayText = errorState ? errorMessage : entry;
-            int textWidth = SmallTextRenderer.Width(displayText);
-            int textX = displayX + displayWidth - 12 - textWidth;
+            int textWidth = ModernFontAtlas.MeasureWidth(displayText, ModernFontSize.Heading);
+            int textX = displayX + displayWidth - 14 - textWidth;
             if (textX < displayX + 10)
                 textX = displayX + 10;
-            SmallTextRenderer.DrawClipped(canvas, displayText, textX, displayY + 54,
-                System.Math.Max(20, displayX + displayWidth - 10 - textX), Text);
+            ModernFontAtlas.DrawTextClipped(canvas, displayText, textX, displayY + 46,
+                System.Math.Max(20, displayX + displayWidth - 10 - textX), ModernFontSize.Heading, Text, Panel);
         }
 
         private void RenderButtons(Canvas canvas)
@@ -257,19 +257,22 @@ namespace ZonderqOS.GUI.Apps
 
                 Color background = GetButtonBackground(index, hovered);
                 Color border = hovered ? SystemTheme.AccentBorder : Border;
+                Color labelColor = Text;
                 if (index == 27)
                 {
                     background = hovered ? SystemTheme.AccentBorder : SystemTheme.Accent;
                     border = SystemTheme.AccentBorder;
+                    labelColor = Color.White;
                 }
 
                 UiPainter.RoundedPanel(canvas, x, y, buttonWidth, buttonHeight,
                     UiMetrics.ButtonRadius, background, border);
                 if (hovered)
-                    canvas.DrawFilledRectangle(SystemTheme.Accent, x, y, buttonWidth, 2);
+                    canvas.DrawFilledRectangle(SystemTheme.Accent, x + 6, y + 1, System.Math.Max(4, buttonWidth - 12), 2);
 
-                SmallTextRenderer.DrawCentered(canvas, ButtonLabels[index], x + 4,
-                    y + (buttonHeight / 2) - 3, System.Math.Max(20, buttonWidth - 8), Text);
+                ModernFontAtlas.DrawTextCentered(canvas, ButtonLabels[index], x + 4,
+                    y + System.Math.Max(2, (buttonHeight - 16) / 2), System.Math.Max(20, buttonWidth - 8),
+                    buttonHeight >= 34 ? ModernFontSize.Body : ModernFontSize.Small, labelColor, background);
             }
         }
 

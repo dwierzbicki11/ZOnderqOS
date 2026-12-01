@@ -361,17 +361,17 @@ namespace ZonderqOS.GUI.Apps
 
             // Controls Toolbar (wy + 8, h: 28)
             int btnY = wy + 8;
-            DrawButton(canvas, "NEW GAME", wx + 14, btnY, 90, 24, Panel, Border, TextColor);
+            UiControls.DrawButton(canvas, wx + 14, btnY, 90, 24, "NEW GAME", false, false, false, false);
             if (phase == GamePhase.Placement)
             {
-                DrawButton(canvas, "RANDOM FLEET", wx + 110, btnY, 105, 24, Panel, Border, AccentColor);
-                DrawButton(canvas, "START BATTLE", wx + 222, btnY, 115, 24, GreenColor, Border, Color.Black);
+                UiControls.DrawButton(canvas, wx + 110, btnY, 105, 24, "RANDOM FLEET", false, false, false, false);
+                UiControls.DrawButton(canvas, wx + 222, btnY, 115, 24, "START BATTLE", true, false, false, false);
             }
 
             // Status Panel (wy + 40, h: 26)
-            canvas.DrawFilledRectangle(Panel, wx + 14, wy + 38, ww - 28, 24);
-            canvas.DrawRectangle(Border, wx + 14, wy + 38, ww - 28, 24);
-            SmallTextRenderer.Draw(canvas, statusMessage, wx + 22, wy + 44, statusColor);
+            UiPainter.RoundedPanel(canvas, wx + 14, wy + 38, ww - 28, 24, UiMetrics.ButtonRadius, SystemTheme.PanelSurface, SystemTheme.Border);
+            UiPainter.RoundedFill(canvas, wx + 21, wy + 46, 7, 7, 3, statusColor);
+            ModernFontAtlas.DrawTextClipped(canvas, statusMessage, wx + 33, wy + 43, ww - 54, ModernFontSize.Small, statusColor, SystemTheme.PanelSurface);
 
             // Left Grid: Twoja Flota
             int leftGridX = wx + 36;
@@ -386,8 +386,7 @@ namespace ZonderqOS.GUI.Apps
 
             // Footer Legend (wy + 322)
             int legY = wy + 322;
-            canvas.DrawFilledRectangle(Panel, wx + 14, legY, ww - 28, 48);
-            canvas.DrawRectangle(Border, wx + 14, legY, ww - 28, 48);
+            UiPainter.RoundedPanel(canvas, wx + 14, legY, ww - 28, 48, UiMetrics.TileRadius, SystemTheme.PanelSurface, SystemTheme.Border);
 
             // Legend Items
             canvas.DrawFilledRectangle(ShipColor, wx + 24, legY + 8, 14, 14);

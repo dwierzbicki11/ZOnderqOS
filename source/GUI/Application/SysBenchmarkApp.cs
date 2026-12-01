@@ -12,17 +12,17 @@ namespace ZonderqOS.GUI.Apps
 {
     public sealed class SysBenchmarkApp : Application
     {
-        private static readonly Color Surface = Color.FromArgb(18, 22, 28);
-        private static readonly Color Panel = Color.FromArgb(26, 33, 42);
-        private static readonly Color PanelHover = Color.FromArgb(36, 46, 58);
-        private static readonly Color Border = Color.FromArgb(52, 66, 82);
-        private static readonly Color TextColor = Color.FromArgb(235, 240, 248);
-        private static readonly Color MutedColor = Color.FromArgb(135, 150, 168);
-        private static readonly Color AccentColor = Color.FromArgb(40, 140, 230);
-        private static readonly Color GreenColor = Color.FromArgb(60, 215, 110);
-        private static readonly Color GoldColor = Color.FromArgb(245, 200, 50);
-        private static readonly Color OrangeColor = Color.FromArgb(245, 140, 45);
-        private static readonly Color RedColor = Color.FromArgb(235, 75, 75);
+        private static Color Surface => SystemTheme.WindowBackground;
+        private static Color Panel => SystemTheme.PanelSurface;
+        private static Color PanelHover => SystemTheme.PanelHover;
+        private static Color Border => SystemTheme.Border;
+        private static Color TextColor => SystemTheme.PrimaryText;
+        private static Color MutedColor => SystemTheme.MutedText;
+        private static Color AccentColor => SystemTheme.Accent;
+        private static Color GreenColor => SystemTheme.Success;
+        private static Color GoldColor => SystemTheme.Warning;
+        private static Color OrangeColor => SystemTheme.Warning;
+        private static Color RedColor => SystemTheme.Error;
 
         private const int HeaderHeight = 38;
         private int activeTab = 0; // 0 = Tests, 1 = Specs, 2 = Comparison
@@ -73,10 +73,10 @@ namespace ZonderqOS.GUI.Apps
 
         private readonly string benchmarkDir;
         private readonly string benchmarkTestPath;
-        private string cachedCpuLine = "• Sieve of Eratosthenes: prime-number benchmark pending";
-        private string cachedMandelLine = "• Mandelbrot complex-set CRC32 check: pending";
-        private string cachedRamLine = "• RAM: 256 KB buffer benchmark (40 passes) - pending";
-        private string cachedGpuLine = "• Software Canvas Rendering (CPU 32-bit Linear Framebuffer): 600 rects & lines - pending";
+        private string cachedCpuLine = "- Sieve of Eratosthenes: prime-number benchmark pending";
+        private string cachedMandelLine = "- Mandelbrot complex-set CRC32 check: pending";
+        private string cachedRamLine = "- RAM: 256 KB buffer benchmark (40 passes) - pending";
+        private string cachedGpuLine = "- Software Canvas Rendering (CPU 32-bit Linear Framebuffer): 600 rects & lines - pending";
         private string cachedVfsLine;
         private string cachedScoreLine = "Z-SCORE: RUN TEST";
         private int cachedCpuMipsLine = -1;
@@ -99,7 +99,7 @@ namespace ZonderqOS.GUI.Apps
             closeCallback = onClose;
             benchmarkDir = ResolveBenchmarkDirectory();
             benchmarkTestPath = benchmarkDir + "/benchmark_io.tmp";
-            cachedVfsLine = "• Disk VFS: creating test file " + benchmarkTestPath + " and verifying data - pending";
+            cachedVfsLine = "- Disk VFS: creating test file " + benchmarkTestPath + " and verifying data - pending";
             Window = new Window(x, y, 600, 440, "System Benchmark and Hardware Diagnostics");
             Window.CloseAction = Close;
 
@@ -767,10 +767,10 @@ namespace ZonderqOS.GUI.Apps
             int tabW = 145;
             int tabH = 26;
 
-            DrawTab(canvas, "⚡ BENCHMARK", wx + 12, tabY, tabW, tabH, activeTab == 0);
-            DrawTab(canvas, "💻 SYSTEM SPECS", wx + 12 + tabW + 6, tabY, tabW, tabH, activeTab == 1);
-            DrawTab(canvas, "📊 RANKING", wx + 12 + (tabW + 6) * 2, tabY, tabW, tabH, activeTab == 2);
-            DrawTab(canvas, "🩺 DIAGNOSTICS", wx + 12 + (tabW + 6) * 3, tabY, tabW, tabH, activeTab == 3);
+            DrawTab(canvas, "BENCHMARK", wx + 12, tabY, tabW, tabH, activeTab == 0);
+            DrawTab(canvas, "SYSTEM SPECS", wx + 12 + tabW + 6, tabY, tabW, tabH, activeTab == 1);
+            DrawTab(canvas, "RANKING", wx + 12 + (tabW + 6) * 2, tabY, tabW, tabH, activeTab == 2);
+            DrawTab(canvas, "DIAGNOSTICS", wx + 12 + (tabW + 6) * 3, tabY, tabW, tabH, activeTab == 3);
 
             canvas.DrawLine(Border, wx + 10, tabY + tabH + 6, wx + ww - 10, tabY + tabH + 6);
 
@@ -801,13 +801,7 @@ namespace ZonderqOS.GUI.Apps
             SmallTextRenderer.DrawClipped(canvas, runner.CurrentScenario, wx + 14, y + 20, ww - 28, MutedColor);
 
             // Progress bar
-            int barX = wx + 14;
-            int barY = y + 42;
-            int barW = ww - 28;
-            canvas.DrawFilledRectangle(Panel, barX, barY, barW, 14);
-            int fillW = (barW * runner.ProgressPercent) / 100;
-            if (fillW > 0)
-                canvas.DrawFilledRectangle(AccentColor, barX, barY, fillW, 14);
+            UiComponents.DrawProgressBar(canvas, wx + 14, y + 42, ww - 28, 12, runner.ProgressPercent, 100, AccentColor);
 
             // Results list
             int ry = y + 66;
@@ -825,21 +819,13 @@ namespace ZonderqOS.GUI.Apps
 
             // Action buttons
             int btnY = y + 296;
-            canvas.DrawFilledRectangle(runner.IsRunning ? Panel : AccentColor, wx + 14, btnY, 195, 30);
-            SmallTextRenderer.DrawClipped(canvas, "Start quick test", wx + 24, btnY + 8, 175, TextColor);
-
-            canvas.DrawFilledRectangle(runner.IsRunning ? RedColor : Panel, wx + 220, btnY, 110, 30);
-            SmallTextRenderer.DrawClipped(canvas, "Abort", wx + 245, btnY + 8, 80, TextColor);
+            UiControls.DrawButton(canvas, wx + 14, btnY, 195, 30, "Start quick test", !runner.IsRunning, false, false, runner.IsRunning);
+            UiControls.DrawButton(canvas, wx + 220, btnY, 110, 30, "Abort", false, false, false, !runner.IsRunning);
         }
 
         private void DrawTab(Canvas canvas, string title, int x, int y, int w, int h, bool selected)
         {
-            Color bg = selected ? PanelHover : Panel;
-            Color text = selected ? AccentColor : MutedColor;
-            Color border = selected ? AccentColor : Border;
-
-            UiPainter.RoundedPanel(canvas, x, y, w, h, 4, bg, border);
-            SmallTextRenderer.DrawCentered(canvas, title, x, y + 8, w, text);
+            UiControls.DrawTabPill(canvas, x, y, w, h, title, selected, false);
         }
 
         private void RenderBenchmarkTab(Canvas canvas, int wx, int cy, int ww)
@@ -899,8 +885,8 @@ namespace ZonderqOS.GUI.Apps
                 {
                     cachedCpuMipsLine = cpuMips;
                     cachedCpuLine = cpuMips > 0
-                        ? "✓ Sieve of Eratosthenes: found " + primeCount + " primes (expected 9592) [PASS]"
-                        : "• Sieve of Eratosthenes: prime-number benchmark pending";
+                        ? "[OK] Sieve of Eratosthenes: found " + primeCount + " primes (expected 9592) [PASS]"
+                        : "- Sieve of Eratosthenes: prime-number benchmark pending";
                 }
                 SmallTextRenderer.Draw(canvas, cachedCpuLine, wx + 26, dy, cpuMips > 0 ? GreenColor : TextColor);
                 dy += lineH;
@@ -909,8 +895,8 @@ namespace ZonderqOS.GUI.Apps
                 {
                     cachedMandelTimeLine = mandelbrotTimeMs;
                     cachedMandelLine = mandelbrotTimeMs > 0
-                        ? "✓ Mandelbrot (160x100 fixed-point 16.16): " + mandelbrotTimeMs + " ms | CRC-32 (1 MB): " + crcTimeMs + " ms [Checksum: 0x" + crcResult.ToString("X8") + "]"
-                        : "• Mandelbrot complex-set CRC32 check: pending";
+                        ? "[OK] Mandelbrot (160x100 fixed-point 16.16): " + mandelbrotTimeMs + " ms | CRC-32 (1 MB): " + crcTimeMs + " ms [0x" + crcResult.ToString("X8") + "]"
+                        : "- Mandelbrot complex-set CRC32 check: pending";
                 }
                 SmallTextRenderer.Draw(canvas, cachedMandelLine, wx + 26, dy, mandelbrotTimeMs > 0 ? GreenColor : TextColor);
                 dy += lineH;
@@ -920,8 +906,8 @@ namespace ZonderqOS.GUI.Apps
                 {
                     cachedRamSeqWriteLine = ramSeqWriteMb;
                     cachedRamLine = ramSeqWriteMb > 0
-                        ? "✓ RAM: sequential write " + ramSeqWriteMb + " MB/s | read " + ramSeqReadMb + " MB/s | random access: " + ramRandomKops + " kOps/s"
-                        : "• RAM: 256 KB buffer benchmark (40 passes) - pending";
+                        ? "[OK] RAM: write " + ramSeqWriteMb + " MB/s | read " + ramSeqReadMb + " MB/s | random: " + ramRandomKops + " kOps/s"
+                        : "- RAM: 256 KB buffer benchmark (40 passes) - pending";
                 }
                 SmallTextRenderer.Draw(canvas, cachedRamLine, wx + 26, dy, ramSeqWriteMb > 0 ? AccentColor : TextColor);
                 dy += lineH;
@@ -931,8 +917,8 @@ namespace ZonderqOS.GUI.Apps
                 {
                     cachedGpuKpixLine = gpuKpixSec;
                     cachedGpuLine = gpuKpixSec > 0
-                        ? "✓ Software Canvas (CPU Framebuffer): " + gpuKpixSec + " kPix/s (" + gpuPrimitiveOps + " primitives/s | HW 3D: N/A)"
-                        : "• Software Canvas Rendering (CPU 32-bit Linear Framebuffer): 600 rects & lines - pending";
+                        ? "[OK] Software Canvas (CPU Framebuffer): " + gpuKpixSec + " kPix/s (" + gpuPrimitiveOps + " primitives/s | HW 3D: N/A)"
+                        : "- Software Canvas Rendering (CPU 32-bit Linear Framebuffer): 600 rects & lines - pending";
                 }
                 SmallTextRenderer.Draw(canvas, cachedGpuLine, wx + 26, dy, gpuKpixSec > 0 ? GoldColor : TextColor);
                 dy += lineH;
@@ -944,8 +930,8 @@ namespace ZonderqOS.GUI.Apps
                     cachedVfsWriteLine = vfsWriteSpeedKb;
                     cachedVfsReadLine = vfsReadSpeedKb;
                     cachedVfsLine = vfsTestPerformed
-                        ? "✓ Disk VFS: write: " + (vfsWriteSpeedKb / 1024) + " MB/s | read: " + (vfsReadSpeedKb / 1024) + " MB/s | " + vfsIntegrity
-                        : "• Disk VFS: creating test file " + benchmarkTestPath + " and verifying data - pending";
+                        ? "[OK] Disk VFS: write: " + (vfsWriteSpeedKb / 1024) + " MB/s | read: " + (vfsReadSpeedKb / 1024) + " MB/s | " + vfsIntegrity
+                        : "- Disk VFS: creating test file " + benchmarkTestPath + " and verifying data - pending";
                 }
                 SmallTextRenderer.Draw(canvas, cachedVfsLine, wx + 26, dy, vfsTestPerformed ? OrangeColor : TextColor);
                 dy += lineH;
@@ -962,29 +948,21 @@ namespace ZonderqOS.GUI.Apps
             // Progress bar
             int progY = bannerY + bannerH + 8;
             int progW = ww - 28;
-            UiPainter.RoundedPanel(canvas, wx + 14, progY, progW, 12, 3, Panel, Border);
-            if (progressPercent > 0)
-            {
-                int fillW = Math.Max(4, (progW * progressPercent) / 100);
-                canvas.DrawFilledRectangle(AccentColor, wx + 14, progY, fillW, 12);
-            }
-            SmallTextRenderer.Draw(canvas, testStatus, wx + 16, progY + 16, MutedColor);
+            UiComponents.DrawProgressBar(canvas, wx + 14, progY, progW, 11, progressPercent, 100, AccentColor);
+            ModernFontAtlas.DrawTextClipped(canvas, testStatus, wx + 16, progY + 14, progW - 4, ModernFontSize.Small, MutedColor, Surface);
 
             // Action Buttons
             int btnY = progY + 34;
-            DrawButton(canvas, "▶ RUN ALL", wx + 14, btnY, 185, 30, AccentColor, isRunningAll);
-            DrawButton(canvas, "Test CPU", wx + 206, btnY, 90, 30, PanelHover, testStep == 0);
-            DrawButton(canvas, "Test RAM", wx + 302, btnY, 90, 30, PanelHover, testStep == 1);
-            DrawButton(canvas, "Test GPU", wx + 398, btnY, 90, 30, PanelHover, isGpuBenchmarking || testStep == 2);
-            DrawButton(canvas, "Test Disk", wx + 494, btnY, 92, 30, PanelHover, testStep == 3);
+            UiControls.DrawButton(canvas, wx + 14, btnY, 185, 30, "RUN ALL", true, false, false, isRunningAll);
+            UiControls.DrawButton(canvas, wx + 206, btnY, 90, 30, "Test CPU", testStep == 0, false, false, false);
+            UiControls.DrawButton(canvas, wx + 302, btnY, 90, 30, "Test RAM", testStep == 1, false, false, false);
+            UiControls.DrawButton(canvas, wx + 398, btnY, 90, 30, "Test GPU", isGpuBenchmarking || testStep == 2, false, false, false);
+            UiControls.DrawButton(canvas, wx + 494, btnY, 92, 30, "Test Disk", testStep == 3, false, false, false);
         }
 
         private void DrawMetricCard(Canvas canvas, int x, int y, int w, int h, string title, string val, string sub, Color valColor)
         {
-            UiPainter.RoundedPanel(canvas, x, y, w, h, 6, Panel, Border);
-            SmallTextRenderer.Draw(canvas, title, x + 8, y + 8, MutedColor);
-            SmallTextRenderer.Draw(canvas, val, x + 8, y + 32, valColor);
-            SmallTextRenderer.Draw(canvas, sub, x + 8, y + 62, MutedColor);
+            UiComponents.DrawMetricCard(canvas, x, y, w, h, title, val, sub, valColor);
         }
 
         private void DrawButton(Canvas canvas, string text, int x, int y, int w, int h, Color color, bool active)

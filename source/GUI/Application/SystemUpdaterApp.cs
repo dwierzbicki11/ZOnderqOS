@@ -12,16 +12,16 @@ namespace ZonderqOS.GUI.Apps
 {
     public sealed class SystemUpdaterApp : Application
     {
-        private static readonly Color Surface = Color.FromArgb(20, 24, 30);
-        private static readonly Color Panel = Color.FromArgb(28, 35, 45);
-        private static readonly Color PanelHover = Color.FromArgb(38, 48, 62);
-        private static readonly Color Border = Color.FromArgb(52, 66, 84);
-        private static readonly Color TextColor = Color.FromArgb(240, 245, 250);
-        private static readonly Color MutedColor = Color.FromArgb(135, 150, 168);
-        private static readonly Color AccentColor = Color.FromArgb(45, 145, 235);
-        private static readonly Color GreenColor = Color.FromArgb(55, 215, 105);
-        private static readonly Color GoldColor = Color.FromArgb(245, 195, 45);
-        private static readonly Color RedColor = Color.FromArgb(235, 75, 75);
+        private static Color Surface => SystemTheme.WindowBackground;
+        private static Color Panel => SystemTheme.PanelSurface;
+        private static Color PanelHover => SystemTheme.PanelHover;
+        private static Color Border => SystemTheme.Border;
+        private static Color TextColor => SystemTheme.PrimaryText;
+        private static Color MutedColor => SystemTheme.MutedText;
+        private static Color AccentColor => SystemTheme.Accent;
+        private static Color GreenColor => SystemTheme.Success;
+        private static Color GoldColor => SystemTheme.Warning;
+        private static Color RedColor => SystemTheme.Error;
 
         private const int HeaderHeight = 38;
         private int activeTab = 0; // 0 = Changelog, 1 = Files/Payload, 2 = Storage/Slots, 3 = History
@@ -49,7 +49,7 @@ namespace ZonderqOS.GUI.Apps
         public SystemUpdaterApp(int x, int y, Action onClose) : base("System Updates")
         {
             closeCallback = onClose;
-            Window = new Window(x, y, 620, 440, "ZonderqOS Update Center");
+            Window = new Window(x, y, 620, 478, "ZonderqOS Update Center");
             Window.CloseAction = Close;
 
             UpdateManager.Initialize();
@@ -136,15 +136,15 @@ namespace ZonderqOS.GUI.Apps
                     return;
                 }
 
-                // 1. Channel Selector Pill (wx + 12, wy + 76, 105, 24)
-                if (Hit(mouseX, mouseY, wx + 12, wy + 76, 105, 24))
+                // 1. Channel Selector Pill (wx + 12, wy + 76, 118, 24)
+                if (Hit(mouseX, mouseY, wx + 12, wy + 76, 118, 24))
                 {
                     CycleChannel();
                     return;
                 }
 
-                // 1b. Source Selector Pill (wx + 122, wy + 76, 115, 24)
-                if (Hit(mouseX, mouseY, wx + 122, wy + 76, 115, 24))
+                // 1b. Source Selector Pill (wx + 134, wy + 76, 126, 24)
+                if (Hit(mouseX, mouseY, wx + 134, wy + 76, 126, 24))
                 {
                     CycleSourceMode();
                     return;
@@ -532,18 +532,15 @@ namespace ZonderqOS.GUI.Apps
                 bannerBorder = GoldColor;
             }
 
-            UiPainter.RoundedPanel(canvas, x, y, w, h, 6, bannerBg, bannerBorder);
+            UiPainter.RoundedPanel(canvas, x, y, w, h, UiMetrics.TileRadius, bannerBg, bannerBorder);
+            canvas.DrawFilledRectangle(titleCol, x + 10, y + 1, Math.Max(8, w - 20), 2);
 
-            // Status Icon Circle
-            int iconX = x + 12;
-            int iconY = y + 15;
-            canvas.DrawFilledRectangle(titleCol, iconX, iconY, 32, 32);
-            SmallTextRenderer.DrawCentered(canvas, UpdateManager.IsRebootRequired ? "!" : (UpdateManager.Status == UpdateStatus.Available ? "↓" : "✓"),
-                iconX, iconY + 8, 32, Color.Black);
+            // Status Icon Badge
+            IconManager.DrawBadge(canvas, IconType.Refresh, x + 12, y + 15, 32, 8);
 
             // Text
-            SmallTextRenderer.Draw(canvas, title, x + 54, y + 14, titleCol);
-            SmallTextRenderer.Draw(canvas, subtitle, x + 54, y + 34, MutedColor);
+            ModernFontAtlas.DrawTextClipped(canvas, title, x + 54, y + 11, Math.Max(40, w - 66), ModernFontSize.Body, titleCol, bannerBg);
+            ModernFontAtlas.DrawTextClipped(canvas, subtitle, x + 54, y + 34, Math.Max(40, w - 66), ModernFontSize.Small, MutedColor, bannerBg);
         }
 
         private void RenderChannelRow(Canvas canvas, int x, int y, int w, int h)
@@ -555,7 +552,7 @@ namespace ZonderqOS.GUI.Apps
                 UpdateChannel.Testing => "CHANNEL: TESTING",
                 _ => "CHANNEL: STABLE"
             };
-            DrawButton(canvas, chText, x, y, 105, h, Panel, Border, AccentColor);
+            UiControls.DrawButton(canvas, x, y, 118, h, chText, false, false, false, false);
 
             string srcText = UpdateManager.SourceMode switch
             {
@@ -563,19 +560,19 @@ namespace ZonderqOS.GUI.Apps
                 UpdateSourceMode.CloudAuto => "AUTO (USB/CLOUD)",
                 _ => "USB (OFFLINE)"
             };
-            DrawButton(canvas, srcText, x + 110, y, 115, h, Panel, Border, GoldColor);
+            UiControls.DrawButton(canvas, x + 122, y, 126, h, srcText, false, false, false, false);
 
-            DrawButton(canvas, "CHECK UPDATES", x + w - 245, y, 115, h, AccentColor, AccentColor, TextColor);
+            UiControls.DrawButton(canvas, x + w - 245, y, 115, h, "CHECK UPDATES", true, false, false, false);
 
             bool hasBackup = cachedHasRollback;
-            DrawButton(canvas, "RESTORE SNAPSHOT", x + w - 124, y, 120, h, hasBackup ? RedColor : Panel, Border, hasBackup ? TextColor : MutedColor);
+            UiControls.DrawButton(canvas, x + w - 124, y, 120, h, "RESTORE SNAPSHOT", false, false, false, !hasBackup);
         }
 
         private void RenderActionBanner(Canvas canvas, int x, int y, int w, int h)
         {
             if (isBusy)
             {
-                UiPainter.RoundedPanel(canvas, x, y, w, h, 4, Panel, Border);
+                UiPainter.RoundedPanel(canvas, x, y, w, h, UiMetrics.TileRadius, Panel, Border);
                 SmallTextRenderer.Draw(canvas, currentStepText, x + 12, y + 5, TextColor);
                 int pctX = x + 18 + SmallTextRenderer.Width(currentStepText);
                 SmallTextRenderer.Draw(canvas, "(", pctX, y + 5, TextColor);
@@ -583,38 +580,29 @@ namespace ZonderqOS.GUI.Apps
                 SmallTextRenderer.DrawUInt(canvas, pctVal, pctX + 6, y + 5, TextColor);
                 SmallTextRenderer.Draw(canvas, "%)", pctX + 6 + SmallTextRenderer.WidthUInt(pctVal), y + 5, TextColor);
 
-                int barX = x + 12;
-                int barY = y + 20;
-                int barW = w - 24;
-                int barH = 8;
-                canvas.DrawFilledRectangle(Surface, barX, barY, barW, barH);
-                int fillW = (barW * currentProgress) / 100;
-                if (fillW > 0)
-                {
-                    canvas.DrawFilledRectangle(AccentColor, barX, barY, fillW, barH);
-                }
+                UiComponents.DrawProgressBar(canvas, x + 12, y + 20, w - 24, 9, currentProgress, 100, AccentColor);
                 return;
             }
 
             if (UpdateManager.Status == UpdateStatus.Available && UpdateManager.AvailablePackage != null)
             {
                 UpdatePackageInfo pkg = UpdateManager.AvailablePackage;
-                UiPainter.RoundedPanel(canvas, x, y, w, h, 4, Panel, AccentColor);
+                UiPainter.RoundedPanel(canvas, x, y, w, h, UiMetrics.TileRadius, Panel, AccentColor);
                 string prefix = pkg.IsRemotePendingDownload ? "OTA update: " : "USB/Local package: ";
                 string signText = pkg.IsSigned ? (pkg.IsSignatureValid ? " [SIGNATURE OK]" : " [INVALID SIGNATURE]") : "";
-                SmallTextRenderer.DrawClipped(canvas, prefix + pkg.Version + " - " + pkg.Title + signText, x + 12, y + 11, w - 180, TextColor);
-                DrawButton(canvas, pkg.IsRemotePendingDownload ? "DOWNLOAD & INSTALL" : "INSTALL NOW", x + w - 158, y + 4, 150, 28, AccentColor, AccentColor, TextColor);
+                ModernFontAtlas.DrawTextClipped(canvas, prefix + pkg.Version + " - " + pkg.Title + signText, x + 12, y + 10, w - 180, ModernFontSize.Small, TextColor, Panel);
+                UiControls.DrawButton(canvas, x + w - 158, y + 4, 150, 28, pkg.IsRemotePendingDownload ? "DOWNLOAD & INSTALL" : "INSTALL NOW", true, false, false, false);
             }
             else if (UpdateManager.IsRebootRequired)
             {
-                UiPainter.RoundedPanel(canvas, x, y, w, h, 4, Panel, GoldColor);
-                SmallTextRenderer.Draw(canvas, "Update installed. Restart will load the new kernel from slot " + BootSlotManager.ActiveSlot, x + 12, y + 11, GoldColor);
-                DrawButton(canvas, "RESTART NOW", x + w - 158, y + 4, 150, 28, GoldColor, GoldColor, Color.Black);
+                UiPainter.RoundedPanel(canvas, x, y, w, h, UiMetrics.TileRadius, Panel, GoldColor);
+                ModernFontAtlas.DrawTextClipped(canvas, "Update installed. Restart will load slot " + BootSlotManager.ActiveSlot, x + 12, y + 10, w - 180, ModernFontSize.Small, GoldColor, Panel);
+                UiControls.DrawButton(canvas, x + w - 158, y + 4, 150, 28, "RESTART NOW", true, false, false, false);
             }
             else
             {
-                UiPainter.RoundedPanel(canvas, x, y, w, h, 4, Panel, Border);
-                SmallTextRenderer.Draw(canvas, "No pending updates. Press F5 or [CHECK UPDATES] to refresh.", x + 12, y + 11, MutedColor);
+                UiPainter.RoundedPanel(canvas, x, y, w, h, UiMetrics.TileRadius, Panel, Border);
+                ModernFontAtlas.DrawTextClipped(canvas, "No pending updates. Press F5 or [CHECK UPDATES] to refresh.", x + 12, y + 10, w - 24, ModernFontSize.Small, MutedColor, Panel);
             }
         }
 
@@ -626,11 +614,7 @@ namespace ZonderqOS.GUI.Apps
             {
                 int tx = x + i * (tabW + 6);
                 bool isSel = (i == activeTab);
-                Color fill = isSel ? AccentColor : Panel;
-                Color txt = isSel ? TextColor : MutedColor;
-
-                UiPainter.RoundedPanel(canvas, tx, y, tabW, h, 4, fill, Border);
-                SmallTextRenderer.DrawCentered(canvas, TabLabels[i], tx, y + 7, tabW, txt);
+                UiControls.DrawTabPill(canvas, tx, y, tabW, h, TabLabels[i], isSel, false);
             }
         }
 

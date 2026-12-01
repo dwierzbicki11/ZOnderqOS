@@ -11,15 +11,15 @@ namespace ZonderqOS.GUI.Apps
     /// </summary>
     public abstract class SettingsToolWindow : Application
     {
-        protected static readonly Color Surface = Color.FromArgb(24, 29, 35);
-        protected static readonly Color Panel = Color.FromArgb(31, 38, 46);
-        protected static readonly Color PanelHover = Color.FromArgb(38, 50, 61);
-        protected static readonly Color Border = Color.FromArgb(53, 66, 78);
-        protected static readonly Color Text = Color.FromArgb(232, 237, 242);
-        protected static readonly Color Muted = Color.FromArgb(132, 149, 164);
-        protected static readonly Color Good = Color.FromArgb(78, 185, 126);
-        protected static readonly Color Warning = Color.FromArgb(224, 174, 76);
-        protected static readonly Color Danger = Color.FromArgb(215, 86, 91);
+        protected static Color Surface => SystemTheme.WindowBackground;
+        protected static Color Panel => SystemTheme.SurfaceElevated;
+        protected static Color PanelHover => SystemTheme.SurfaceHover;
+        protected static Color Border => SystemTheme.Border;
+        protected static Color Text => SystemTheme.PrimaryText;
+        protected static Color Muted => SystemTheme.MutedText;
+        protected static Color Good => SystemTheme.Success;
+        protected static Color Warning => SystemTheme.Warning;
+        protected static Color Danger => SystemTheme.Error;
 
         protected int LastMouseX = -1;
         protected int LastMouseY = -1;
@@ -83,11 +83,13 @@ namespace ZonderqOS.GUI.Apps
             RenderStatus(canvas);
         }
 
+        protected virtual IconType HeaderIcon => IconType.Settings;
+
         protected virtual void RenderHeader(Canvas canvas)
         {
-            SmallTextRenderer.Draw(canvas, headerName, Window.X + 22, Window.Y + 58, Text);
-            SmallTextRenderer.Draw(canvas, "F5 REFRESH  |  ESC CLOSE", Window.X + 22, Window.Y + 78, Muted);
-            canvas.DrawLine(Border, Window.X + 22, Window.Y + 100, Window.X + Window.Width - 22, Window.Y + 100);
+            UiComponents.DrawAppBanner(canvas, Window.X + 22, Window.Y + 46,
+                System.Math.Max(100, Window.Width - 44), 56,
+                HeaderIcon, headerName, "F5 Refresh  |  Esc Close", Accent);
         }
 
         protected void DrawRow(Canvas canvas, int row, IconType icon, string title, string description,
@@ -97,22 +99,22 @@ namespace ZonderqOS.GUI.Apps
             int y = RowY(row);
             int width = Window.Width - 44;
             bool hover = Hit(LastMouseX, LastMouseY, x, y, width, 58);
-            canvas.DrawFilledRectangle(hover ? PanelHover : Panel, x, y, width, 58);
-            canvas.DrawRectangle(hover ? Accent : Border, x, y, width, 58);
+            Color cardBg = hover ? PanelHover : Panel;
+            UiPainter.RoundedPanel(canvas, x, y, width, 58, UiMetrics.TileRadius, cardBg, hover ? Accent : Border);
             if (hover)
-                canvas.DrawFilledRectangle(Accent, x, y + 5, 3, 48);
+                UiPainter.RoundedFill(canvas, x + 2, y + 8, 3, 42, 1, Accent);
 
-            IconManager.DrawScaled(canvas, icon, x + 13, y + 17, 22, 22);
+            IconManager.DrawBadge(canvas, icon, x + 12, y + 14, 30, 8);
             int chipWidth = System.Math.Min(220, System.Math.Max(110, width / 4));
-            int textWidth = System.Math.Max(80, width - chipWidth - 74);
-            SmallTextRenderer.DrawClipped(canvas, title, x + 48, y + 13, textWidth, Text);
-            SmallTextRenderer.DrawClipped(canvas, description, x + 48, y + 34, textWidth, Muted);
+            int textWidth = System.Math.Max(80, width - chipWidth - 78);
+            ModernFontAtlas.DrawTextClipped(canvas, title, x + 52, y + 10, textWidth, ModernFontSize.Body, Text, cardBg);
+            ModernFontAtlas.DrawTextClipped(canvas, description, x + 52, y + 32, textWidth, ModernFontSize.Small, Muted, cardBg);
 
             int chipX = x + width - chipWidth - 12;
-            canvas.DrawFilledRectangle(Color.FromArgb(24, 30, 36), chipX, y + 12, chipWidth, 34);
-            canvas.DrawRectangle(Border, chipX, y + 12, chipWidth, 34);
-            SmallTextRenderer.DrawCentered(canvas, value ?? string.Empty, chipX + 7, y + 26,
-                System.Math.Max(20, chipWidth - 14), valueColor);
+            Color chipBg = SystemTheme.ButtonBackground;
+            UiPainter.RoundedPanel(canvas, chipX, y + 12, chipWidth, 34, UiMetrics.ButtonRadius, chipBg, Border);
+            ModernFontAtlas.DrawTextCentered(canvas, value ?? string.Empty, chipX + 7, y + 21,
+                System.Math.Max(20, chipWidth - 14), ModernFontSize.Small, valueColor, chipBg);
         }
 
         protected void DrawNumericRow(Canvas canvas, int row, IconType icon, string title, string description,
@@ -136,11 +138,10 @@ namespace ZonderqOS.GUI.Apps
             int x = Window.X + 22;
             int y = Window.Y + Window.Height - 39;
             int width = Window.Width - 44;
-            canvas.DrawFilledRectangle(Color.FromArgb(20, 25, 31), x, y, width, 26);
-            canvas.DrawRectangle(Border, x, y, width, 26);
-            canvas.DrawFilledRectangle(StatusColor, x + 9, y + 10, 5, 5);
-            SmallTextRenderer.DrawClipped(canvas, StatusMessage, x + 24, y + 10,
-                System.Math.Max(40, width - 34), StatusColor);
+            UiPainter.RoundedPanel(canvas, x, y, width, 26, UiMetrics.ButtonRadius, Panel, Border);
+            UiPainter.RoundedFill(canvas, x + 9, y + 9, 8, 8, 4, StatusColor);
+            ModernFontAtlas.DrawTextClipped(canvas, StatusMessage, x + 24, y + 6,
+                System.Math.Max(40, width - 34), ModernFontSize.Small, StatusColor, Panel);
         }
 
         protected int RowY(int row)

@@ -32,6 +32,8 @@ namespace ZonderqOS.GUI.Apps
             RefreshData();
         }
 
+        protected override IconType HeaderIcon => IconType.About;
+
         protected override void RenderContent(Canvas canvas)
         {
             string selectedName = userCount > 0 ? users[selectedUser] : "NONE";
@@ -74,8 +76,8 @@ namespace ZonderqOS.GUI.Apps
             int height = passwordPolicyMode ? 132 : 112;
             int x = Window.X + (Window.Width - width) / 2;
             int y = Window.Y + 230;
-            canvas.DrawFilledRectangle(Color.FromArgb(18, 23, 29), x, y, width, height);
-            canvas.DrawRectangle(Accent, x, y, width, height);
+            UiPainter.Shadow(canvas, x, y, width, height, UiMetrics.MenuRadius);
+            UiPainter.RoundedPanel(canvas, x, y, width, height, UiMetrics.MenuRadius, Panel, Accent);
 
             string title;
             if (inputMode == 1)
@@ -91,21 +93,20 @@ namespace ZonderqOS.GUI.Apps
             else
                 title = "REPEAT NEW PASSWORD";
 
-            SmallTextRenderer.Draw(canvas, title, x + 16, y + 16, Text);
-            SmallTextRenderer.Draw(canvas, "ENTER NEXT  |  ESC CANCEL", x + 16, y + 36, Muted);
+            ModernFontAtlas.DrawTextClipped(canvas, title, x + 16, y + 12, width - 32, ModernFontSize.Body, Text, Panel);
+            ModernFontAtlas.DrawTextClipped(canvas, "ENTER NEXT  |  ESC CANCEL", x + 16, y + 34, width - 32, ModernFontSize.Small, Muted, Panel);
 
             int inputY = y + 58;
             if (passwordPolicyMode)
             {
-                SmallTextRenderer.DrawClipped(canvas, global::ZonderqOS.PasswordPolicy.Summary,
-                    x + 16, y + 56, width - 32, Warning);
+                ModernFontAtlas.DrawTextClipped(canvas, global::ZonderqOS.PasswordPolicy.Summary,
+                    x + 16, y + 54, width - 32, ModernFontSize.Small, Warning, Panel);
                 inputY = y + 78;
             }
 
-            canvas.DrawFilledRectangle(Color.FromArgb(27, 34, 41), x + 16, inputY, width - 32, 34);
-            canvas.DrawRectangle(Border, x + 16, inputY, width - 32, 34);
+            UiPainter.RoundedPanel(canvas, x + 16, inputY, width - 32, 34, UiMetrics.ButtonRadius, SystemTheme.InputBackground, Accent);
             if (inputMode == 1)
-                SmallTextRenderer.DrawClipped(canvas, cachedUsernameDisplay, x + 26, inputY + 14, width - 54, Text);
+                ModernFontAtlas.DrawTextClipped(canvas, cachedUsernameDisplay, x + 26, inputY + 9, width - 54, ModernFontSize.Body, Text, SystemTheme.InputBackground);
             else
                 DrawMasked(canvas, inputLength, x + 26, inputY + 14, width - 54);
         }

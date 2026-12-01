@@ -266,6 +266,41 @@ namespace ZonderqOS.GUI
             RoundedFill(canvas, x + 2, y + 3, width, height, radius + 1, UiPalette.ShadowInner);
         }
 
+        internal static void Card(Canvas canvas, int x, int y, int width, int height, bool selected = false)
+        {
+            RoundedPanel(canvas, x, y, width, height, UiMetrics.CardRadius,
+                selected ? UiPalette.SurfacePressed : UiPalette.SurfaceRaised,
+                selected ? UiPalette.AccentBorder : UiPalette.Border);
+            if (selected && width > 20 && height > 4)
+                Fill(canvas, UiPalette.Accent, x + 10, y + 1, width - 20, 2);
+        }
+
+        internal static void Input(Canvas canvas, int x, int y, int width, int height, bool focused)
+        {
+            RoundedPanel(canvas, x, y, width, height, UiMetrics.InputRadius,
+                UiPalette.InputBackground, focused ? UiPalette.AccentBorder : UiPalette.Border);
+            if (focused && width > 14 && height > 3)
+                Fill(canvas, UiPalette.Accent, x + 7, y + height - 2, width - 14, 1);
+        }
+
+        internal static void SectionHeader(Canvas canvas, string title, string subtitle,
+            int x, int y, int width, Color background)
+        {
+            if (width <= 0)
+                return;
+            UiTypography.Subheading(canvas, title, x, y, width, UiPalette.Text, background);
+            if (!string.IsNullOrEmpty(subtitle))
+                UiTypography.Caption(canvas, subtitle, x, y + 22, width,
+                    UiPalette.TextSecondary, background);
+        }
+
+        internal static void FocusRing(Canvas canvas, int x, int y, int width, int height, int radius)
+        {
+            if (width <= 4 || height <= 4)
+                return;
+            RoundedPanel(canvas, x, y, width, height, radius, UiPalette.AccentSoft, UiPalette.AccentBorder);
+        }
+
         // Common UI radii are small. Cache their integer corner geometry once:
         // 1 + 2 + ... + 32 = 528 bytes, with no allocations in the paint loop.
         // Larger radii retain the original Math.Sqrt path.

@@ -40,9 +40,9 @@ namespace ZonderqOS.GUI.Apps
         private static Color Border => SystemTheme.Border;
         private static Color Text => SystemTheme.PrimaryText;
         private static Color Muted => SystemTheme.SecondaryText;
-        private static readonly Color Good = Color.FromArgb(78, 185, 126);
-        private static readonly Color Warning = Color.FromArgb(224, 174, 76);
-        private static readonly Color Danger = Color.FromArgb(215, 86, 91);
+        private static Color Good => SystemTheme.Success;
+        private static Color Warning => SystemTheme.Warning;
+        private static Color Danger => SystemTheme.Error;
 
         private readonly Action closeCallback;
 
@@ -294,22 +294,20 @@ namespace ZonderqOS.GUI.Apps
             int x = Window.X + 18;
             int y = Window.Y + 49;
             int width = Window.Width - 36;
-            canvas.DrawFilledRectangle(Header, x, y, width, 54);
-            canvas.DrawRectangle(Border, x, y, width, 54);
-            canvas.DrawFilledRectangle(SystemTheme.Accent, x, y, 4, 54);
-            IconManager.DrawScaled(canvas, IconType.DiskManager, x + 15, y + 13, 28, 28);
-            SmallTextRenderer.Draw(canvas, "DISK MANAGER", x + 55, y + 13, Text);
-            SmallTextRenderer.Draw(canvas, "F5 REFRESH  |  ARROWS SELECT  |  ENTER/M MOUNT", x + 55, y + 32, Muted);
+            UiPainter.RoundedPanel(canvas, x, y, width, 54, UiMetrics.TileRadius, Panel, Border);
+            canvas.DrawFilledRectangle(SystemTheme.Accent, x + 12, y + 1, Math.Max(8, width - 24), 2);
+            IconManager.DrawBadge(canvas, IconType.DiskManager, x + 14, y + 11, 32, 8);
+            UiTypography.Subheading(canvas, "Disk Manager", x + 56, y + 8, 220, Text, Panel);
+            ModernFontAtlas.DrawTextClipped(canvas, "F5 Refresh  |  Arrows Select  |  Enter/M Mount",
+                x + 56, y + 30, Math.Max(80, width - 340), ModernFontSize.Small, Muted, Panel);
 
-            if (Window.Width >= 1000)
+            if (Window.Width >= 960)
             {
-                int countX = x + width - 250;
-                SmallTextRenderer.Draw(canvas, "DISKS", countX, y + 15, Muted);
-                SmallTextRenderer.DrawUInt(canvas, (ulong)deviceCount, countX + 49, y + 15, Text);
-                SmallTextRenderer.Draw(canvas, "PART", countX + 90, y + 15, Muted);
-                SmallTextRenderer.DrawUInt(canvas, (ulong)partitionCount, countX + 132, y + 15, Text);
-                SmallTextRenderer.Draw(canvas, "VFS", countX + 174, y + 15, Muted);
-                SmallTextRenderer.DrawUInt(canvas, (ulong)mountCount, countX + 205, y + 15, Text);
+                int pillY = y + 13;
+                int rightX = x + width - 14;
+                UiControls.DrawStatusPill(canvas, rightX - 80, pillY, 80, 28, "VFS " + mountCount, Good);
+                UiControls.DrawStatusPill(canvas, rightX - 172, pillY, 84, 28, "PART " + partitionCount, SystemTheme.Accent);
+                UiControls.DrawStatusPill(canvas, rightX - 266, pillY, 86, 28, "DISKS " + deviceCount, SystemTheme.Warning);
             }
         }
 
@@ -326,13 +324,7 @@ namespace ZonderqOS.GUI.Apps
                 int tx = x + i * (tabWidth + gap);
                 bool selected = tab == i;
                 bool hover = hoveredTab == i;
-                Color bg = selected ? PanelSelected : hover ? PanelHover : Panel;
-                canvas.DrawFilledRectangle(bg, tx, y, tabWidth, 38);
-                canvas.DrawRectangle(selected || hover ? SystemTheme.AccentBorder : Border, tx, y, tabWidth, 38);
-                if (selected)
-                    canvas.DrawFilledRectangle(SystemTheme.Accent, tx, y + 35, tabWidth, 3);
-                SmallTextRenderer.DrawCentered(canvas, TabLabels[i], tx + 5, y + 16, tabWidth - 10,
-                    selected ? Text : Muted);
+                UiControls.DrawTabPill(canvas, tx, y, tabWidth, 38, TabLabels[i], selected, hover);
             }
         }
 
@@ -351,8 +343,8 @@ namespace ZonderqOS.GUI.Apps
                 bool hover = exists && row == hoveredRow;
                 Color bg = selected ? PanelSelected : hover ? PanelHover : Panel;
 
-                canvas.DrawFilledRectangle(bg, x, ry, width, RowHeight);
-                canvas.DrawRectangle(selected || hover ? SystemTheme.AccentBorder : Border, x, ry, width, RowHeight);
+                UiPainter.RoundedPanel(canvas, x, ry, width, RowHeight, UiMetrics.TileRadius,
+                    bg, selected || hover ? SystemTheme.AccentBorder : Border);
                 if (selected)
                     canvas.DrawFilledRectangle(SystemTheme.Accent, x, ry + 5, 3, RowHeight - 10);
 
@@ -364,42 +356,42 @@ namespace ZonderqOS.GUI.Apps
                 }
 
                 IconType icon = tab == 0 ? IconType.DiskManager : tab == 1 ? IconType.FileManager : IconType.Folder;
-                IconManager.DrawScaled(canvas, icon, x + 14, ry + 16, 24, 24);
-                RenderListText(canvas, index, x + 50, ry, width - 66, selected);
+                IconManager.DrawBadge(canvas, icon, x + 12, ry + 13, 32, 8);
+                RenderListText(canvas, index, x + 52, ry, width - 66, selected, bg);
             }
         }
 
-        private void RenderListText(Canvas canvas, int index, int x, int y, int width, bool selected)
+        private void RenderListText(Canvas canvas, int index, int x, int y, int width, bool selected, Color rowBg)
         {
             if (tab == 0)
             {
-                SmallTextRenderer.DrawClipped(canvas, deviceModels[index] ?? deviceNames[index] ?? "DISK", x, y + 15, width - 150, Text);
-                SmallTextRenderer.DrawClipped(canvas, deviceDetails[index] ?? string.Empty, x, y + 35, width - 150, Muted);
-                DrawSizeChip(canvas, x + width - 135, y + 12, 125, deviceSizeMb[index], selected ? SystemTheme.Accent : Text);
+                ModernFontAtlas.DrawTextClipped(canvas, deviceModels[index] ?? deviceNames[index] ?? "DISK", x, y + 10, width - 150, ModernFontSize.Body, Text, rowBg);
+                ModernFontAtlas.DrawTextClipped(canvas, deviceDetails[index] ?? string.Empty, x, y + 32, width - 150, ModernFontSize.Small, Muted, rowBg);
+                DrawSizeChip(canvas, x + width - 135, y + 16, 125, deviceSizeMb[index], selected ? SystemTheme.Accent : Text);
             }
             else if (tab == 1)
             {
-                SmallTextRenderer.DrawClipped(canvas, partitionNames[index] ?? "PARTITION", x, y + 15, width - 190, Text);
-                SmallTextRenderer.DrawClipped(canvas, partitionDetails[index] ?? string.Empty, x, y + 35, width - 190, Muted);
+                ModernFontAtlas.DrawTextClipped(canvas, partitionNames[index] ?? "PARTITION", x, y + 10, width - 190, ModernFontSize.Body, Text, rowBg);
+                ModernFontAtlas.DrawTextClipped(canvas, partitionDetails[index] ?? string.Empty, x, y + 32, width - 190, ModernFontSize.Small, Muted, rowBg);
                 string mount = partitionMounts[index];
                 if (!string.IsNullOrEmpty(mount))
-                    SmallTextRenderer.DrawClipped(canvas, mount, x + width - 180, y + 35, 170,
-                        partitionSourceIndex[index] == 0 ? Warning : Good);
+                    ModernFontAtlas.DrawTextClipped(canvas, mount, x + width - 180, y + 35, 170, ModernFontSize.Small,
+                        partitionSourceIndex[index] == 0 ? Warning : Good, rowBg);
                 DrawSizeChip(canvas, x + width - 180, y + 8, 170, partitionSizeMb[index], selected ? SystemTheme.Accent : Text);
             }
             else
             {
-                SmallTextRenderer.DrawClipped(canvas, mountNames[index] ?? "MOUNT", x, y + 15, width - 150, Text);
-                SmallTextRenderer.DrawClipped(canvas, mountDetails[index] ?? string.Empty, x, y + 35, width - 150, Muted);
-                SmallTextRenderer.DrawClipped(canvas, mountSources[index] ?? string.Empty, x + width - 130, y + 25, 120,
-                    selected ? SystemTheme.Accent : Good);
+                ModernFontAtlas.DrawTextClipped(canvas, mountNames[index] ?? "MOUNT", x, y + 10, width - 150, ModernFontSize.Body, Text, rowBg);
+                ModernFontAtlas.DrawTextClipped(canvas, mountDetails[index] ?? string.Empty, x, y + 32, width - 150, ModernFontSize.Small, Muted, rowBg);
+                ModernFontAtlas.DrawTextClipped(canvas, mountSources[index] ?? string.Empty, x + width - 130, y + 21, 120, ModernFontSize.Small,
+                    selected ? SystemTheme.Accent : Good, rowBg);
             }
         }
 
         private static void DrawSizeChip(Canvas canvas, int x, int y, int width, ulong sizeMb, Color color)
         {
-            canvas.DrawFilledRectangle(Color.FromArgb(23, 29, 35), x, y, width, 24);
-            canvas.DrawRectangle(Border, x, y, width, 24);
+            UiPainter.RoundedPanel(canvas, x, y, width, 24, UiMetrics.TileRadius,
+                SystemTheme.ButtonBackground, Border);
             int numberWidth = SmallTextRenderer.WidthUInt(sizeMb);
             int totalWidth = numberWidth + 20;
             int drawX = x + System.Math.Max(6, (width - totalWidth) / 2);
@@ -413,14 +405,12 @@ namespace ZonderqOS.GUI.Apps
             int y = Window.Y + ListTopOffset;
             int width = Window.Width - ListWidth - 50;
             int height = 382;
-            canvas.DrawFilledRectangle(Panel, x, y, width, height);
-            canvas.DrawRectangle(Border, x, y, width, height);
-            SmallTextRenderer.Draw(canvas, "DETAILS", x + 16, y + 16, Text);
-            canvas.DrawLine(Border, x + 16, y + 36, x + width - 16, y + 36);
+            UiComponents.DrawDashboardCard(canvas, x, y, width, height, "STORAGE DETAILS", SystemTheme.Accent);
 
             if (CurrentCount() <= 0 || selection < 0 || selection >= CurrentCount())
             {
-                SmallTextRenderer.Draw(canvas, "NO ITEM SELECTED", x + 16, y + 58, Muted);
+                UiComponents.DrawEmptyState(canvas, x + 16, y + 54, width - 32, 130,
+                    IconType.DiskManager, "NO ITEM SELECTED", "Select a disk, partition or mount");
                 return;
             }
 
@@ -490,8 +480,8 @@ namespace ZonderqOS.GUI.Apps
 
         private static void DrawInfoBox(Canvas canvas, int x, int y, int width, string text, Color color)
         {
-            canvas.DrawFilledRectangle(Color.FromArgb(23, 29, 35), x, y, width, 72);
-            canvas.DrawRectangle(Border, x, y, width, 72);
+            UiPainter.RoundedPanel(canvas, x, y, width, 72, UiMetrics.CardRadius,
+                SystemTheme.SurfaceElevated, Border);
             canvas.DrawFilledRectangle(color, x, y, 3, 72);
             SmallTextRenderer.DrawClipped(canvas, text, x + 12, y + 19, System.Math.Max(20, width - 24), color);
         }
@@ -541,13 +531,14 @@ namespace ZonderqOS.GUI.Apps
             IconType icon, Color color)
         {
             bool hover = hoveredAction == index;
-            canvas.DrawFilledRectangle(hover ? PanelHover : Panel, x, y, width, 48);
-            canvas.DrawRectangle(hover ? SystemTheme.AccentBorder : Border, x, y, width, 48);
+            Color bg = hover ? PanelHover : Panel;
+            UiPainter.RoundedPanel(canvas, x, y, width, 48, UiMetrics.ButtonRadius,
+                bg, hover ? SystemTheme.AccentBorder : Border);
             if (hover)
-                canvas.DrawFilledRectangle(SystemTheme.Accent, x, y, width, 2);
-            IconManager.DrawScaled(canvas, icon, x + 13, y + 13, 22, 22);
-            SmallTextRenderer.Draw(canvas, label, x + 46, y + 14, color);
-            SmallTextRenderer.DrawClipped(canvas, hint, x + width - 150, y + 29, 135, Muted);
+                canvas.DrawFilledRectangle(SystemTheme.Accent, x + 8, y + 1, Math.Max(4, width - 16), 2);
+            IconManager.DrawBadge(canvas, icon, x + 11, y + 10, 28, 7);
+            ModernFontAtlas.DrawTextClipped(canvas, label, x + 46, y + 9, Math.Max(40, width - 54), ModernFontSize.Small, color, bg);
+            ModernFontAtlas.DrawTextClipped(canvas, hint, x + 46, y + 26, Math.Max(40, width - 54), ModernFontSize.Small, Muted, bg);
         }
 
         private void RenderStatus(Canvas canvas)
@@ -555,10 +546,11 @@ namespace ZonderqOS.GUI.Apps
             int x = Window.X + 18;
             int y = Window.Y + Window.Height - 43;
             int width = Window.Width - 36;
-            canvas.DrawFilledRectangle(Color.FromArgb(20, 25, 31), x, y, width, 26);
-            canvas.DrawRectangle(Border, x, y, width, 26);
-            canvas.DrawFilledRectangle(statusColor, x + 9, y + 10, 5, 5);
-            SmallTextRenderer.DrawClipped(canvas, statusMessage, x + 24, y + 10, width - 34, statusColor);
+            UiPainter.RoundedPanel(canvas, x, y, width, 26, UiMetrics.ButtonRadius,
+                SystemTheme.SurfaceElevated, Border);
+            UiPainter.RoundedFill(canvas, x + 9, y + 9, 8, 8, 4, statusColor);
+            ModernFontAtlas.DrawTextClipped(canvas, statusMessage, x + 24, y + 6, width - 34,
+                ModernFontSize.Small, statusColor, SystemTheme.SurfaceElevated);
         }
 
         private void UpdateHover(int mouseX, int mouseY)

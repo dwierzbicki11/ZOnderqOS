@@ -10,17 +10,17 @@ namespace ZonderqOS.GUI.Apps
 {
     public sealed class ChiptuneApp : Application
     {
-        private static readonly Color Surface = Color.FromArgb(20, 24, 30);
-        private static readonly Color Panel = Color.FromArgb(28, 35, 45);
-        private static readonly Color PanelHover = Color.FromArgb(38, 48, 62);
-        private static readonly Color Border = Color.FromArgb(52, 66, 84);
-        private static readonly Color TextColor = Color.FromArgb(240, 245, 250);
-        private static readonly Color MutedColor = Color.FromArgb(135, 150, 168);
-        private static readonly Color AccentColor = Color.FromArgb(45, 145, 235);
-        private static readonly Color GreenColor = Color.FromArgb(55, 215, 105);
-        private static readonly Color GoldColor = Color.FromArgb(245, 195, 45);
-        private static readonly Color RedColor = Color.FromArgb(235, 75, 75);
-        private static readonly Color CyanColor = Color.FromArgb(50, 210, 230);
+        private static Color Surface => SystemTheme.WindowBackground;
+        private static Color Panel => SystemTheme.PanelSurface;
+        private static Color PanelHover => SystemTheme.PanelHover;
+        private static Color Border => SystemTheme.Border;
+        private static Color TextColor => SystemTheme.PrimaryText;
+        private static Color MutedColor => SystemTheme.MutedText;
+        private static Color AccentColor => SystemTheme.Accent;
+        private static Color GreenColor => SystemTheme.Success;
+        private static Color GoldColor => SystemTheme.Warning;
+        private static Color RedColor => SystemTheme.Error;
+        private static Color CyanColor => SystemTheme.Accent;
 
         private const int HeaderHeight = 38;
         private readonly Action closeCallback;
@@ -341,8 +341,8 @@ namespace ZonderqOS.GUI.Apps
             // Oscilloscope & Display Box
             int dispY = wy + 52;
             int dispH = 138;
-            canvas.DrawFilledRectangle(Panel, wx + 16, dispY, ww - 32, dispH);
-            canvas.DrawRectangle(Border, wx + 16, dispY, ww - 32, dispH);
+            UiPainter.RoundedPanel(canvas, wx + 16, dispY, ww - 32, dispH, UiMetrics.TileRadius, Panel, Border);
+            canvas.DrawFilledRectangle(isPlayingSong ? GreenColor : AccentColor, wx + 26, dispY + 1, Math.Max(8, ww - 52), 2);
 
             // Status label & current note (zero per-frame string allocations)
             if (isPlayingSong)
@@ -361,8 +361,7 @@ namespace ZonderqOS.GUI.Apps
             // Draw 8-bit Chiptune Square Waveform
             int waveY = dispY + 80;
             int waveH = 40;
-            canvas.DrawFilledRectangle(Color.FromArgb(12, 16, 22), wx + 28, waveY, ww - 56, waveH);
-            canvas.DrawRectangle(Color.FromArgb(35, 48, 65), wx + 28, waveY, ww - 56, waveH);
+            UiPainter.RoundedPanel(canvas, wx + 28, waveY, ww - 56, waveH, UiMetrics.ButtonRadius, SystemTheme.ChartBackground, Border);
 
             Color waveColor = isPlayingSong ? GreenColor : CyanColor;
             int waveStep = 32;
@@ -423,13 +422,7 @@ namespace ZonderqOS.GUI.Apps
 
         private static void DrawPill(Canvas canvas, string text, int x, int y, int w, int h, bool active)
         {
-            Color bg = active ? AccentColor : Panel;
-            Color border = active ? Color.FromArgb(90, 180, 255) : Border;
-            Color textCol = active ? Color.White : MutedColor;
-
-            canvas.DrawFilledRectangle(bg, x, y, w, h);
-            canvas.DrawRectangle(border, x, y, w, h);
-            SmallTextRenderer.Draw(canvas, text, x + 8, y + 4, textCol);
+            UiControls.DrawButton(canvas, x, y, w, h, text, active, false, false, false);
         }
     }
 }

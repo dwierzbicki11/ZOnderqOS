@@ -10,15 +10,15 @@ namespace ZonderqOS.GUI.Apps
 {
     public sealed class SpriteStudioApp : Application
     {
-        private static readonly Color Surface = Color.FromArgb(20, 24, 30);
-        private static readonly Color Panel = Color.FromArgb(28, 36, 46);
-        private static readonly Color PanelHover = Color.FromArgb(40, 52, 66);
-        private static readonly Color Border = Color.FromArgb(56, 70, 88);
-        private static readonly Color TextColor = Color.FromArgb(240, 245, 252);
-        private static readonly Color MutedColor = Color.FromArgb(140, 155, 172);
-        private static readonly Color AccentColor = Color.FromArgb(45, 145, 235);
-        private static readonly Color GreenColor = Color.FromArgb(60, 215, 110);
-        private static readonly Color GoldColor = Color.FromArgb(245, 205, 50);
+        private static Color Surface => SystemTheme.WindowBackground;
+        private static Color Panel => SystemTheme.PanelSurface;
+        private static Color PanelHover => SystemTheme.PanelHover;
+        private static Color Border => SystemTheme.Border;
+        private static Color TextColor => SystemTheme.PrimaryText;
+        private static Color MutedColor => SystemTheme.MutedText;
+        private static Color AccentColor => SystemTheme.Accent;
+        private static Color GreenColor => SystemTheme.Success;
+        private static Color GoldColor => SystemTheme.Warning;
 
         private const int HeaderHeight = 38;
         private const int GridSize = 16;
@@ -542,62 +542,58 @@ namespace ZonderqOS.GUI.Apps
             int toolW = 100;
             int toolH = 24;
 
-            SmallTextRenderer.Draw(canvas, "TOOLS", toolX, toolY - 12, AccentColor);
-            DrawToolBtn(canvas, "✏ Pencil", toolX, toolY, toolW, toolH, currentTool == 0);
-            DrawToolBtn(canvas, "⌧ Eraser", toolX, toolY + 28, toolW, toolH, currentTool == 1);
-            DrawToolBtn(canvas, "▼ Fill", toolX, toolY + 56, toolW, toolH, currentTool == 2);
+            ModernFontAtlas.DrawText(canvas, "TOOLS", toolX, toolY - 14, ModernFontSize.Small, AccentColor, Surface);
+            DrawToolBtn(canvas, "Pencil", toolX, toolY, toolW, toolH, currentTool == 0);
+            DrawToolBtn(canvas, "Eraser", toolX, toolY + 28, toolW, toolH, currentTool == 1);
+            DrawToolBtn(canvas, "Fill", toolX, toolY + 56, toolW, toolH, currentTool == 2);
 
             // 4. Transform Actions
             int actX = wx + 440;
             int actY = wy + 16;
             int actW = 125;
-            SmallTextRenderer.Draw(canvas, "OPERATIONS", actX, actY - 12, GreenColor);
-            DrawToolBtn(canvas, "⇄ Flip H", actX, actY, actW, toolH, false);
-            DrawToolBtn(canvas, "⇅ Flip V", actX, actY + 28, actW, toolH, false);
-            DrawToolBtn(canvas, "◐ Invert", actX, actY + 56, actW, toolH, false);
-            DrawToolBtn(canvas, "🗑 Clear", actX, actY + 84, actW, toolH, false);
+            ModernFontAtlas.DrawText(canvas, "OPERATIONS", actX, actY - 14, ModernFontSize.Small, GreenColor, Surface);
+            DrawToolBtn(canvas, "Flip H", actX, actY, actW, toolH, false);
+            DrawToolBtn(canvas, "Flip V", actX, actY + 28, actW, toolH, false);
+            DrawToolBtn(canvas, "Invert", actX, actY + 56, actW, toolH, false);
+            DrawToolBtn(canvas, "Clear", actX, actY + 84, actW, toolH, false);
 
             // 5. Live Sprite Previews (1x, 2x, 3x)
             int prevX = wx + 330;
             int prevY = wy + 130;
-            UiPainter.RoundedPanel(canvas, prevX, prevY, 235, 95, 4, Panel, Border);
-            SmallTextRenderer.Draw(canvas, "LIVE PREVIEW (1X / 2X / 3X):", prevX + 10, prevY + 10, GoldColor);
+            UiComponents.DrawDashboardCard(canvas, prevX, prevY, 235, 95, "LIVE PREVIEW (1X / 2X / 3X)", GoldColor);
 
             // 1x Preview (16x16)
             int p1X = prevX + 12;
-            int p1Y = prevY + 30;
+            int p1Y = prevY + 34;
             DrawPreview(canvas, p1X, p1Y, 1);
 
             // 2x Preview (32x32)
             int p2X = prevX + 40;
-            int p2Y = prevY + 30;
+            int p2Y = prevY + 34;
             DrawPreview(canvas, p2X, p2Y, 2);
 
             // 3x Preview (48x48)
             int p3X = prevX + 85;
-            int p3Y = prevY + 30;
+            int p3Y = prevY + 34;
             DrawPreview(canvas, p3X, p3Y, 3);
 
             // 6. Action and Export Buttons
             int expY = wy + 260;
-            DrawToolBtn(canvas, "💾 Export C#", wx + 16, expY, 130, 28, false);
-            DrawToolBtn(canvas, "📜 Export BASIC", wx + 154, expY, 130, 28, false);
-            DrawToolBtn(canvas, "⬆ Save .SPR", wx + 292, expY, 135, 28, false);
-            DrawToolBtn(canvas, "⬇ Load .SPR", wx + 434, expY, 135, 28, false);
+            DrawToolBtn(canvas, "Export C#", wx + 16, expY, 130, 28, true);
+            DrawToolBtn(canvas, "Export BASIC", wx + 154, expY, 130, 28, false);
+            DrawToolBtn(canvas, "Save .SPR", wx + 292, expY, 135, 28, false);
+            DrawToolBtn(canvas, "Load .SPR", wx + 434, expY, 135, 28, false);
 
             // 7. Status Footer
             int footerY = wy + 300;
-            UiPainter.RoundedPanel(canvas, wx + 16, footerY, ww - 32, 40, 4, Panel, Border);
-            SmallTextRenderer.Draw(canvas, "STATUS:", wx + 24, footerY + 8, AccentColor);
-            SmallTextRenderer.Draw(canvas, statusMessage, wx + 24, footerY + 22, TextColor);
+            UiPainter.RoundedPanel(canvas, wx + 16, footerY, ww - 32, 40, UiMetrics.TileRadius, Panel, Border);
+            ModernFontAtlas.DrawText(canvas, "STATUS", wx + 24, footerY + 5, ModernFontSize.Small, AccentColor, Panel);
+            ModernFontAtlas.DrawTextClipped(canvas, statusMessage, wx + 24, footerY + 21, ww - 48, ModernFontSize.Small, TextColor, Panel);
         }
 
         private void DrawToolBtn(Canvas canvas, string text, int x, int y, int w, int h, bool active)
         {
-            Color fill = active ? PanelHover : Panel;
-            Color bdr = active ? AccentColor : Border;
-            UiPainter.RoundedPanel(canvas, x, y, w, h, 3, fill, bdr);
-            SmallTextRenderer.DrawCentered(canvas, text, x, y + (h / 2) - 4, w, active ? AccentColor : TextColor);
+            UiControls.DrawButton(canvas, x, y, w, h, text, active, false, false, false);
         }
 
         private void DrawPreview(Canvas canvas, int ox, int oy, int scale)

@@ -21,6 +21,7 @@ namespace ZonderqOS.GUI.Icons
         private static readonly int[] sourceHeights = new int[IconCount];
         private static readonly bool[] sourceLoadAttempted = new bool[IconCount];
         private static readonly bool[] sourceUseRuns = new bool[IconCount];
+        private static readonly bool[] sourceIsMonochromeDark = new bool[IconCount];
 
         // Every requested icon/size pair is scaled once. Later frames only reuse the
         // same persistent int[]; Canvas.DrawImage(image, x, y, w, h) is never used.
@@ -91,12 +92,14 @@ namespace ZonderqOS.GUI.Icons
 
         public static void Draw(Canvas canvas, IconType type, int x, int y, Color color)
         {
-            DrawScaled(canvas, type, x, y, IconSize, IconSize);
+            DrawTinted(canvas, type, x, y, IconSize, IconSize, color);
         }
 
         /// <summary>
         /// Allocation-free render path. The source PNG is decoded once and every
-        /// requested size is cached after its first use.
+        /// requested size is cached after its first use. Dark monochrome PNG icons
+        /// automatically tint to the active theme foreground so they remain crisp
+        /// across all 8 ZonderqOS themes without opaque white backing plates.
         /// </summary>
         public static void DrawScaled(Canvas canvas, IconType type, int x, int y, int width, int height)
         {
@@ -122,6 +125,15 @@ namespace ZonderqOS.GUI.Icons
             if (source == null || sourceWidth <= 0 || sourceHeight <= 0)
                 return;
 
+#if !ZONDERQ_PERF_HOST_TEST
+            if (sourceIsMonochromeDark[sourceIndex])
+            {
+                DrawTintedCore(canvas, type, sourceIndex, source, sourceWidth, sourceHeight,
+                    x, y, width, height, SystemTheme.PrimaryText, false, default);
+                return;
+            }
+#endif
+
             if (sourceWidth == width && sourceHeight == height)
             {
                 if (sourceUseRuns[sourceIndex])
@@ -144,6 +156,181 @@ namespace ZonderqOS.GUI.Icons
             // Fixed cache exhausted: keep the icon visible with direct scaling, still
             // without allocating a temporary frame buffer.
             BlitScaledDirect(canvas, source, sourceWidth, sourceHeight, x, y, width, height);
+        }
+
+        /// <summary>
+        /// Renders an icon tinted to a specific foreground color using the shared
+        /// scaled pixel cache (zero per-frame heap allocations).
+        /// </summary>
+        public static void DrawTinted(Canvas canvas, IconType type, int x, int y, int width, int height, Color tint)
+        {
+            DrawTintedInternal(canvas, type, x, y, width, height, tint, false, default);
+        }
+
+        /// <summary>
+        /// Renders an anti-aliased tinted icon blended cleanly against a known solid
+        /// background color using integer math (zero heap allocations).
+        /// </summary>
+        public static void DrawTinted(Canvas canvas, IconType type, int x, int y, int width, int height,
+            Color tint, Color background)
+        {
+            DrawTintedInternal(canvas, type, x, y, width, height, tint, true, background);
+        }
+
+        /// <summary>
+        /// Returns a cohesive Plasma 6 / Fluent Design category accent color for an app icon squircle badge.
+        /// </summary>
+        public static Color GetBadgeColor(IconType type)
+        {
+            switch (type)
+            {
+                case IconType.Folder:
+                case IconType.FileManager:
+                    return Color.FromArgb(36, 126, 224);   // Azure Blue
+                case IconType.Terminal:
+                    return Color.FromArgb(24, 132, 108);   // Deep Emerald Teal
+                case IconType.Settings:
+                    return Color.FromArgb(88, 104, 212);   // Slate Indigo
+                case IconType.Network:
+                case IconType.Wifi:
+                case IconType.Ethernet:
+                    return Color.FromArgb(20, 146, 198);   // Ocean Cyan
+                case IconType.DiskManager:
+                case IconType.HardDisk:
+                    return Color.FromArgb(206, 122, 34);   // Warm Amber
+                case IconType.File:
+                case IconType.FileTxt:
+                case IconType.FileDoc:
+                case IconType.FileDocx:
+                case IconType.Open:
+                case IconType.Save:
+                    return Color.FromArgb(66, 122, 198);   // Cool Steel Blue
+                case IconType.ImageViewer:
+                case IconType.FilePng:
+                case IconType.FileJpg:
+                case IconType.FileBmp:
+                case IconType.FileSvg:
+                case IconType.Paint:
+                    return Color.FromArgb(140, 84, 206);   // Royal Violet
+                case IconType.Calculator:
+                    return Color.FromArgb(28, 150, 140);   // Mint Teal
+                case IconType.Calendar:
+                    return Color.FromArgb(208, 78, 102);   // Coral Rose
+                case IconType.AppCenter:
+                case IconType.Install:
+                    return Color.FromArgb(52, 112, 230);   // Vibrant Cobalt
+                case IconType.About:
+                case IconType.Search:
+                    return Color.FromArgb(42, 142, 210);   // Sky Blue
+                case IconType.HexViewer:
+                case IconType.Rotate:
+                    return Color.FromArgb(106, 90, 176);   // Deep Purple
+                case IconType.Play:
+                    return Color.FromArgb(196, 66, 140);   // Magenta Berry
+                case IconType.Reboot:
+                case IconType.Refresh:
+                    return Color.FromArgb(196, 132, 32);   // Golden Amber
+                case IconType.Shutdown:
+                case IconType.Trash:
+                case IconType.Close:
+                    return Color.FromArgb(196, 58, 70);    // Crimson Rose
+                case IconType.FilePdf:
+                    return Color.FromArgb(192, 66, 62);    // Document Red
+                default:
+                    return Color.FromArgb(56, 118, 204);   // Zonderq Blue
+            }
+        }
+
+        /// <summary>
+        /// Renders a sculpted rounded-squircle application icon badge with category color,
+        /// subtle top sheen, bottom depth edge, and crisp white tinted glyph inside.
+        /// </summary>
+        public static void DrawBadge(Canvas canvas, IconType type, int x, int y, int size, int radius = 10)
+        {
+            if (canvas == null || size <= 0)
+                return;
+
+            Color bg = GetBadgeColor(type);
+            DrawBadgeWithColor(canvas, type, x, y, size, radius, bg, Color.FromArgb(248, 250, 255));
+        }
+
+        public static void DrawBadgeWithColor(Canvas canvas, IconType type, int x, int y, int size,
+            int radius, Color badgeBg, Color glyphColor)
+        {
+            if (canvas == null || size <= 0)
+                return;
+
+            int r = radius;
+            if (r > size / 3) r = size / 3;
+            if (r < 2) r = 2;
+
+            Color topSheen = Color.FromArgb(
+                System.Math.Min(255, badgeBg.R + 26),
+                System.Math.Min(255, badgeBg.G + 26),
+                System.Math.Min(255, badgeBg.B + 28));
+            Color bottomEdge = Color.FromArgb(
+                System.Math.Max(0, badgeBg.R - 28),
+                System.Math.Max(0, badgeBg.G - 28),
+                System.Math.Max(0, badgeBg.B - 24));
+
+            UiPainter.RoundedFill(canvas, x, y, size, size, r, badgeBg);
+            if (size >= 18)
+            {
+                int sheenW = System.Math.Max(2, size - r * 2);
+                canvas.DrawFilledRectangle(topSheen, x + r, y + 1, sheenW, 1);
+                canvas.DrawFilledRectangle(bottomEdge, x + r, y + size - 2, sheenW, 1);
+            }
+
+            int pad = System.Math.Max(3, size / 5);
+            int glyphSize = System.Math.Max(8, size - pad * 2);
+            DrawTintedInternal(canvas, type, x + pad, y + pad, glyphSize, glyphSize, glyphColor, true, badgeBg);
+        }
+
+        private static void DrawTintedInternal(Canvas canvas, IconType type, int x, int y, int width, int height,
+            Color tint, bool blendBackground, Color background)
+        {
+            if (canvas == null || width <= 0 || height <= 0)
+                return;
+
+            if ((long)x >= canvas.Width || (long)y >= canvas.Height ||
+                (long)x + width <= 0 || (long)y + height <= 0)
+                return;
+
+            type = CanonicalizeType(type);
+            if (!EnsureSource(type))
+                return;
+
+            int sourceIndex = (int)type;
+            int sourceWidth = sourceWidths[sourceIndex];
+            int sourceHeight = sourceHeights[sourceIndex];
+            int[] source = sourcePixels[sourceIndex];
+
+            if (source == null || sourceWidth <= 0 || sourceHeight <= 0)
+                return;
+
+            DrawTintedCore(canvas, type, sourceIndex, source, sourceWidth, sourceHeight,
+                x, y, width, height, tint, blendBackground, background);
+        }
+
+        private static void DrawTintedCore(Canvas canvas, IconType type, int sourceIndex, int[] source,
+            int sourceWidth, int sourceHeight, int x, int y, int width, int height,
+            Color tint, bool blendBackground, Color background)
+        {
+            if (sourceWidth == width && sourceHeight == height)
+            {
+                BlitTinted(canvas, source, width, height, x, y, tint, blendBackground, background);
+                return;
+            }
+
+            int[] pixels = GetScaledPixels(type, source, sourceWidth, sourceHeight, width, height);
+            if (pixels != null)
+            {
+                BlitTinted(canvas, pixels, width, height, x, y, tint, blendBackground, background);
+                return;
+            }
+
+            BlitScaledDirectTinted(canvas, source, sourceWidth, sourceHeight, x, y, width, height,
+                tint, blendBackground, background);
         }
 
         private static bool EnsureSource(IconType type)
@@ -187,6 +374,7 @@ namespace ZonderqOS.GUI.Icons
                 sourceHeights[index] = height;
                 sourcePixels[index] = pixels;
                 sourceUseRuns[index] = ShouldCoalesce(pixels, width, height);
+                sourceIsMonochromeDark[index] = DetectMonochromeDark(pixels, width, height);
                 return true;
             }
             catch
@@ -532,6 +720,133 @@ namespace ZonderqOS.GUI.Icons
                     if (((uint)argb >> 24) == 0)
                         continue;
                     canvas.DrawPoint(Color.FromArgb(argb), x + dx, destinationY);
+                }
+            }
+        }
+
+        private static bool DetectMonochromeDark(int[] pixels, int width, int height)
+        {
+            int visible = 0;
+            int total = width * height;
+            int step = total > 4096 ? 4 : 1;
+            for (int i = 0; i < total; i += step)
+            {
+                int argb = pixels[i];
+                uint alpha = (uint)argb >> 24;
+                if (alpha < 32)
+                    continue;
+                visible++;
+                int r = (argb >> 16) & 0xFF;
+                int g = (argb >> 8) & 0xFF;
+                int b = argb & 0xFF;
+                if (r > 64 || g > 64 || b > 64)
+                    return false;
+            }
+            return visible > 0;
+        }
+
+        private static void BlitTinted(Canvas canvas, int[] pixels, int width, int height, int x, int y,
+            Color tint, bool blendBackground, Color background)
+        {
+            int startX = x < 0 ? -x : 0;
+            int startY = y < 0 ? -y : 0;
+            int endX = width;
+            int endY = height;
+            if (x + endX > canvas.Width) endX = canvas.Width - x;
+            if (y + endY > canvas.Height) endY = canvas.Height - y;
+            if (startX >= endX || startY >= endY)
+                return;
+
+            int tr = tint.R;
+            int tg = tint.G;
+            int tb = tint.B;
+            int br = background.R;
+            int bg = background.G;
+            int bb = background.B;
+
+            for (int py = startY; py < endY; py++)
+            {
+                int row = py * width;
+                int destinationY = y + py;
+                for (int px = startX; px < endX;)
+                {
+                    uint alpha = (uint)pixels[row + px] >> 24;
+                    if (alpha < 32)
+                    {
+                        px++;
+                        continue;
+                    }
+
+                    if (alpha >= 200 || (!blendBackground && alpha >= 96))
+                    {
+                        int end = px + 1;
+                        uint threshold = blendBackground ? 200u : 96u;
+                        while (end < endX && ((uint)pixels[row + end] >> 24) >= threshold)
+                            end++;
+
+                        int run = end - px;
+                        if (run >= 2)
+                            canvas.DrawFilledRectangle(tint, x + px, destinationY, run, 1);
+                        else
+                            canvas.DrawPoint(tint, x + px, destinationY);
+                        px = end;
+                        continue;
+                    }
+
+                    if (blendBackground)
+                    {
+                        int a = (int)alpha;
+                        int inv = 255 - a;
+                        Color blended = Color.FromArgb(
+                            (tr * a + br * inv) / 255,
+                            (tg * a + bg * inv) / 255,
+                            (tb * a + bb * inv) / 255);
+                        canvas.DrawPoint(blended, x + px, destinationY);
+                    }
+                    px++;
+                }
+            }
+        }
+
+        private static void BlitScaledDirectTinted(Canvas canvas, int[] source, int sourceWidth, int sourceHeight,
+            int x, int y, int width, int height, Color tint, bool blendBackground, Color background)
+        {
+            int startX = x < 0 ? (int)System.Math.Min((long)width, -(long)x) : 0;
+            int startY = y < 0 ? (int)System.Math.Min((long)height, -(long)y) : 0;
+            int endX = width;
+            int endY = height;
+            if ((long)x + endX > canvas.Width) endX = (int)((long)canvas.Width - x);
+            if ((long)y + endY > canvas.Height) endY = (int)((long)canvas.Height - y);
+            if (startX >= endX || startY >= endY)
+                return;
+
+            int tr = tint.R, tg = tint.G, tb = tint.B;
+            int br = background.R, bg = background.G, bb = background.B;
+
+            for (int dy = startY; dy < endY; dy++)
+            {
+                int sy = (dy * sourceHeight) / height;
+                int sourceRow = sy * sourceWidth;
+                int destinationY = y + dy;
+                for (int dx = startX; dx < endX; dx++)
+                {
+                    int sx = (dx * sourceWidth) / width;
+                    uint alpha = (uint)source[sourceRow + sx] >> 24;
+                    if (alpha < 48)
+                        continue;
+                    if (alpha >= 200 || !blendBackground)
+                    {
+                        canvas.DrawPoint(tint, x + dx, destinationY);
+                    }
+                    else
+                    {
+                        int a = (int)alpha;
+                        int inv = 255 - a;
+                        canvas.DrawPoint(Color.FromArgb(
+                            (tr * a + br * inv) / 255,
+                            (tg * a + bg * inv) / 255,
+                            (tb * a + bb * inv) / 255), x + dx, destinationY);
+                    }
                 }
             }
         }

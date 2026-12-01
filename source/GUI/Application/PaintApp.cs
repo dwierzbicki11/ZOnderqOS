@@ -12,15 +12,15 @@ namespace ZonderqOS.GUI.Apps
         private const int CanvasWidth = 500;
         private const int CanvasHeight = 300;
 
-        private static readonly Color Surface = Color.FromArgb(20, 25, 31);
-        private static readonly Color ToolPanelBg = Color.FromArgb(27, 34, 41);
-        private static readonly Color Border = Color.FromArgb(57, 70, 82);
-        private static readonly Color ButtonNormal = Color.FromArgb(33, 42, 52);
-        private static readonly Color ButtonActive = Color.FromArgb(58, 86, 120);
-        private static readonly Color ButtonHover = Color.FromArgb(46, 60, 75);
-        private static readonly Color TextColor = Color.FromArgb(234, 239, 244);
-        private static readonly Color MutedColor = Color.FromArgb(132, 149, 164);
-        private static readonly Color AccentColor = Color.FromArgb(78, 185, 126);
+        private static Color Surface => SystemTheme.WindowBackground;
+        private static Color ToolPanelBg => SystemTheme.PanelSurface;
+        private static Color Border => SystemTheme.Border;
+        private static Color ButtonNormal => SystemTheme.ButtonBackground;
+        private static Color ButtonActive => SystemTheme.SurfaceSelected;
+        private static Color ButtonHover => SystemTheme.PanelHover;
+        private static Color TextColor => SystemTheme.PrimaryText;
+        private static Color MutedColor => SystemTheme.MutedText;
+        private static Color AccentColor => SystemTheme.Accent;
 
         private enum Tool
         {
@@ -497,49 +497,40 @@ namespace ZonderqOS.GUI.Apps
 
             // 1. Top Tool Bar Panel
             int tbY = contentY + 4;
-            canvas.DrawFilledRectangle(ToolPanelBg, contentX + 4, tbY, contentWidth - 8, 28);
-            canvas.DrawFilledRectangle(Border, contentX + 4, tbY + 27, contentWidth - 8, 1);
+            UiComponents.DrawToolbarStrip(canvas, contentX + 4, tbY, contentWidth - 8, 28);
 
             int curX = contentX + 6;
             for (int t = 0; t <= 6; t++)
             {
-                Color btnBg = (activeTool == (Tool)t) ? ButtonActive : ButtonNormal;
-                canvas.DrawFilledRectangle(btnBg, curX, tbY + 2, 28, 24);
-                canvas.DrawFilledRectangle(Border, curX, tbY + 2, 28, 1);
-                canvas.DrawFilledRectangle(Border, curX, tbY + 25, 28, 1);
-                canvas.DrawFilledRectangle(Border, curX, tbY + 2, 1, 24);
-                canvas.DrawFilledRectangle(Border, curX + 27, tbY + 2, 1, 24);
-
-                Color textColor = (activeTool == (Tool)t) ? AccentColor : TextColor;
+                bool active = activeTool == (Tool)t;
+                Color btnBg = active ? ButtonActive : ButtonNormal;
+                UiPainter.RoundedPanel(canvas, curX, tbY + 2, 28, 24, UiMetrics.ButtonRadius, btnBg,
+                    active ? SystemTheme.AccentBorder : Border);
+                Color textColor = active ? AccentColor : TextColor;
                 SmallTextRenderer.DrawCentered(canvas, ToolLabels[t], curX, tbY + 9, 28, textColor);
                 curX += 32;
             }
 
             // Action buttons
             curX += 16;
-            DrawButton(canvas, curX, tbY + 2, 66, 24, "NEW", TextColor);
+            UiControls.DrawButton(canvas, curX, tbY + 2, 66, 24, "NEW", false, false, false, false);
             curX += 72;
-            DrawButton(canvas, curX, tbY + 2, 66, 24, "SAVE", AccentColor);
+            UiControls.DrawButton(canvas, curX, tbY + 2, 66, 24, "SAVE", true, false, false, false);
 
             // 2. Color Palette Bar
             int palY = contentY + 34;
-            canvas.DrawFilledRectangle(ToolPanelBg, contentX + 4, palY, contentWidth - 8, 24);
-            canvas.DrawFilledRectangle(Border, contentX + 4, palY + 23, contentWidth - 8, 1);
+            UiComponents.DrawToolbarStrip(canvas, contentX + 4, palY, contentWidth - 8, 24);
 
             int px = contentX + 6;
             for (int c = 0; c < PaletteColors.Length; c++)
             {
                 uint col = PaletteColors[c];
                 Color dotColor = Color.FromArgb((int)(col | 0xFF000000));
-                canvas.DrawFilledRectangle(dotColor, px, palY + 3, 18, 18);
-                canvas.DrawFilledRectangle(Border, px, palY + 3, 18, 1);
-                canvas.DrawFilledRectangle(Border, px, palY + 20, 18, 1);
-                canvas.DrawFilledRectangle(Border, px, palY + 3, 1, 18);
-                canvas.DrawFilledRectangle(Border, px + 17, palY + 3, 1, 18);
+                UiPainter.RoundedPanel(canvas, px, palY + 3, 18, 18, 4, dotColor,
+                    col == currentColor ? SystemTheme.Accent : Border);
 
                 if (col == currentColor)
                 {
-                    // Selection indicator
                     canvas.DrawFilledRectangle(Color.White, px + 6, palY + 9, 6, 6);
                 }
                 px += 22;
@@ -548,11 +539,7 @@ namespace ZonderqOS.GUI.Apps
             // Current color preview box
             int prevX = contentX + contentWidth - 80;
             Color currCol = Color.FromArgb((int)(currentColor | 0xFF000000));
-            canvas.DrawFilledRectangle(currCol, prevX, palY + 3, 68, 18);
-            canvas.DrawFilledRectangle(Border, prevX, palY + 3, 68, 1);
-            canvas.DrawFilledRectangle(Border, prevX, palY + 20, 68, 1);
-            canvas.DrawFilledRectangle(Border, prevX, palY + 3, 1, 18);
-            canvas.DrawFilledRectangle(Border, prevX + 67, palY + 3, 1, 18);
+            UiPainter.RoundedPanel(canvas, prevX, palY + 3, 68, 18, 4, currCol, Border);
 
             // 3. Canvas Frame and Pixels
             int canvasOriginX = contentX + (contentWidth - CanvasWidth) / 2;

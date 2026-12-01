@@ -159,11 +159,11 @@ namespace ZonderqOS.GUI
             lastRenderedClipRows = count;
         }
 
-        private static readonly Color Surface = Color.FromArgb(14, 18, 23);
-        private static readonly Color Header = Color.FromArgb(25, 31, 38);
-        private static readonly Color Border = Color.FromArgb(58, 69, 80);
-        private static readonly Color Accent = Color.FromArgb(65, 140, 200);
-        private static readonly Color Muted = Color.FromArgb(129, 145, 160);
+        private static Color Surface => SystemTheme.ChartBackground;
+        private static Color Header => SystemTheme.PanelSurface;
+        private static Color Border => SystemTheme.Border;
+        private static Color Accent => SystemTheme.Accent;
+        private static Color Muted => SystemTheme.MutedText;
 
         public string Text { get; private set; } = "";
         public string Prompt { get; set; } = "> ";
@@ -178,9 +178,9 @@ namespace ZonderqOS.GUI
         }
 
         public List<string> OutputLines { get; } = new List<string>();
-        public Color BackgroundColor { get; set; } = Surface;
-        public Color TextColor { get; set; } = Color.FromArgb(213, 222, 230);
-        public Color PromptColor { get; set; } = Color.FromArgb(96, 181, 238);
+        public Color BackgroundColor { get; set; } = Color.Empty;
+        public Color TextColor { get; set; } = Color.Empty;
+        public Color PromptColor { get; set; } = Color.Empty;
 
         public TerminalBox(int x, int y, int width, int height) : base(x, y, width, height)
         {
@@ -610,18 +610,18 @@ namespace ZonderqOS.GUI
 
         private void RenderHeader(Canvas canvas)
         {
-            canvas.DrawFilledRectangle(Header, X + 1, Y + 1, Width - 2, HeaderHeight - 1);
-            canvas.DrawFilledRectangle(Accent, X + 1, Y + 1, 3, HeaderHeight - 1);
-            IconManager.DrawScaled(canvas, IconType.Terminal, X + 10, Y + 5, 16, 16);
-            SmallTextRenderer.Draw(canvas, "SHELL", X + 34, Y + 10, Color.FromArgb(200, 211, 221));
+            UiPainter.RoundedTop(canvas, X + 1, Y + 1, Math.Max(1, Width - 2), HeaderHeight - 1,
+                UiMetrics.TileRadius - 1, Header);
+            UiPainter.RoundedFill(canvas, X + 2, Y + 5, 3, Math.Max(6, HeaderHeight - 10), 1, Accent);
+            IconManager.DrawBadge(canvas, IconType.Terminal, X + 10, Y + 4, 18, 5);
+            ModernFontAtlas.DrawText(canvas, "ZONDERQ SHELL", X + 34, Y + 6, ModernFontSize.Small, SystemTheme.PrimaryText, Header);
 
             string state = userScrolled ? "SCROLLED" : (IsFocused ? "READY" : "IDLE");
-            int stateWidth = SmallTextRenderer.Width(state);
-            SmallTextRenderer.Draw(canvas, state, X + Width - 18 - stateWidth, Y + 10,
-                userScrolled ? Color.FromArgb(210, 174, 95) : Muted);
+            Color stateCol = userScrolled ? SystemTheme.Warning : (IsFocused ? SystemTheme.Success : Muted);
+            if (Width >= 220)
+                UiComponents.DrawStatusBadge(canvas, X + Width - 94, Y + 4, 84, 18, state, stateCol);
 
-            canvas.DrawLine(Color.FromArgb(45, 54, 64), X + 1, Y + HeaderHeight,
-                X + Width - 2, Y + HeaderHeight);
+            canvas.DrawLine(Border, X + 1, Y + HeaderHeight, X + Width - 2, Y + HeaderHeight);
         }
 
         public override void Render(Canvas canvas)
@@ -630,8 +630,11 @@ namespace ZonderqOS.GUI
                 return;
 
             UpdateScrollBar();
-            canvas.DrawFilledRectangle(BackgroundColor, X, Y, Width, Height);
-            canvas.DrawRectangle(IsFocused ? Accent : Border, X, Y, Width, Height);
+            Color bg = BackgroundColor.IsEmpty ? Surface : BackgroundColor;
+            Color fg = TextColor.IsEmpty ? SystemTheme.PrimaryText : TextColor;
+            Color pCol = PromptColor.IsEmpty ? Accent : PromptColor;
+
+            UiPainter.RoundedPanel(canvas, X, Y, Width, Height, UiMetrics.TileRadius, bg, IsFocused ? Accent : Border);
             RenderHeader(canvas);
 
             int lineHeight = GetLineHeight();
@@ -652,7 +655,7 @@ namespace ZonderqOS.GUI
                 if (line.Length > maxChars || renderClips != null)
                     visibleLine = ClipLineForRender(line, i - startLine, maxChars);
                 DrawTerminalString(canvas, visibleLine,
-                    X + ContentPadding, currentY, TextColor);
+                    X + ContentPadding, currentY, fg);
                 currentY += lineHeight;
             }
             FinishRenderClips(endLine - startLine);
@@ -665,18 +668,18 @@ namespace ZonderqOS.GUI
                 int textChars = Math.Min(Text.Length, Math.Max(0, maxChars - promptChars));
 
                 DrawTerminalString(canvas, ClipPromptForRender(prompt, promptChars),
-                    X + ContentPadding, currentY, PromptColor);
+                    X + ContentPadding, currentY, pCol);
 
                 if (textChars > 0)
                     DrawTerminalString(canvas, ClipInputForRender(Text, textChars),
-                        X + ContentPadding + promptChars * charWidth, currentY, TextColor);
+                        X + ContentPadding + promptChars * charWidth, currentY, fg);
                 else
                     inputRenderClip = default;
 
                 if (IsFocused && promptChars + textChars < maxChars)
                 {
                     int cursorX = X + ContentPadding + (promptChars + textChars) * charWidth;
-                    canvas.DrawFilledRectangle(PromptColor, cursorX, currentY + 3, 2,
+                    canvas.DrawFilledRectangle(pCol, cursorX, currentY + 3, 2,
                         Math.Max(8, lineHeight - 7));
                 }
             }

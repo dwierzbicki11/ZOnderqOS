@@ -12,18 +12,18 @@ namespace ZonderqOS.GUI.Apps
 {
     public sealed class PassVaultApp : Application
     {
-        private static readonly Color Surface = Color.FromArgb(18, 22, 28);
-        private static readonly Color Panel = Color.FromArgb(25, 32, 40);
-        private static readonly Color PanelHover = Color.FromArgb(34, 44, 56);
-        private static readonly Color PanelSelected = Color.FromArgb(42, 56, 72);
-        private static readonly Color Border = Color.FromArgb(50, 64, 78);
-        private static readonly Color TextColor = Color.FromArgb(235, 240, 245);
-        private static readonly Color MutedColor = Color.FromArgb(130, 145, 160);
-        private static readonly Color AccentColor = Color.FromArgb(60, 150, 220);
-        private static readonly Color GreenColor = Color.FromArgb(55, 195, 95);
-        private static readonly Color RedColor = Color.FromArgb(235, 75, 75);
-        private static readonly Color YellowColor = Color.FromArgb(240, 195, 45);
-        private static readonly Color GoldColor = Color.FromArgb(245, 190, 35);
+        private static Color Surface => SystemTheme.WindowBackground;
+        private static Color Panel => SystemTheme.PanelSurface;
+        private static Color PanelHover => SystemTheme.PanelHover;
+        private static Color PanelSelected => SystemTheme.SurfaceSelected;
+        private static Color Border => SystemTheme.Border;
+        private static Color TextColor => SystemTheme.PrimaryText;
+        private static Color MutedColor => SystemTheme.MutedText;
+        private static Color AccentColor => SystemTheme.Accent;
+        private static Color GreenColor => SystemTheme.Success;
+        private static Color RedColor => SystemTheme.Error;
+        private static Color YellowColor => SystemTheme.Warning;
+        private static Color GoldColor => SystemTheme.Warning;
 
         private const string FallbackSalt = "ZONDERQ_VAULT_SECURE_SALT_2026";
         private const int InactivityTimeoutSeconds = 90;
@@ -1065,15 +1065,16 @@ namespace ZonderqOS.GUI.Apps
 
             // Top Toolbar
             int tbY = contentY + 6;
-            UiPainter.RoundedPanel(canvas, contentX + 4, tbY, contentWidth - 8, 30, 4, Panel, Border);
+            UiComponents.DrawToolbarStrip(canvas, contentX + 4, tbY, contentWidth - 8, 30);
 
-            DrawBtn(canvas, "+ NEW ENTRY", contentX + 6, tbY + 2, 95, 24, AccentColor);
-            DrawBtn(canvas, "GENERATE PASSWORD", contentX + 107, tbY + 2, 120, 24, GreenColor);
-            DrawBtn(canvas, "CHANGE PIN", contentX + 233, tbY + 2, 90, 24, GoldColor);
-            DrawBtn(canvas, "🔒 LOCK", contentX + 329, tbY + 2, 90, 24, MutedColor);
+            UiControls.DrawButton(canvas, contentX + 6, tbY + 3, 95, 24, "+ NEW ENTRY", true, false, false, false);
+            UiControls.DrawButton(canvas, contentX + 107, tbY + 3, 120, 24, "GEN PASSWORD", false, false, false, false);
+            UiControls.DrawButton(canvas, contentX + 233, tbY + 3, 90, 24, "CHANGE PIN", false, false, false, false);
+            UiControls.DrawButton(canvas, contentX + 329, tbY + 3, 90, 24, "LOCK VAULT", false, false, false, false);
 
             // Status message
-            SmallTextRenderer.Draw(canvas, statusMessage, contentX + 428, tbY + 10, statusColor);
+            ModernFontAtlas.DrawTextClipped(canvas, statusMessage, contentX + 426, tbY + 8,
+                Math.Max(20, contentWidth - 434), ModernFontSize.Small, statusColor, Panel);
 
             // Split Layout
             int bodyY = contentY + 42;
@@ -1090,8 +1091,9 @@ namespace ZonderqOS.GUI.Apps
         {
             int centerX = x + w / 2;
 
-            SmallTextRenderer.DrawCentered(canvas, "ZONDERQ ENCRYPTED PASSWORD VAULT", x, y + 30, w, TextColor);
-            SmallTextRenderer.DrawCentered(canvas, "Enter your numeric Master PIN (default: 1234)", x, y + 50, w, MutedColor);
+            UiComponents.DrawAppBanner(canvas, x + 16, y + 10, Math.Max(120, w - 32), 54,
+                IconType.Settings, "Zonderq Encrypted Vault",
+                "Enter your numeric Master PIN (default: 1234)", AccentColor);
 
             // Lockout banner if active (cached per second, no per-frame string allocation)
             long now = Stopwatch.GetTimestamp();
@@ -1104,19 +1106,19 @@ namespace ZonderqOS.GUI.Apps
                     lastRenderedLockoutSecond = remain;
                     cachedLockoutBanner = "BRUTE-FORCE PROTECTION! REMAINING: " + remain + " S";
                 }
-                SmallTextRenderer.DrawCentered(canvas, cachedLockoutBanner, x, y + 68, w, RedColor);
+                ModernFontAtlas.DrawTextCentered(canvas, cachedLockoutBanner, x, y + 66, w, ModernFontSize.Small, RedColor, Surface);
             }
 
             // PIN Box
-            int pinBoxW = 150;
+            int pinBoxW = 160;
             int pinBoxX = centerX - pinBoxW / 2;
             int pinBoxY = y + 84;
-            UiPainter.RoundedPanel(canvas, pinBoxX, pinBoxY, pinBoxW, 30, 4, Panel, AccentColor);
+            UiPainter.RoundedPanel(canvas, pinBoxX, pinBoxY, pinBoxW, 30, UiMetrics.ButtonRadius, SystemTheme.InputBackground, AccentColor);
 
             int maskIdx = Math.Min(pinInput.Length, PinMaskLabels.Length - 1);
-            SmallTextRenderer.DrawCentered(canvas, PinMaskLabels[maskIdx], pinBoxX, pinBoxY + 11, pinBoxW, GoldColor);
+            ModernFontAtlas.DrawTextCentered(canvas, PinMaskLabels[maskIdx], pinBoxX, pinBoxY + 7, pinBoxW, ModernFontSize.Body, GoldColor, SystemTheme.InputBackground);
 
-            SmallTextRenderer.DrawCentered(canvas, statusMessage, x, pinBoxY + 36, w, statusColor);
+            ModernFontAtlas.DrawTextCentered(canvas, statusMessage, x + 12, pinBoxY + 35, w - 24, ModernFontSize.Small, statusColor, Surface);
 
             // Keypad
             int padX = centerX - 70;
@@ -1130,13 +1132,13 @@ namespace ZonderqOS.GUI.Apps
                 int c = (n - 1) % 3;
                 int bx = padX + c * (bW + 8);
                 int by = padY + r * (bH + 6);
-                DrawBtn(canvas, DigitLabels[n], bx, by, bW, bH, TextColor);
+                UiControls.DrawButton(canvas, bx, by, bW, bH, DigitLabels[n], false, false, false, false);
             }
 
             int lastY = padY + 3 * (bH + 6);
-            DrawBtn(canvas, "C", padX, lastY, bW, bH, RedColor);
-            DrawBtn(canvas, "0", padX + bW + 8, lastY, bW, bH, TextColor);
-            DrawBtn(canvas, "OK", padX + 2 * (bW + 8), lastY, bW, bH, GreenColor);
+            UiControls.DrawButton(canvas, padX, lastY, bW, bH, "C", false, false, false, false);
+            UiControls.DrawButton(canvas, padX + bW + 8, lastY, bW, bH, "0", false, false, false, false);
+            UiControls.DrawButton(canvas, padX + 2 * (bW + 8), lastY, bW, bH, "OK", true, false, false, false);
         }
 
         private void RenderEntriesList(Canvas canvas, int x, int y, int w, int h)
@@ -1190,12 +1192,12 @@ namespace ZonderqOS.GUI.Apps
 
             // Password
             SmallTextRenderer.Draw(canvas, "PASSWORD (ENCRYPTED):", x + 14, y + 78, MutedColor);
-            string maskedPass = showPassword ? entry.Password : "••••••••••••••••";
+            string maskedPass = showPassword ? entry.Password : "****************";
             SmallTextRenderer.Draw(canvas, maskedPass, x + 14, y + 92, TextColor);
 
             // Buttons: [COPY], [SHOW/HIDE]
-            DrawBtn(canvas, "COPY", x + 150, y + 86, 75, 24, AccentColor);
-            DrawBtn(canvas, showPassword ? "HIDE" : "SHOW", x + 235, y + 86, 80, 24, TextColor);
+            UiControls.DrawButton(canvas, x + 150, y + 86, 75, 24, "COPY", true, false, false, false);
+            UiControls.DrawButton(canvas, x + 235, y + 86, 80, 24, showPassword ? "HIDE" : "SHOW", false, false, false, false);
 
             // Entropy strength meter (zero per-frame string allocation)
             int strengthScore = CalculateStrength(entry.Password);
@@ -1211,8 +1213,7 @@ namespace ZonderqOS.GUI.Apps
             int closeX = pctX + 6 + (strengthScore >= 100 ? 18 : strengthScore >= 10 ? 12 : 6);
             SmallTextRenderer.Draw(canvas, "%)", closeX, y + 120, strengthColor);
 
-            canvas.DrawFilledRectangle(Color.FromArgb(20, 26, 32), x + 14, y + 134, 200, 6);
-            canvas.DrawFilledRectangle(strengthColor, x + 14, y + 134, (200 * strengthScore) / 100, 6);
+            UiComponents.DrawProgressBar(canvas, x + 14, y + 134, 210, 8, strengthScore, 100, strengthColor);
 
             // Category & Notes
             SmallTextRenderer.Draw(canvas, "CATEGORY: ", x + 14, y + 152, MutedColor);

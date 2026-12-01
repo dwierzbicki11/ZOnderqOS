@@ -100,7 +100,7 @@ namespace ZonderqOS.GUI.Apps
         public string GpuFrameTimeText { get; private set; } = "16.6 ms";
         public string GpuVramText { get; private set; } = "N/A (Shared system framebuffer)";
         public string Gpu3DCapabilityText { get; private set; } = "Software 3D Rasterizer (Z-Buffer)";
-        public string GpuAccelerationText { get; private set; } = "N/A (No hardware GPU counter)";
+        public string GpuAccelerationText { get; private set; } = "N/A - Hardware telemetry unavailable";
 
         // Power & Sensors Summary
         public string PowerSourceText { get; private set; } = "N/A (No ACPI battery/AC SMBus source)";

@@ -17,10 +17,16 @@ namespace ZonderqOS.GUI
         private readonly List<Button> pinnedButtons = new List<Button>(6);
         private readonly List<string> pinnedLabels = new List<string>(6);
         private readonly List<IconType> pinnedIcons = new List<IconType>(6);
+        private readonly List<string> pinnedCategories = new List<string>(6);
 
         private readonly List<Button> toolButtons = new List<Button>(6);
         private readonly List<string> toolLabels = new List<string>(6);
         private readonly List<IconType> toolIcons = new List<IconType>(6);
+        private readonly List<string> toolCategories = new List<string>(6);
+
+        private static readonly string[] CategoryNames = { "All", "System", "Files", "Tools", "Games" };
+        private int selectedCategoryIndex;
+        private int hoveredCategoryIndex = -1;
 
         private Button lockButton;
         private Button exitButton;
@@ -105,19 +111,31 @@ namespace ZonderqOS.GUI
 
         public void AddPinned(string text, IconType icon, Action onClick)
         {
+            AddPinned(text, icon, onClick, "System");
+        }
+
+        public void AddPinned(string text, IconType icon, Action onClick, string category)
+        {
             Button button = CreateMenuButton(onClick);
             pinnedButtons.Add(button);
             pinnedLabels.Add(text ?? string.Empty);
             pinnedIcons.Add(icon);
+            pinnedCategories.Add(string.IsNullOrEmpty(category) ? "System" : category);
             UpdateLayout();
         }
 
         public void AddTool(string text, IconType icon, Action onClick)
         {
+            AddTool(text, icon, onClick, "Tools");
+        }
+
+        public void AddTool(string text, IconType icon, Action onClick, string category)
+        {
             Button button = CreateMenuButton(onClick);
             toolButtons.Add(button);
             toolLabels.Add(text ?? string.Empty);
             toolIcons.Add(icon);
+            toolCategories.Add(string.IsNullOrEmpty(category) ? "Tools" : category);
             UpdateLayout();
         }
 
@@ -148,6 +166,8 @@ namespace ZonderqOS.GUI
         public void ResetSearch()
         {
             searchText = string.Empty;
+            selectedCategoryIndex = 0;
+            hoveredCategoryIndex = -1;
             selectedResult = -1;
             tinyFirstResult = 0;
             toolScrollRow = 0;
@@ -178,6 +198,17 @@ namespace ZonderqOS.GUI
         {
             return string.IsNullOrEmpty(searchText) ||
                    (!string.IsNullOrEmpty(label) && label.IndexOf(searchText, StringComparison.OrdinalIgnoreCase) >= 0);
+        }
+
+        private bool MatchesTool(int index)
+        {
+            if (!Matches(toolLabels[index]))
+                return false;
+            if (selectedCategoryIndex <= 0 || selectedCategoryIndex >= CategoryNames.Length)
+                return true;
+            if (index < 0 || index >= toolCategories.Count)
+                return true;
+            return string.Equals(toolCategories[index], CategoryNames[selectedCategoryIndex], StringComparison.OrdinalIgnoreCase);
         }
 
         private int PinnedCardWidth
@@ -236,7 +267,7 @@ namespace ZonderqOS.GUI
             int matchingToolCount = 0;
             for (int i = 0; i < toolButtons.Count; i++)
             {
-                if (Matches(toolLabels[i]))
+                if (MatchesTool(i))
                     matchingToolCount++;
             }
             toolTotalRows = (matchingToolCount + toolColumns - 1) / toolColumns;
@@ -253,7 +284,7 @@ namespace ZonderqOS.GUI
             for (int i = 0; i < toolButtons.Count; i++)
             {
                 Button button = toolButtons[i];
-                bool matches = Matches(toolLabels[i]);
+                bool matches = MatchesTool(i);
                 if (!matches)
                 {
                     button.Visible = false;
@@ -541,23 +572,30 @@ namespace ZonderqOS.GUI
         {
             UiPainter.RoundedTop(canvas, X + 1, Y + 1, Width - 2,
                 HeaderHeight - 1, UiMetrics.MenuRadius - 1, Header);
-            canvas.DrawFilledRectangle(Accent, X + 12, Y + 3,
-                Math.Max(1, (Width - 24) * (8 - openingFrames) / 8), 2);
+            canvas.DrawFilledRectangle(Accent, X + 14, Y + 1, Math.Max(8, Width - 28), 2);
             if (openingFrames > 0)
                 openingFrames--;
 
-            // Modern ZonderqOS 4-tile emblem
-            int emblemX = X + 18;
-            int emblemY = Y + 18;
-            canvas.DrawFilledRectangle(Accent, emblemX, emblemY, 11, 11);
-            canvas.DrawFilledRectangle(SystemTheme.AccentBorder, emblemX + 14, emblemY, 11, 11);
-            canvas.DrawFilledRectangle(SystemTheme.AccentBorder, emblemX, emblemY + 14, 11, 11);
-            canvas.DrawFilledRectangle(Accent, emblemX + 14, emblemY + 14, 11, 11);
+            // Distinctive ZonderqOS V3 geometric "Z" emblem
+            UiControls.DrawZonderqEmblem(canvas, X + 16, Y + 15, 36, true);
 
+            int badgeW = Width >= 460 ? 116 : 0;
+            int titleMaxW = Math.Max(40, Width - 74 - badgeW);
             UiTypography.DisplayHeading(canvas, ZonderqOS.SystemCore.KernelBuildInfo.ProductName,
-                X + 56, Y + 10, Math.Max(40, Width - 74), Text, Header);
-            UiTypography.Caption(canvas, ZonderqOS.SystemCore.KernelBuildInfo.GetBuildBadge(),
-                X + 57, Y + 39, Math.Max(40, Width - 74), Muted, Header);
+                X + 62, Y + 11, titleMaxW, Text, Header);
+            UiTypography.Caption(canvas, "Desktop Environment V3",
+                X + 63, Y + 39, titleMaxW, Muted, Header);
+
+            if (badgeW > 0)
+            {
+                int pillX = X + Width - Padding - badgeW;
+                int pillY = Y + 21;
+                UiPainter.RoundedPanel(canvas, pillX, pillY, badgeW, 24, 12,
+                    SystemTheme.AccentSoft, SystemTheme.AccentBorder);
+                ModernFontAtlas.DrawTextCentered(canvas, "Gen3 | 3.0.99", pillX + 4, pillY + 5,
+                    badgeW - 8, ModernFontSize.Small, SystemTheme.Accent, SystemTheme.AccentSoft);
+            }
+
             canvas.DrawLine(Border, X + 1, Y + HeaderHeight, X + Width - 2, Y + HeaderHeight);
         }
 
@@ -567,29 +605,30 @@ namespace ZonderqOS.GUI
             int searchY = Y + SearchTop;
             int searchWidth = Width - Padding * 2;
             Color inputBg = SystemTheme.InputBackground;
+            bool hasQuery = !string.IsNullOrEmpty(searchText);
             UiPainter.RoundedPanel(canvas, searchX, searchY, searchWidth, SearchHeight,
                 UiMetrics.ButtonRadius, inputBg,
-                string.IsNullOrEmpty(searchText) ? Border : Accent);
-            UiPainter.RoundedFill(canvas, searchX + 8, searchY + 7, 24, 24, 4, SystemTheme.IconPlate);
-            IconManager.DrawScaled(canvas, IconType.Search, searchX + 10, searchY + 9, 20, 20);
+                hasQuery ? Accent : Border);
+            IconManager.DrawTinted(canvas, IconType.Search, searchX + 12, searchY + 10, 18, 18,
+                hasQuery ? Accent : Muted, inputBg);
 
-            if (string.IsNullOrEmpty(searchText))
+            if (!hasQuery)
             {
-                UiTypography.Body(canvas, "Search applications...", searchX + 40, searchY + 11,
-                    Math.Max(20, searchWidth - 52), Muted, inputBg);
+                UiTypography.Body(canvas, "Search apps, settings, and tools...", searchX + 38, searchY + 11,
+                    Math.Max(20, searchWidth - 50), Muted, inputBg);
             }
             else
             {
-                UiTypography.Body(canvas, searchText, searchX + 40, searchY + 11,
-                    Math.Max(20, searchWidth - 56), Text, inputBg);
-                int caretX = searchX + 40 + Math.Min(ModernFontAtlas.MeasureWidth(searchText, ModernFontSize.Body) + 3, searchWidth - 14);
-                canvas.DrawFilledRectangle(Accent, caretX, searchY + 10, 2, 16);
+                UiTypography.Body(canvas, searchText, searchX + 38, searchY + 11,
+                    Math.Max(20, searchWidth - 54), Text, inputBg);
+                int caretX = searchX + 38 + Math.Min(ModernFontAtlas.MeasureWidth(searchText, ModernFontSize.Body) + 3, searchWidth - 56);
+                canvas.DrawFilledRectangle(Accent, caretX, searchY + 10, 2, 18);
             }
         }
 
         private void RenderPinned(Canvas canvas)
         {
-            UiTypography.Caption(canvas, "PINNED APPS", X + Padding, Y + PinnedLabelY - 2, 140, Muted, Background);
+            UiTypography.Caption(canvas, "PINNED APPS", X + Padding, Y + PinnedLabelY - 2, 160, Muted, Background);
 
             int visibleCount = 0;
             for (int i = 0; i < pinnedButtons.Count; i++)
@@ -600,18 +639,17 @@ namespace ZonderqOS.GUI
 
                 bool highlighted = selectedResult >= 0
                     ? selectedResult == visibleCount : button.IsHovered;
-                Color background = highlighted ? PanelHover : Panel;
+                Color background = highlighted ? SystemTheme.SurfaceSelected : Panel;
                 Color border = highlighted ? SystemTheme.AccentBorder : Border;
                 UiPainter.RoundedPanel(canvas, button.X, button.Y, button.Width, button.Height,
                     UiMetrics.TileRadius, background, border);
                 if (highlighted)
-                    canvas.DrawFilledRectangle(Accent, button.X + 8, button.Y + 1, Math.Max(4, button.Width - 16), 2);
+                    UiPainter.RoundedFill(canvas, button.X + 14, button.Y + 2, Math.Max(8, button.Width - 28), 2, 1, Accent);
 
-                int iconSize = CompactLayout ? 24 : 32;
-                int iconX = button.X + (button.Width - iconSize) / 2;
-                int iconY = button.Y + (CompactLayout ? 5 : 12);
-                UiPainter.RoundedFill(canvas, iconX - 4, iconY - 2, iconSize + 8, iconSize + 4, 5, SystemTheme.IconPlate);
-                IconManager.DrawScaled(canvas, pinnedIcons[i], iconX, iconY, iconSize, iconSize);
+                int badgeSize = CompactLayout ? 28 : 40;
+                int iconX = button.X + (button.Width - badgeSize) / 2;
+                int iconY = button.Y + (CompactLayout ? 4 : 11);
+                IconManager.DrawBadge(canvas, pinnedIcons[i], iconX, iconY, badgeSize, CompactLayout ? 7 : 10);
                 ModernFontAtlas.DrawTextCentered(canvas, pinnedLabels[i], button.X + 6,
                     button.Y + (CompactLayout ? 33 : 56),
                     Math.Max(20, button.Width - 12), ModernFontSize.Small, Text, background);
@@ -619,7 +657,20 @@ namespace ZonderqOS.GUI
             }
 
             if (visibleCount == 0)
-                UiTypography.Body(canvas, "No matching apps", X + Padding, Y + PinnedCardsY + 18, 200, Muted, Background);
+                UiTypography.Body(canvas, "No matching pinned apps", X + Padding, Y + PinnedCardsY + 18, 220, Muted, Background);
+        }
+
+        private bool ShowCategoryStrip => !TinyLayout && !CompactLayout && Width >= 440;
+
+        private int GetCategoryChipX(int index)
+        {
+            int chipW = Width >= 540 ? 60 : 50;
+            return X + Padding + 78 + index * (chipW + 5);
+        }
+
+        private int GetCategoryChipWidth()
+        {
+            return Width >= 540 ? 60 : 50;
         }
 
         private void RenderTools(Canvas canvas)
@@ -629,41 +680,67 @@ namespace ZonderqOS.GUI
             for (int i = 0; i < pinnedButtons.Count; i++)
                 if (pinnedButtons[i].Visible)
                     visibleIndex++;
-            SmallTextRenderer.Draw(canvas, "TOOLS", X + Padding, Y + ToolsLabelY, Muted);
 
-            // Tools Scrollbar and Page Controls if needed
+            UiTypography.Caption(canvas, "ALL APPS", X + Padding, Y + ToolsLabelY - 2, 74, Muted, Background);
+
+            if (ShowCategoryStrip)
+            {
+                int chipW = GetCategoryChipWidth();
+                int chipY = Y + ToolsLabelY - 5;
+                int maxRight = X + Width - Padding - (toolTotalRows > toolVisibleRows ? 76 : 4);
+                for (int c = 0; c < CategoryNames.Length; c++)
+                {
+                    int cx = GetCategoryChipX(c);
+                    if (cx + chipW > maxRight)
+                        break;
+                    UiControls.DrawTabPill(canvas, cx, chipY, chipW, 18,
+                        CategoryNames[c], c == selectedCategoryIndex, c == hoveredCategoryIndex);
+                }
+            }
+
+            // Tools Scrollbar and crisp ASCII Pager Controls (< 1/N >)
             if (!TinyLayout && toolTotalRows > toolVisibleRows)
             {
-                int controlsX = X + Width - Padding - 58;
-                SmallTextRenderer.Draw(canvas, "▲", controlsX, Y + ToolsLabelY, toolScrollRow > 0 ? SystemTheme.Accent : Muted);
+                int controlsX = X + Width - Padding - 72;
+                int ctrlY = Y + ToolsLabelY - 5;
+                bool canPrev = toolScrollRow > 0;
+                bool canNext = toolScrollRow < toolTotalRows - toolVisibleRows;
+                Color btnBg = SystemTheme.ButtonBackground;
+                UiPainter.RoundedPanel(canvas, controlsX, ctrlY, 18, 18, 5, btnBg, canPrev ? Accent : Border);
+                ModernFontAtlas.DrawTextCentered(canvas, "<", controlsX, ctrlY + 2, 18, ModernFontSize.Small,
+                    canPrev ? Text : Muted, btnBg);
+
                 ulong curPage = (ulong)(toolScrollRow + 1);
                 ulong totalPages = (ulong)toolTotalRows;
                 int curWidth = SmallTextRenderer.WidthUInt(curPage);
                 int totalWidth = SmallTextRenderer.WidthUInt(totalPages);
                 int pageInfoWidth = curWidth + 7 + totalWidth;
-                int pageInfoX = controlsX + 12 + (pageInfoWidth <= 32 ? Math.Max(0, (32 - pageInfoWidth) / 2) : 0);
+                int pageInfoX = controlsX + 19 + Math.Max(0, (34 - pageInfoWidth) / 2);
                 int pageInfoY = Y + ToolsLabelY;
-                SmallTextRenderer.DrawUInt(canvas, curPage, pageInfoX, pageInfoY, Muted);
-                if (curWidth + 6 <= 32)
-                    SmallTextRenderer.Draw(canvas, "/", pageInfoX + curWidth + 1, pageInfoY, Muted);
-                if (pageInfoWidth <= 32)
-                    SmallTextRenderer.DrawUInt(canvas, totalPages, pageInfoX + curWidth + 7, pageInfoY, Muted);
-                SmallTextRenderer.Draw(canvas, "▼", controlsX + 46, Y + ToolsLabelY, toolScrollRow < toolTotalRows - toolVisibleRows ? SystemTheme.Accent : Muted);
+                SmallTextRenderer.DrawUInt(canvas, curPage, pageInfoX, pageInfoY, Text);
+                SmallTextRenderer.Draw(canvas, "/", pageInfoX + curWidth + 1, pageInfoY, Muted);
+                SmallTextRenderer.DrawUInt(canvas, totalPages, pageInfoX + curWidth + 7, pageInfoY, Muted);
+
+                UiPainter.RoundedPanel(canvas, controlsX + 54, ctrlY, 18, 18, 5, btnBg, canNext ? Accent : Border);
+                ModernFontAtlas.DrawTextCentered(canvas, ">", controlsX + 54, ctrlY + 2, 18, ModernFontSize.Small,
+                    canNext ? Text : Muted, btnBg);
 
                 // Vertical scrollbar track and thumb on right edge
                 int scrollX = X + Width - Padding - 8;
                 int scrollY = Y + ToolsCardsY;
                 int scrollH = toolVisibleRows * ToolsCardsHeight + (toolVisibleRows - 1) * ToolsCardsGap;
 
-                Color trackBg = scrollTrackHovered ? Color.FromArgb(28, 36, 46) : Color.FromArgb(20, 26, 33);
-                UiPainter.RoundedPanel(canvas, scrollX, scrollY, 6, scrollH, 3, trackBg, Color.FromArgb(40, 50, 62));
+                Color trackBg = scrollTrackHovered ? UiPalette.SurfaceHover : SystemTheme.InputBackground;
+                UiPainter.RoundedPanel(canvas, scrollX, scrollY, 6, scrollH, 3, trackBg, UiPalette.Border);
 
                 int thumbH = Math.Max(16, (scrollH * toolVisibleRows) / toolTotalRows);
                 int maxTravel = scrollH - thumbH;
                 int thumbY = scrollY + (toolTotalRows > toolVisibleRows ? (maxTravel * toolScrollRow) / (toolTotalRows - toolVisibleRows) : 0);
-                Color thumbColor = scrollThumbHovered ? SystemTheme.Accent : SystemTheme.AccentSoft;
-                canvas.DrawFilledRectangle(thumbColor, scrollX + 1, thumbY, 4, thumbH);
+                Color thumbColor = scrollThumbHovered ? SystemTheme.AccentHover : SystemTheme.Accent;
+                UiPainter.RoundedFill(canvas, scrollX + 1, thumbY, 4, thumbH, 2, thumbColor);
             }
+
+            int shownTools = 0;
             for (int i = 0; i < toolButtons.Count; i++)
             {
                 Button button = toolButtons[i];
@@ -672,28 +749,34 @@ namespace ZonderqOS.GUI
 
                 bool highlighted = selectedResult >= 0
                     ? selectedResult == visibleIndex : button.IsHovered;
-                Color toolBg = highlighted ? PanelHover : Panel;
+                Color toolBg = highlighted ? SystemTheme.SurfaceSelected : Panel;
                 UiPainter.RoundedPanel(canvas, button.X, button.Y, button.Width, button.Height,
                     UiMetrics.TileRadius, toolBg,
                     highlighted ? UiPalette.AccentBorder : Border);
-                int toolIconSize = CompactLayout ? 16 : 20;
-                int tiY = button.Y + (CompactLayout ? 7 : 10);
-                UiPainter.RoundedFill(canvas, button.X + 7, tiY - 2, toolIconSize + 4, toolIconSize + 4, 3, SystemTheme.IconPlate);
-                IconManager.DrawScaled(canvas, toolIcons[i], button.X + 9, tiY, toolIconSize, toolIconSize);
+                int toolBadgeSize = CompactLayout ? 20 : 26;
+                int tiY = button.Y + Math.Max(3, (button.Height - toolBadgeSize) / 2);
+                IconManager.DrawBadge(canvas, toolIcons[i], button.X + 7, tiY, toolBadgeSize, CompactLayout ? 5 : 6);
                 ModernFontAtlas.DrawTextClipped(canvas, toolLabels[i],
-                    button.X + (CompactLayout ? 31 : 37),
+                    button.X + (CompactLayout ? 31 : 39),
                     button.Y + (CompactLayout ? 9 : 14),
-                    Math.Max(18, button.Width - (CompactLayout ? 37 : 43)),
+                    Math.Max(18, button.Width - (CompactLayout ? 37 : 45)),
                     ModernFontSize.Small, Text, toolBg);
 
                 if (HasPendingUpdate && toolLabels[i] != null && toolLabels[i].IndexOf("Update", StringComparison.OrdinalIgnoreCase) >= 0)
                 {
-                    int dotX = button.X + button.Width - 14;
+                    int dotX = button.X + button.Width - 13;
                     int dotY = button.Y + 6;
-                    canvas.DrawFilledRectangle(SystemTheme.Accent, dotX, dotY, 7, 7);
+                    UiPainter.RoundedFill(canvas, dotX, dotY, 7, 7, 3, SystemTheme.Accent);
                 }
 
                 visibleIndex++;
+                shownTools++;
+            }
+
+            if (shownTools == 0)
+            {
+                UiTypography.Body(canvas, "No apps in this category", X + Padding, Y + ToolsCardsY + 12,
+                    220, Muted, Background);
             }
         }
 
@@ -704,16 +787,20 @@ namespace ZonderqOS.GUI
                 UiMetrics.ButtonRadius, Header);
             canvas.DrawLine(Border, X + 1, footerY, X + Width - 2, footerY);
 
-            int avatarX = X + Padding;
-            int avatarY = footerY + 22;
-            UiPainter.RoundedPanel(canvas, avatarX, avatarY, 28, 28, 6, SystemTheme.AccentSoft, SystemTheme.AccentBorder);
-            ModernFontAtlas.DrawTextCentered(canvas, "Z", avatarX, avatarY + 5, 28, ModernFontSize.Body, Text, SystemTheme.AccentSoft);
-
             string currentUser = SecurityContext.CurrentUser;
             if (string.IsNullOrEmpty(currentUser))
                 currentUser = "USER";
-            UiTypography.Body(canvas, currentUser, X + Padding + 36, footerY + 19, 64, Text, Header);
-            UiTypography.Caption(canvas, "Admin", X + Padding + 36, footerY + 38, 64, SystemTheme.Accent, Header);
+            string initial = currentUser.Length > 0 ? currentUser.Substring(0, 1).ToUpperInvariant() : "Z";
+
+            int avatarX = X + Padding;
+            int avatarY = footerY + 20;
+            UiPainter.RoundedPanel(canvas, avatarX, avatarY, 34, 34, 17, SystemTheme.AccentSoft, SystemTheme.AccentBorder);
+            ModernFontAtlas.DrawTextCentered(canvas, initial, avatarX, avatarY + 8, 34, ModernFontSize.Body, SystemTheme.Accent, SystemTheme.AccentSoft);
+
+            int nameMaxW = Width >= 520 ? 118 : 66;
+            UiTypography.Body(canvas, currentUser, X + Padding + 42, footerY + 19, nameMaxW, Text, Header);
+            UiTypography.Caption(canvas, SecurityContext.CurrentUid == 0 ? "Administrator" : "Standard User",
+                X + Padding + 42, footerY + 38, nameMaxW, SystemTheme.Accent, Header);
 
             if (lockButton != null)
                 RenderPowerButton(canvas, lockButton, IconType.Settings, "Lock", false);
@@ -728,29 +815,29 @@ namespace ZonderqOS.GUI
         private static void RenderPowerButton(Canvas canvas, Button button, IconType icon, string label, bool danger)
         {
             Color normal = danger
-                ? (SystemTheme.IsLightTheme ? Color.FromArgb(250, 232, 234) : Color.FromArgb(56, 32, 38))
-                : SystemTheme.ButtonBackground;
+                ? (SystemTheme.IsLightTheme ? Color.FromArgb(250, 232, 234) : Color.FromArgb(60, 28, 34))
+                : SystemTheme.PanelSurface;
             Color hover = danger
-                ? (SystemTheme.IsLightTheme ? Color.FromArgb(244, 210, 214) : Color.FromArgb(88, 42, 50))
+                ? (SystemTheme.IsLightTheme ? Color.FromArgb(242, 202, 206) : Color.FromArgb(124, 42, 52))
                 : SystemTheme.SurfaceSelected;
             Color border = danger ? SystemTheme.Error : SystemTheme.Border;
             Color bg = button.IsHovered ? hover : normal;
+            Color fg = danger
+                ? (button.IsHovered && !SystemTheme.IsLightTheme ? Color.White : SystemTheme.Error)
+                : (button.IsHovered ? SystemTheme.PrimaryText : SystemTheme.SecondaryText);
             UiPainter.RoundedPanel(canvas, button.X, button.Y, button.Width, button.Height,
                 UiMetrics.ButtonRadius, bg,
                 button.IsHovered ? (danger ? UiPalette.DangerBorder : Accent) : border);
             if (button.Width < 72)
             {
-                int ix = button.X + (button.Width - 20) / 2;
-                UiPainter.RoundedFill(canvas, ix - 2, button.Y + 9, 24, 24, 4, SystemTheme.IconPlate);
-                IconManager.DrawScaled(canvas, icon, ix, button.Y + 11, 20, 20);
+                int ix = button.X + (button.Width - 18) / 2;
+                IconManager.DrawTinted(canvas, icon, ix, button.Y + 12, 18, 18, fg, bg);
             }
             else
             {
-                UiPainter.RoundedFill(canvas, button.X + 6, button.Y + 9, 22, 22, 4, SystemTheme.IconPlate);
-                IconManager.DrawScaled(canvas, icon, button.X + 8, button.Y + 11, 18, 18);
-                ModernFontAtlas.DrawTextClipped(canvas, label, button.X + 32, button.Y + 15,
-                    Math.Max(16, button.Width - 36), ModernFontSize.Small,
-                    danger ? SystemTheme.Error : Text, bg);
+                IconManager.DrawTinted(canvas, icon, button.X + 9, button.Y + 13, 16, 16, fg, bg);
+                ModernFontAtlas.DrawTextClipped(canvas, label, button.X + 30, button.Y + 15,
+                    Math.Max(16, button.Width - 34), ModernFontSize.Small, fg, bg);
             }
         }
 
@@ -960,14 +1047,44 @@ namespace ZonderqOS.GUI
                 }
             }
 
+            hoveredCategoryIndex = -1;
+            if (ShowCategoryStrip)
+            {
+                int chipW = GetCategoryChipWidth();
+                int chipY = Y + ToolsLabelY - 5;
+                int maxRight = X + Width - Padding - (toolTotalRows > toolVisibleRows ? 76 : 4);
+                if (mouseY >= chipY && mouseY < chipY + 18)
+                {
+                    for (int c = 0; c < CategoryNames.Length; c++)
+                    {
+                        int cx = GetCategoryChipX(c);
+                        if (cx + chipW > maxRight)
+                            break;
+                        if (mouseX >= cx && mouseX < cx + chipW)
+                        {
+                            hoveredCategoryIndex = c;
+                            if (isClicked && !wasClicked)
+                            {
+                                selectedCategoryIndex = c;
+                                toolScrollRow = 0;
+                                selectedResult = -1;
+                                UpdateLayout();
+                                return;
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
+
             scrollThumbHovered = false;
             scrollTrackHovered = false;
             if (!TinyLayout && toolTotalRows > toolVisibleRows)
             {
-                int controlsX = X + Width - Padding - 58;
-                if (mouseY >= Y + ToolsLabelY - 4 && mouseY < Y + ToolsLabelY + 16)
+                int controlsX = X + Width - Padding - 72;
+                if (mouseY >= Y + ToolsLabelY - 6 && mouseY < Y + ToolsLabelY + 16)
                 {
-                    if (mouseX >= controlsX - 4 && mouseX < controlsX + 16)
+                    if (mouseX >= controlsX && mouseX < controlsX + 18)
                     {
                         if (isClicked && !wasClicked && toolScrollRow > 0)
                         {
@@ -976,7 +1093,7 @@ namespace ZonderqOS.GUI
                             return;
                         }
                     }
-                    else if (mouseX >= controlsX + 42 && mouseX < controlsX + 62)
+                    else if (mouseX >= controlsX + 54 && mouseX < controlsX + 72)
                     {
                         if (isClicked && !wasClicked && toolScrollRow < toolTotalRows - toolVisibleRows)
                         {

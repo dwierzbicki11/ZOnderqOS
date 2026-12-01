@@ -3,12 +3,33 @@ using System.Collections.Generic;
 using System.Drawing;
 using ZonderqOS.GUI;
 
-// Only Canvas is stubbed: the production Widget and ScrollBar are compiled.
+// Only Canvas and V3/V4 paint primitives are stubbed: the production Widget and ScrollBar are compiled.
 namespace Cosmos.Kernel.System.Graphics
 {
     public abstract class Canvas
     {
         public abstract void DrawFilledRectangle(Color color, int x, int y, int width, int height);
+    }
+}
+
+namespace ZonderqOS.GUI
+{
+    internal static class UiPalette
+    {
+        public static Color Border => Color.Gray;
+        public static Color Accent => Color.DodgerBlue;
+        public static Color AccentBorder => Color.DeepSkyBlue;
+        public static Color TextMuted => Color.DarkGray;
+    }
+
+    internal static class UiPainter
+    {
+        public static void RoundedFill(Cosmos.Kernel.System.Graphics.Canvas canvas,
+            int x, int y, int width, int height, int radius, Color color)
+        {
+            if (width > 0 && height > 0)
+                canvas.DrawFilledRectangle(color, x, y, width, height);
+        }
     }
 }
 

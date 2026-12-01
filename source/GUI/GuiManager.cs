@@ -120,7 +120,7 @@ namespace ZonderqOS.GUI
                 // Use the real framebuffer dimensions. On 800x600 the old
                 // 560px menu was partly above the screen (-12px).
                 int availableDesktopHeight = System.Math.Max(1, (int)canvas.Height - TaskbarHeight);
-                int menuWidth = System.Math.Min(480, System.Math.Max(1, (int)canvas.Width - 16));
+                int menuWidth = System.Math.Min(580, System.Math.Max(1, (int)canvas.Width - 16));
                 int menuHeight = System.Math.Min(560, System.Math.Max(1, availableDesktopHeight - 16));
                 int menuX = System.Math.Min(8, System.Math.Max(0, (int)canvas.Width - menuWidth));
                 int menuY = System.Math.Max(0, availableDesktopHeight - menuHeight - 8);
@@ -1090,10 +1090,11 @@ namespace ZonderqOS.GUI
 
                     AppDescriptor captured = app;
                     Action launch = () => captured.Launch();
+                    string categoryName = app.Category.ToString();
                     if (placement == StartMenuPlacement.Pinned)
-                        startMenu.AddPinned(app.MenuName, app.Icon, launch);
+                        startMenu.AddPinned(app.MenuName, app.Icon, launch, categoryName);
                     else
-                        startMenu.AddTool(app.MenuName, app.Icon, launch);
+                        startMenu.AddTool(app.MenuName, app.Icon, launch, categoryName);
                 }
             }
         }
@@ -1135,7 +1136,7 @@ namespace ZonderqOS.GUI
                         (usableHeight - shortcutTop - shortcutHeight) / shortcutRowStride + 1);
                     int column = target / rowsPerColumn;
                     int row = target % rowsPerColumn;
-                    int x = 20 + column * 100;
+                    int x = 22 + column * 104;
                     int y = shortcutTop + row * shortcutRowStride;
                     AppDescriptor capturedShortcut = app;
                     desktopShortcuts[target++] = new DesktopShortcut(
@@ -1992,35 +1993,84 @@ namespace ZonderqOS.GUI
             }
             else
             {
-                Color background = mode switch
+                Color top;
+                Color bottom;
+                Color accentGlow;
+                switch (mode)
                 {
-                    1 => Color.FromArgb(25, 30, 36),     // Grafit
-                    2 => Color.FromArgb(17, 31, 47),     // Cosmos Navy
-                    3 => Color.FromArgb(8, 10, 14),      // OLED Midnight
-                    4 => Color.FromArgb(0, 128, 128),    // Retro 95 Teal
-                    5 => Color.FromArgb(10, 26, 18),     // Cyber Matrix
-                    6 => Color.FromArgb(22, 36, 48),     // Nordic Glacier
-                    _ => Color.FromArgb(17, 31, 47)
-                };
-                canvas.DrawFilledRectangle(background, 0, 0, deskW, deskH);
+                    case 1: // Grafit
+                        top = Color.FromArgb(20, 25, 32);
+                        bottom = Color.FromArgb(34, 41, 52);
+                        accentGlow = Color.FromArgb(44, 56, 74);
+                        break;
+                    case 2: // Cosmos Navy
+                        top = Color.FromArgb(12, 22, 38);
+                        bottom = Color.FromArgb(24, 42, 68);
+                        accentGlow = Color.FromArgb(34, 66, 108);
+                        break;
+                    case 3: // OLED Midnight
+                        top = Color.FromArgb(4, 5, 8);
+                        bottom = Color.FromArgb(14, 16, 22);
+                        accentGlow = Color.FromArgb(32, 26, 14);
+                        break;
+                    case 4: // Retro 95 Teal
+                        top = Color.FromArgb(8, 78, 86);
+                        bottom = Color.FromArgb(16, 118, 122);
+                        accentGlow = Color.FromArgb(26, 142, 142);
+                        break;
+                    case 5: // Cyber Matrix
+                        top = Color.FromArgb(8, 22, 16);
+                        bottom = Color.FromArgb(16, 42, 30);
+                        accentGlow = Color.FromArgb(24, 68, 48);
+                        break;
+                    case 6: // Nordic Glacier
+                        top = Color.FromArgb(18, 30, 42);
+                        bottom = Color.FromArgb(32, 52, 68);
+                        accentGlow = Color.FromArgb(44, 78, 102);
+                        break;
+                    default:
+                        top = Color.FromArgb(12, 22, 38);
+                        bottom = Color.FromArgb(24, 42, 68);
+                        accentGlow = Color.FromArgb(34, 66, 108);
+                        break;
+                }
+
+                // Fast 14-band gradient + subtle architectural horizon accent (zero allocation)
+                const int bands = 14;
+                int bandH = System.Math.Max(1, (deskH + bands - 1) / bands);
+                for (int b = 0; b < bands; b++)
+                {
+                    int by = b * bandH;
+                    if (by >= deskH) break;
+                    int bh = System.Math.Min(bandH, deskH - by);
+                    int r = top.R + ((bottom.R - top.R) * b) / (bands - 1);
+                    int g = top.G + ((bottom.G - top.G) * b) / (bands - 1);
+                    int bl = top.B + ((bottom.B - top.B) * b) / (bands - 1);
+                    canvas.DrawFilledRectangle(Color.FromArgb(r, g, bl), 0, by, deskW, bh);
+                }
+                int orbW = System.Math.Max(180, deskW / 3);
+                int orbH = System.Math.Max(120, deskH / 3);
+                UiPainter.RoundedFill(canvas, deskW - orbW + 40, -orbH / 3, orbW, orbH, 36, accentGlow);
             }
 
-            // Desktop Watermark & OS Build Status Badge (single source of truth: KernelBuildInfo)
+            // Sleek floating ZonderqOS V3 build pill in bottom-right corner
             if (cachedWatermarkBuild == null)
             {
                 cachedWatermarkBuild = ZonderqOS.SystemCore.KernelBuildInfo.GetBuildBadge();
                 cachedWatermarkVersion = ZonderqOS.SystemCore.KernelBuildInfo.GetKernelSubtitle();
             }
 
-            Color wmBg = SystemTheme.Surface;
-            int wmW = 292;
-            int wmH = 42;
-            int wmX = System.Math.Max(8, deskW - wmW - 14);
-            int wmY = System.Math.Max(8, deskH - wmH - 12);
+            Color wmBg = SystemTheme.PanelSurface;
+            int wmW = 326;
+            int wmH = 44;
+            int wmX = System.Math.Max(8, deskW - wmW - 16);
+            int wmY = System.Math.Max(8, deskH - wmH - 14);
+            UiPainter.Shadow(canvas, wmX, wmY, wmW, wmH, UiMetrics.TileRadius);
             UiPainter.RoundedPanel(canvas, wmX, wmY, wmW, wmH, UiMetrics.TileRadius, wmBg, SystemTheme.Border);
-            ModernFontAtlas.DrawTextClipped(canvas, cachedWatermarkBuild, wmX + 10, wmY + 6, wmW - 20,
-                ModernFontSize.Small, SystemTheme.Accent, wmBg);
-            ModernFontAtlas.DrawTextClipped(canvas, cachedWatermarkVersion, wmX + 10, wmY + 22, wmW - 20,
+            UiControls.DrawZonderqEmblem(canvas, wmX + 9, wmY + 10, 24, false);
+            ModernFontAtlas.DrawTextClipped(canvas, cachedWatermarkBuild, wmX + 41, wmY + 7, wmW - 50,
+                ModernFontSize.Small, SystemTheme.PrimaryText, wmBg);
+            ModernFontAtlas.DrawTextClipped(canvas, cachedWatermarkVersion, wmX + 41, wmY + 23, wmW - 50,
                 ModernFontSize.Small, SystemTheme.MutedText, wmBg);
         }
 

@@ -560,8 +560,8 @@ namespace ZonderqOS.GUI.Apps
             canvas.DrawFilledRectangle(Surface, contentX, contentY, contentWidth, contentHeight);
 
             // Header: Title & Subtitle
-            SmallTextRenderer.Draw(canvas, "2048", contentX + 14, contentY + 12, GoldColor);
-            SmallTextRenderer.Draw(canvas, "Merge the tiles!", contentX + 14, contentY + 28, MutedColor);
+            UiTypography.Heading(canvas, "2048", contentX + 14, contentY + 8, 120, SystemTheme.Warning, Surface);
+            ModernFontAtlas.DrawText(canvas, "Merge the tiles!", contentX + 14, contentY + 34, ModernFontSize.Small, SystemTheme.MutedText, Surface);
 
             // Score & Best boxes
             int scoreBoxW = 68;
@@ -570,24 +570,20 @@ namespace ZonderqOS.GUI.Apps
             int bestBoxX = contentX + contentWidth - 84;
             int scoreBoxY = contentY + 8;
 
-            canvas.DrawFilledRectangle(HeaderPanel, scoreBoxX, scoreBoxY, scoreBoxW, scoreBoxH);
-            canvas.DrawRectangle(Border, scoreBoxX, scoreBoxY, scoreBoxW, scoreBoxH);
-            SmallTextRenderer.DrawCentered(canvas, "SCORE", scoreBoxX, scoreBoxY + 4, scoreBoxW, MutedColor);
-            SmallTextRenderer.DrawCentered(canvas, score.ToString(), scoreBoxX, scoreBoxY + 18, scoreBoxW, TextColor);
+            UiPainter.RoundedPanel(canvas, scoreBoxX, scoreBoxY, scoreBoxW, scoreBoxH, UiMetrics.ButtonRadius, SystemTheme.PanelSurface, SystemTheme.Border);
+            SmallTextRenderer.DrawCentered(canvas, "SCORE", scoreBoxX, scoreBoxY + 4, scoreBoxW, SystemTheme.MutedText);
+            SmallTextRenderer.DrawCentered(canvas, score.ToString(), scoreBoxX, scoreBoxY + 18, scoreBoxW, SystemTheme.PrimaryText);
 
-            canvas.DrawFilledRectangle(HeaderPanel, bestBoxX, scoreBoxY, scoreBoxW, scoreBoxH);
-            canvas.DrawRectangle(Border, bestBoxX, scoreBoxY, scoreBoxW, scoreBoxH);
-            SmallTextRenderer.DrawCentered(canvas, "BEST", bestBoxX, scoreBoxY + 4, scoreBoxW, MutedColor);
-            SmallTextRenderer.DrawCentered(canvas, bestScore.ToString(), bestBoxX, scoreBoxY + 18, scoreBoxW, AccentColor);
+            UiPainter.RoundedPanel(canvas, bestBoxX, scoreBoxY, scoreBoxW, scoreBoxH, UiMetrics.ButtonRadius, SystemTheme.PanelSurface, SystemTheme.Border);
+            SmallTextRenderer.DrawCentered(canvas, "BEST", bestBoxX, scoreBoxY + 4, scoreBoxW, SystemTheme.MutedText);
+            SmallTextRenderer.DrawCentered(canvas, bestScore.ToString(), bestBoxX, scoreBoxY + 18, scoreBoxW, SystemTheme.Accent);
 
             // [NEW GAME] button
             int btnX = contentX + contentWidth - 84;
             int btnY = contentY + 46;
             int btnW = 68;
             int btnH = 18;
-            canvas.DrawFilledRectangle(Color.FromArgb(36, 45, 55), btnX, btnY, btnW, btnH);
-            canvas.DrawRectangle(Border, btnX, btnY, btnW, btnH);
-            SmallTextRenderer.DrawCentered(canvas, "NEW GAME", btnX, btnY + 5, btnW, TextColor);
+            UiControls.DrawButton(canvas, btnX, btnY, btnW, btnH, "NEW GAME", true, false, false, false);
 
             // Board Container
             int boardX = contentX + (contentWidth - BoardSize) / 2;
@@ -646,9 +642,7 @@ namespace ZonderqOS.GUI.Apps
 
         private void DrawDpadBtn(Canvas canvas, string label, int x, int y, int w, int h)
         {
-            canvas.DrawFilledRectangle(Color.FromArgb(32, 40, 50), x, y, w, h);
-            canvas.DrawRectangle(Border, x, y, w, h);
-            SmallTextRenderer.DrawCentered(canvas, label, x, y + (h - 7) / 2, w, TextColor);
+            UiControls.DrawButton(canvas, x, y, w, h, label, false, false, false, false);
         }
 
         private void DrawOverlay(Canvas canvas, int bx, int by, string title, string sub, Color titleColor)
@@ -658,11 +652,11 @@ namespace ZonderqOS.GUI.Apps
             int ox = bx + 10;
             int oy = by + (BoardSize - oh) / 2;
 
-            canvas.DrawFilledRectangle(Color.FromArgb(14, 18, 24), ox, oy, ow, oh);
-            canvas.DrawRectangle(titleColor, ox, oy, ow, oh);
+            UiPainter.Shadow(canvas, ox, oy, ow, oh, UiMetrics.MenuRadius);
+            UiPainter.RoundedPanel(canvas, ox, oy, ow, oh, UiMetrics.MenuRadius, SystemTheme.SurfaceElevated, titleColor);
 
-            SmallTextRenderer.DrawCentered(canvas, title, ox, oy + 20, ow, titleColor);
-            SmallTextRenderer.DrawCentered(canvas, sub, ox, oy + 44, ow, TextColor);
+            ModernFontAtlas.DrawTextCentered(canvas, title, ox + 6, oy + 16, ow - 12, ModernFontSize.Body, titleColor, SystemTheme.SurfaceElevated);
+            ModernFontAtlas.DrawTextCentered(canvas, sub, ox + 6, oy + 44, ow - 12, ModernFontSize.Small, SystemTheme.PrimaryText, SystemTheme.SurfaceElevated);
         }
 
         private static Color GetTileBgColor(int value)

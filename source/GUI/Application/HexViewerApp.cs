@@ -12,17 +12,17 @@ namespace ZonderqOS.GUI.Apps
         private const int VisibleRows = 16;
         private const int BytesPerPage = BytesPerRow * VisibleRows; // 256 bytes
 
-        private static readonly Color Surface = Color.FromArgb(16, 21, 27);
-        private static readonly Color HeaderBg = Color.FromArgb(24, 30, 37);
-        private static readonly Color Border = Color.FromArgb(57, 70, 82);
-        private static readonly Color ButtonNormal = Color.FromArgb(33, 42, 52);
-        private static readonly Color ButtonHover = Color.FromArgb(46, 60, 75);
-        private static readonly Color TextColor = Color.FromArgb(234, 239, 244);
-        private static readonly Color MutedColor = Color.FromArgb(100, 116, 132);
-        private static readonly Color OffsetCol = Color.FromArgb(73, 163, 224);
-        private static readonly Color HexByteCol = Color.FromArgb(220, 226, 232);
-        private static readonly Color ZeroByteCol = Color.FromArgb(70, 82, 95);
-        private static readonly Color AsciiCol = Color.FromArgb(78, 185, 126);
+        private static Color Surface => SystemTheme.WindowBackground;
+        private static Color HeaderBg => SystemTheme.PanelSurface;
+        private static Color Border => SystemTheme.Border;
+        private static Color ButtonNormal => SystemTheme.ButtonBackground;
+        private static Color ButtonHover => SystemTheme.PanelHover;
+        private static Color TextColor => SystemTheme.PrimaryText;
+        private static Color MutedColor => SystemTheme.MutedText;
+        private static Color OffsetCol => SystemTheme.Accent;
+        private static Color HexByteCol => SystemTheme.PrimaryText;
+        private static Color ZeroByteCol => SystemTheme.MutedText;
+        private static Color AsciiCol => SystemTheme.Success;
 
         private static readonly string[] SampleFiles = new string[]
         {
@@ -264,32 +264,38 @@ namespace ZonderqOS.GUI.Apps
             // Background
             canvas.DrawFilledRectangle(Surface, contentX, contentY, contentWidth, contentHeight);
 
-            // Header Panel
-            canvas.DrawFilledRectangle(HeaderBg, contentX, contentY, contentWidth, 30);
-            canvas.DrawFilledRectangle(Border, contentX, contentY + 29, contentWidth, 1);
+            // Header Strip
+            UiComponents.DrawToolbarStrip(canvas, contentX + 4, contentY + 2, contentWidth - 8, 30);
+            ZonderqOS.GUI.Icons.IconManager.DrawBadge(canvas, ZonderqOS.GUI.Icons.IconType.File,
+                contentX + 10, contentY + 6, 22, 5);
+            ModernFontAtlas.DrawTextClipped(canvas, cachedTitleText, contentX + 38, contentY + 10,
+                Math.Max(60, contentWidth - 52), ModernFontSize.Small, TextColor, HeaderBg);
 
-            SmallTextRenderer.Draw(canvas, cachedTitleText, contentX + 8, contentY + 11, TextColor);
-
-            // Table Header Row
-            int gridTop = contentY + 34;
-            SmallTextRenderer.Draw(canvas, "OFFSET", contentX + 8, gridTop, MutedColor);
-            SmallTextRenderer.Draw(canvas, "00 01 02 03 04 05 06 07  08 09 0A 0B 0C 0D 0E 0F", contentX + 80, gridTop, MutedColor);
-            SmallTextRenderer.Draw(canvas, "ASCII DECODING", contentX + 380, gridTop, MutedColor);
-
-            canvas.DrawFilledRectangle(Border, contentX + 4, gridTop + 13, contentWidth - 8, 1);
+            // Data Table Container
+            int gridTop = contentY + 38;
+            int tableH = Math.Max(48, contentHeight - 76);
+            UiComponents.DrawTableFrame(canvas, contentX + 4, gridTop, contentWidth - 8, tableH, 20);
+            ModernFontAtlas.DrawText(canvas, "OFFSET", contentX + 12, gridTop + 4, ModernFontSize.Small, MutedColor, SystemTheme.WindowTitlebar);
+            SmallTextRenderer.Draw(canvas, "00 01 02 03 04 05 06 07  08 09 0A 0B 0C 0D 0E 0F", contentX + 80, gridTop + 7, MutedColor);
+            ModernFontAtlas.DrawText(canvas, "ASCII", contentX + 380, gridTop + 4, ModernFontSize.Small, MutedColor, SystemTheme.WindowTitlebar);
 
             // Hex and ASCII rows
-            int rowY = gridTop + 18;
+            int rowY = gridTop + 25;
             int totalBytes = fileBuffer.Length;
 
             for (int r = 0; r < VisibleRows; r++)
             {
+                if (rowY + 14 > gridTop + tableH - 2)
+                    break;
                 int rowOffset = currentOffset + r * BytesPerRow;
                 if (rowOffset >= totalBytes && totalBytes > 0)
                     break;
 
+                if ((r & 1) != 0)
+                    canvas.DrawFilledRectangle(HeaderBg, contentX + 6, rowY - 2, contentWidth - 12, 15);
+
                 // 1. Draw Offset hex string (e.g. 00000000)
-                DrawHex32(canvas, (uint)rowOffset, contentX + 8, rowY, OffsetCol);
+                DrawHex32(canvas, (uint)rowOffset, contentX + 12, rowY, OffsetCol);
 
                 // 2. Draw 16 hex bytes
                 int hx = contentX + 80;
@@ -331,12 +337,11 @@ namespace ZonderqOS.GUI.Apps
 
             // Bottom Navigation Bar
             int barY = contentY + contentHeight - 30;
-            canvas.DrawFilledRectangle(HeaderBg, contentX, barY - 2, contentWidth, 32);
-            canvas.DrawFilledRectangle(Border, contentX, barY - 2, contentWidth, 1);
+            UiComponents.DrawToolbarStrip(canvas, contentX + 4, barY - 2, contentWidth - 8, 30);
 
             DrawNavButton(canvas, contentX + 8, barY + 1, 96, 24, "PREVIOUS", hoveredBtn == 0);
             DrawNavButton(canvas, contentX + 110, barY + 1, 96, 24, "NEXT", hoveredBtn == 1);
-            DrawNavButton(canvas, contentX + contentWidth - 130, barY + 1, 120, 24, "OTHER FILE [SPACE]", hoveredBtn == 2);
+            DrawNavButton(canvas, contentX + contentWidth - 130, barY + 1, 120, 24, "OTHER [SPACE]", hoveredBtn == 2);
 
             if (currentOffset != cachedPosOffset || totalBytes != cachedPosTotal)
             {
@@ -344,18 +349,13 @@ namespace ZonderqOS.GUI.Apps
                 cachedPosTotal = totalBytes;
                 cachedPosText = "Pos: 0x" + currentOffset.ToString("X4") + " / 0x" + totalBytes.ToString("X4");
             }
-            SmallTextRenderer.Draw(canvas, cachedPosText, contentX + 220, barY + 9, MutedColor);
+            ModernFontAtlas.DrawTextClipped(canvas, cachedPosText, contentX + 216, barY + 6,
+                Math.Max(40, contentWidth - 354), ModernFontSize.Small, MutedColor, HeaderBg);
         }
 
         private static void DrawNavButton(Canvas canvas, int x, int y, int w, int h, string text, bool hovered)
         {
-            Color bg = hovered ? ButtonHover : ButtonNormal;
-            canvas.DrawFilledRectangle(bg, x, y, w, h);
-            canvas.DrawFilledRectangle(Border, x, y, w, 1);
-            canvas.DrawFilledRectangle(Border, x, y + h - 1, w, 1);
-            canvas.DrawFilledRectangle(Border, x, y, 1, h);
-            canvas.DrawFilledRectangle(Border, x + w - 1, y, 1, h);
-            SmallTextRenderer.DrawCentered(canvas, text, x, y + 8, w, TextColor);
+            UiControls.DrawButton(canvas, x, y, w, h, text, false, hovered, false, false);
         }
 
         private static readonly char[] HexDigits = "0123456789ABCDEF".ToCharArray();

@@ -56,13 +56,13 @@ namespace ZonderqOS.GUI
         private long lastTitleClickTimestamp;
         private int lastTitleClickX, lastTitleClickY;
 
-        private const int TitleBarHeight = 38;
+        private const int TitleBarHeight = UiMetrics.HeaderHeight;
         private const int ButtonSize = 30;
         private const int ButtonTop = 4;
         private const int RightPadding = 4;
         private const int ResizeBorder = 6;
-        private const int MinWidth = 320;
-        private const int MinHeight = 220;
+        private const int MinWidth = UiMetrics.MinimumWindowWidth;
+        private const int MinHeight = UiMetrics.MinimumWindowHeight;
 
         private const int ResizeLeft = 1;
         private const int ResizeRight = 2;
@@ -559,8 +559,12 @@ namespace ZonderqOS.GUI
 
             SyncDesktopBounds();
             focusProgress = UiAnimator.Approach(focusProgress, IsActive ? 1f : 0f, 0.22f);
+            Color inactiveBar = SystemTheme.IsLightTheme
+                ? Color.FromArgb(220, 227, 236)
+                : Color.FromArgb(18, 23, 30);
+            Color activeBar = UiAnimator.Blend(UiPalette.WindowTitlebar, UiPalette.AccentSoft, 0.32f);
             Color border = UiAnimator.Blend(UiPalette.WindowBorder, UiPalette.AccentBorder, focusProgress);
-            Color titleBar = UiAnimator.Blend(UiPalette.WindowTitlebar, UiPalette.AccentSoft, focusProgress * 0.45f);
+            Color titleBar = UiAnimator.Blend(inactiveBar, activeBar, focusProgress);
             Color titleText = UiAnimator.Blend(UiPalette.TextMuted, UiPalette.Text, focusProgress);
 
             if (!IsMaximized)
@@ -584,20 +588,30 @@ namespace ZonderqOS.GUI
                 openingFrames--;
             if (focusProgress > 0f && Width > 24 && Height >= 4)
             {
-                int width = Width - 24;
-                int reveal = openingFrames > 0 ? width * (8 - openingFrames) / 8 : width;
-                canvas.DrawFilledRectangle(UiPalette.Accent, X + 12, Y + 2,
-                    System.Math.Max(1, reveal), 2);
+                int barMargin = IsMaximized ? 0 : 12;
+                int barWidth = Width - barMargin * 2;
+                canvas.DrawFilledRectangle(UiPalette.Accent, X + barMargin, Y + 1,
+                    System.Math.Max(1, barWidth), 2);
             }
 
             if (Width >= 3 && Height > TitleBarHeight)
-                canvas.DrawLine(UiPalette.Border, X + 1, Y + TitleBarHeight,
+                canvas.DrawLine(IsActive ? UiPalette.Border : inactiveBar, X + 1, Y + TitleBarHeight,
                     X + Width - 2, Y + TitleBarHeight);
             int visibleControls = VisibleCaptionControls();
             int titleWidth = Width - visibleControls * ButtonSize - 28;
             if (Height >= TitleBarHeight && titleWidth > 0)
-                UiTypography.Heading(canvas, Title, X + 14, Y + 5,
-                    titleWidth, titleText, titleBar);
+            {
+                int titleLead = Width >= 180 ? 28 : 14;
+                int titleDrawW = titleLead == 28 ? System.Math.Max(1, titleWidth - 14) : titleWidth;
+                if (titleLead == 28)
+                {
+                    // Subtle active/inactive window indicator pill on left of title
+                    Color pillColor = IsActive ? UiPalette.Accent : UiPalette.TextMuted;
+                    UiPainter.RoundedFill(canvas, X + 12, Y + 14, 8, 10, 4, pillColor);
+                }
+                UiTypography.Heading(canvas, Title, X + titleLead, Y + 7,
+                    titleDrawW, titleText, titleBar);
+            }
 
             int closeX = X + Width - RightPadding - ButtonSize;
             int maximizeX = closeX - ButtonSize;
@@ -606,33 +620,36 @@ namespace ZonderqOS.GUI
 
             if (visibleControls >= 3)
             {
-                DrawCaptionButton(canvas, minimizeX, buttonY, 1);
-                canvas.DrawFilledRectangle(titleText, minimizeX + 9, buttonY + 17, 12, 2);
+                DrawCaptionButton(canvas, minimizeX, buttonY, 1, titleBar);
+                Color minFg = hoveredControl == 1 ? UiPalette.Text : titleText;
+                canvas.DrawFilledRectangle(minFg, minimizeX + 10, buttonY + 16, 10, 2);
             }
 
             if (visibleControls >= 2)
             {
-                DrawCaptionButton(canvas, maximizeX, buttonY, 2);
+                DrawCaptionButton(canvas, maximizeX, buttonY, 2, titleBar);
                 if (IsMaximized)
                 {
-                    canvas.DrawRectangle(titleText, maximizeX + 11, buttonY + 8, 10, 9);
-                    canvas.DrawRectangle(titleText, maximizeX + 8, buttonY + 11, 10, 9);
+                    canvas.DrawRectangle(titleText, maximizeX + 11, buttonY + 9, 9, 8);
+                    canvas.DrawRectangle(titleText, maximizeX + 9, buttonY + 12, 9, 8);
                 }
                 else
                 {
-                    canvas.DrawRectangle(titleText, maximizeX + 9, buttonY + 9, 12, 11);
-                    canvas.DrawLine(titleText, maximizeX + 9, buttonY + 10, maximizeX + 20, buttonY + 10);
+                    canvas.DrawRectangle(titleText, maximizeX + 9, buttonY + 10, 11, 10);
+                    canvas.DrawLine(titleText, maximizeX + 9, buttonY + 11, maximizeX + 19, buttonY + 11);
                 }
             }
 
             if (visibleControls >= 1)
             {
-                DrawCaptionButton(canvas, closeX, buttonY, 3);
-                Color closeFg = hoveredControl == 3 ? Color.White : titleText;
-                canvas.DrawLine(closeFg, closeX + 10, buttonY + 10, closeX + 20, buttonY + 20);
-                canvas.DrawLine(closeFg, closeX + 11, buttonY + 10, closeX + 20, buttonY + 19);
-                canvas.DrawLine(closeFg, closeX + 20, buttonY + 10, closeX + 10, buttonY + 20);
+                DrawCaptionButton(canvas, closeX, buttonY, 3, titleBar);
+                Color closeFg = hoveredControl == 3
+                    ? Color.White
+                    : (IsActive ? (SystemTheme.IsLightTheme ? Color.FromArgb(164, 42, 52) : Color.FromArgb(242, 134, 142)) : titleText);
+                canvas.DrawLine(closeFg, closeX + 10, buttonY + 10, closeX + 19, buttonY + 19);
+                canvas.DrawLine(closeFg, closeX + 11, buttonY + 10, closeX + 19, buttonY + 18);
                 canvas.DrawLine(closeFg, closeX + 19, buttonY + 10, closeX + 10, buttonY + 19);
+                canvas.DrawLine(closeFg, closeX + 18, buttonY + 10, closeX + 10, buttonY + 18);
             }
 
             if (!IsMaximized && hoveredResizeMode != 0)
@@ -655,20 +672,34 @@ namespace ZonderqOS.GUI
                 canvas.DrawFilledRectangle(hint, X + 8, Y + Height - 2, System.Math.Max(1, Width - 16), 2);
         }
 
-        private void DrawCaptionButton(Canvas canvas, int x, int y, int control)
+        private void DrawCaptionButton(Canvas canvas, int x, int y, int control, Color titleBar)
         {
-            if (hoveredControl != control)
+            int px = x + 2;
+            int py = y + 2;
+            int size = ButtonSize - 4;
+            bool isHover = hoveredControl == control;
+
+            if (isHover)
+            {
+                Color hover = control == 3
+                    ? Color.FromArgb(196, 52, 62)
+                    : SystemTheme.AccentSoft;
+                Color edge = control == 3
+                    ? Color.FromArgb(228, 86, 94)
+                    : SystemTheme.AccentBorder;
+
+                UiPainter.RoundedPanel(canvas, px, py, size, size, 7, hover, edge);
                 return;
+            }
 
-            Color hover = control == 3
-                ? Color.FromArgb(174, 50, 58)
-                : SystemTheme.AccentSoft;
-            Color edge = control == 3
-                ? Color.FromArgb(215, 78, 84)
-                : SystemTheme.AccentBorder;
-
-            UiPainter.RoundedPanel(canvas, x, y, ButtonSize, ButtonSize,
-                UiMetrics.TileRadius, hover, edge);
+            // Subtle sculpted resting pill for modern Plasma 6 / Fluent caption controls
+            Color restBg = control == 3 && IsActive
+                ? (SystemTheme.IsLightTheme ? Color.FromArgb(244, 224, 227) : Color.FromArgb(52, 28, 34))
+                : UiAnimator.Blend(titleBar, SystemTheme.PanelSurface, 0.55f);
+            Color restBorder = control == 3 && IsActive
+                ? (SystemTheme.IsLightTheme ? Color.FromArgb(222, 176, 182) : Color.FromArgb(92, 46, 54))
+                : SystemTheme.Border;
+            UiPainter.RoundedPanel(canvas, px, py, size, size, 7, restBg, restBorder);
         }
     }
 }

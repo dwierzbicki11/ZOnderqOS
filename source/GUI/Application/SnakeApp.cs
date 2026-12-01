@@ -474,52 +474,44 @@ namespace ZonderqOS.GUI.Apps
             int headerY = contentY + 6;
             int headerWidth = contentWidth - 16;
             int headerHeight = 36;
-            canvas.DrawFilledRectangle(HeaderPanel, headerX, headerY, headerWidth, headerHeight);
-            canvas.DrawFilledRectangle(Border, headerX, headerY + headerHeight - 1, headerWidth, 1);
+            UiComponents.DrawToolbarStrip(canvas, headerX, headerY, headerWidth, headerHeight);
 
             // Score
-            SmallTextRenderer.Draw(canvas, "SCORE", headerX + 10, headerY + 5, MutedColor);
-            SmallTextRenderer.DrawUInt(canvas, score, headerX + 10, headerY + 19, AccentColor);
+            SmallTextRenderer.Draw(canvas, "SCORE", headerX + 10, headerY + 5, SystemTheme.MutedText);
+            SmallTextRenderer.DrawUInt(canvas, score, headerX + 10, headerY + 19, SystemTheme.Accent);
 
             // High Score
-            SmallTextRenderer.Draw(canvas, "BEST", headerX + 80, headerY + 5, MutedColor);
-            SmallTextRenderer.DrawUInt(canvas, highScore, headerX + 80, headerY + 19, TextColor);
+            SmallTextRenderer.Draw(canvas, "BEST", headerX + 80, headerY + 5, SystemTheme.MutedText);
+            SmallTextRenderer.DrawUInt(canvas, highScore, headerX + 80, headerY + 19, SystemTheme.PrimaryText);
 
             // Header Action Button
             int actBtnW = 86;
             int actBtnH = 24;
             int actBtnX = headerX + headerWidth - actBtnW - 6;
             int actBtnY = headerY + 6;
-            Color actBg = (hoveredButton == 5) ? ButtonHover : ButtonNormal;
-            canvas.DrawFilledRectangle(actBg, actBtnX, actBtnY, actBtnW, actBtnH);
-            canvas.DrawFilledRectangle(Border, actBtnX, actBtnY, actBtnW, 1);
-            canvas.DrawFilledRectangle(Border, actBtnX, actBtnY + actBtnH - 1, actBtnW, 1);
-            canvas.DrawFilledRectangle(Border, actBtnX, actBtnY, 1, actBtnH);
-            canvas.DrawFilledRectangle(Border, actBtnX + actBtnW - 1, actBtnY, 1, actBtnH);
 
             string actText;
-            Color actColor;
+            bool actPrimary = false;
             if (status == GameStatus.Ready)
             {
                 actText = "START";
-                actColor = AccentColor;
+                actPrimary = true;
             }
             else if (status == GameStatus.Playing)
             {
-                actText = "PAUSED";
-                actColor = WarningColor;
+                actText = "PAUSE";
             }
             else if (status == GameStatus.Paused)
             {
-                actText = "WZNOW";
-                actColor = AccentColor;
+                actText = "RESUME";
+                actPrimary = true;
             }
             else
             {
                 actText = "RESTART";
-                actColor = DangerColor;
+                actPrimary = true;
             }
-            SmallTextRenderer.DrawCentered(canvas, actText, actBtnX, actBtnY + 8, actBtnW, actColor);
+            UiControls.DrawButton(canvas, actBtnX, actBtnY, actBtnW, actBtnH, actText, actPrimary, hoveredButton == 5, false, false);
 
             // Board grid
             int gridOriginX = Window.X + (Window.Width - (GridCols * CellSize)) / 2;
@@ -579,8 +571,7 @@ namespace ZonderqOS.GUI.Apps
             // Bottom control bar (On-screen buttons)
             int barY = contentY + 412;
             int barH = 36;
-            canvas.DrawFilledRectangle(ControlPanel, headerX, barY, headerWidth, barH);
-            canvas.DrawFilledRectangle(Border, headerX, barY, headerWidth, 1);
+            UiComponents.DrawToolbarStrip(canvas, headerX, barY, headerWidth, barH);
 
             int startX = contentX + (contentWidth - 274) / 2;
             int btnY = barY + 4;
@@ -593,13 +584,7 @@ namespace ZonderqOS.GUI.Apps
             // Reset button
             int rstX = startX + 180;
             int rstW = 94;
-            Color rstBg = (hoveredButton == 4) ? ButtonHover : ButtonNormal;
-            canvas.DrawFilledRectangle(rstBg, rstX, btnY, rstW, 28);
-            canvas.DrawFilledRectangle(Border, rstX, btnY, rstW, 1);
-            canvas.DrawFilledRectangle(Border, rstX, btnY + 27, rstW, 1);
-            canvas.DrawFilledRectangle(Border, rstX, btnY, 1, 28);
-            canvas.DrawFilledRectangle(Border, rstX + rstW - 1, btnY, 1, 28);
-            SmallTextRenderer.DrawCentered(canvas, "NEW GAME", rstX, btnY + 10, rstW, TextColor);
+            UiControls.DrawButton(canvas, rstX, btnY, rstW, 28, "NEW GAME", false, hoveredButton == 4, false, false);
 
             // Overlay message for Ready / GameOver / Paused
             if (status == GameStatus.Ready)

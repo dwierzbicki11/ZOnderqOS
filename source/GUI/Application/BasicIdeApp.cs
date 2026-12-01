@@ -9,20 +9,20 @@ namespace ZonderqOS.GUI.Apps
 {
     public sealed class BasicIdeApp : Application
     {
-        private static readonly Color Surface = Color.FromArgb(20, 24, 30);
-        private static readonly Color ToolbarBg = Color.FromArgb(28, 34, 44);
-        private static readonly Color EditorBg = Color.FromArgb(16, 20, 26);
-        private static readonly Color ConsoleBg = Color.FromArgb(10, 14, 18);
-        private static readonly Color Border = Color.FromArgb(50, 64, 78);
-        private static readonly Color TextColor = Color.FromArgb(230, 236, 242);
-        private static readonly Color MutedColor = Color.FromArgb(120, 138, 154);
-        private static readonly Color AccentColor = Color.FromArgb(70, 160, 225);
-        private static readonly Color GreenColor = Color.FromArgb(55, 195, 95);
-        private static readonly Color RedColor = Color.FromArgb(235, 75, 75);
-        private static readonly Color YellowColor = Color.FromArgb(240, 195, 45);
-        private static readonly Color TerminalGreen = Color.FromArgb(80, 235, 110);
-        private static readonly Color LineNumColor = Color.FromArgb(75, 95, 115);
-        private static readonly Color ActiveLineBg = Color.FromArgb(28, 36, 48);
+        private static Color Surface => SystemTheme.WindowBackground;
+        private static Color ToolbarBg => SystemTheme.PanelSurface;
+        private static Color EditorBg => SystemTheme.ChartBackground;
+        private static Color ConsoleBg => SystemTheme.Surface;
+        private static Color Border => SystemTheme.Border;
+        private static Color TextColor => SystemTheme.PrimaryText;
+        private static Color MutedColor => SystemTheme.MutedText;
+        private static Color AccentColor => SystemTheme.Accent;
+        private static Color GreenColor => SystemTheme.Success;
+        private static Color RedColor => SystemTheme.Error;
+        private static Color YellowColor => SystemTheme.Warning;
+        private static Color TerminalGreen => SystemTheme.Success;
+        private static Color LineNumColor => SystemTheme.MutedText;
+        private static Color ActiveLineBg => SystemTheme.SurfaceSelected;
 
         // Editor state
         private readonly List<string> sourceLines = new List<string>(64);
@@ -1012,16 +1012,16 @@ namespace ZonderqOS.GUI.Apps
             // Toolbar (Top)
             int tbY = contentY + 4;
             int tbH = 28;
-            canvas.DrawFilledRectangle(ToolbarBg, contentX + 4, tbY, contentWidth - 8, tbH);
-            canvas.DrawRectangle(Border, contentX + 4, tbY, contentWidth - 8, tbH);
+            UiComponents.DrawToolbarStrip(canvas, contentX + 4, tbY, contentWidth - 8, tbH);
 
-            DrawBtn(canvas, isRunning ? "RUNNING..." : "RUN", contentX + 6, tbY + 2, 90, tbH - 4, isRunning ? YellowColor : GreenColor);
-            DrawBtn(canvas, "STOP", contentX + 102, tbY + 2, 65, tbH - 4, RedColor);
-            DrawBtn(canvas, "EXAMPLE", contentX + 173, tbY + 2, 150, tbH - 4, AccentColor);
-            DrawBtn(canvas, "CLEAR", contentX + 329, tbY + 2, 75, tbH - 4, TextColor);
+            UiControls.DrawButton(canvas, contentX + 6, tbY + 2, 90, tbH - 4, isRunning ? "RUNNING..." : "RUN", true, false, false, false);
+            UiControls.DrawButton(canvas, contentX + 102, tbY + 2, 65, tbH - 4, "STOP", false, false, false, false);
+            UiControls.DrawButton(canvas, contentX + 173, tbY + 2, 150, tbH - 4, "EXAMPLE", false, false, false, false);
+            UiControls.DrawButton(canvas, contentX + 329, tbY + 2, 75, tbH - 4, "CLEAR", false, false, false, false);
 
             // Status message in toolbar
-            SmallTextRenderer.Draw(canvas, statusMessage, contentX + 414, tbY + 10, statusColor);
+            ModernFontAtlas.DrawTextClipped(canvas, statusMessage, contentX + 412, tbY + 7,
+                Math.Max(20, contentWidth - 424), ModernFontSize.Small, statusColor, ToolbarBg);
 
             // Layout split: Left Editor (w: 320), Right Console (w: remainder)
             int bodyY = contentY + 36;
@@ -1039,13 +1039,10 @@ namespace ZonderqOS.GUI.Apps
 
         private void RenderEditor(Canvas canvas, int x, int y, int w, int h)
         {
-            canvas.DrawFilledRectangle(EditorBg, x, y, w, h);
-            canvas.DrawRectangle(Border, x, y, w, h);
-
-            // Header tab
-            canvas.DrawFilledRectangle(ToolbarBg, x, y, w, 20);
-            canvas.DrawLine(Border, x, y + 20, x + w, y + 20);
-            SmallTextRenderer.Draw(canvas, "BASIC CODE (F5 - RUN)", x + 8, y + 6, TextColor);
+            UiPainter.RoundedPanel(canvas, x, y, w, h, UiMetrics.TileRadius, EditorBg, Border);
+            UiPainter.RoundedTop(canvas, x + 1, y + 1, Math.Max(1, w - 2), 20, UiMetrics.TileRadius - 1, ToolbarBg);
+            canvas.DrawLine(Border, x + 1, y + 21, x + w - 2, y + 21);
+            ModernFontAtlas.DrawTextClipped(canvas, "BASIC CODE (F5 - RUN)", x + 8, y + 3, w - 16, ModernFontSize.Small, TextColor, ToolbarBg);
 
             int viewY = y + 24;
             int maxRows = (h - 28) / 14;
@@ -1082,13 +1079,10 @@ namespace ZonderqOS.GUI.Apps
 
         private void RenderConsole(Canvas canvas, int x, int y, int w, int h)
         {
-            canvas.DrawFilledRectangle(ConsoleBg, x, y, w, h);
-            canvas.DrawRectangle(Border, x, y, w, h);
-
-            // Header tab
-            canvas.DrawFilledRectangle(ToolbarBg, x, y, w, 20);
-            canvas.DrawLine(Border, x, y + 20, x + w, y + 20);
-            SmallTextRenderer.Draw(canvas, "OUTPUT CONSOLE", x + 8, y + 6, TerminalGreen);
+            UiPainter.RoundedPanel(canvas, x, y, w, h, UiMetrics.TileRadius, ConsoleBg, Border);
+            UiPainter.RoundedTop(canvas, x + 1, y + 1, Math.Max(1, w - 2), 20, UiMetrics.TileRadius - 1, ToolbarBg);
+            canvas.DrawLine(Border, x + 1, y + 21, x + w - 2, y + 21);
+            ModernFontAtlas.DrawTextClipped(canvas, "OUTPUT CONSOLE", x + 8, y + 3, w - 16, ModernFontSize.Small, TerminalGreen, ToolbarBg);
 
             int viewY = y + 24;
             int maxRows = (h - 28) / 14;

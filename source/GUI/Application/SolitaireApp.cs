@@ -622,23 +622,20 @@ namespace ZonderqOS.GUI.Apps
             canvas.DrawFilledRectangle(TableBg, contentX, contentY, contentWidth, contentHeight);
 
             // Header panel
-            canvas.DrawFilledRectangle(HeaderPanel, contentX, contentY, contentWidth, 32);
-            canvas.DrawRectangle(SlotBorder, contentX, contentY, contentWidth, 32);
+            UiComponents.DrawToolbarStrip(canvas, contentX + 4, contentY + 2, contentWidth - 8, 30);
 
-            SmallTextRenderer.Draw(canvas, "SCORE", contentX + 16, contentY + 11, MutedColor);
-            SmallTextRenderer.DrawUInt(canvas, score, contentX + 60, contentY + 11, TextColor);
+            SmallTextRenderer.Draw(canvas, "SCORE", contentX + 16, contentY + 12, SystemTheme.MutedText);
+            SmallTextRenderer.DrawUInt(canvas, score, contentX + 60, contentY + 12, SystemTheme.Accent);
 
-            SmallTextRenderer.Draw(canvas, "MOVES", contentX + 130, contentY + 11, MutedColor);
-            SmallTextRenderer.DrawUInt(canvas, (ulong)moves, contentX + 175, contentY + 11, TextColor);
+            SmallTextRenderer.Draw(canvas, "MOVES", contentX + 130, contentY + 12, SystemTheme.MutedText);
+            SmallTextRenderer.DrawUInt(canvas, (ulong)moves, contentX + 175, contentY + 12, SystemTheme.PrimaryText);
 
             // [NEW GAME] button
             int btnX = contentX + contentWidth - 84;
             int btnY = contentY + 5;
             int btnW = 74;
             int btnH = 22;
-            canvas.DrawFilledRectangle(Color.FromArgb(20, 60, 35), btnX, btnY, btnW, btnH);
-            canvas.DrawRectangle(SlotBorder, btnX, btnY, btnW, btnH);
-            SmallTextRenderer.DrawCentered(canvas, "NEW GAME", btnX, btnY + 7, btnW, TextColor);
+            UiControls.DrawButton(canvas, btnX, btnY, btnW, btnH, "NEW GAME", true, false, false, false);
 
             int topRowY = contentY + 38;
             int colStartX = contentX + 22;
@@ -713,15 +710,15 @@ namespace ZonderqOS.GUI.Apps
             // Victory banner
             if (isWon)
             {
-                int bw = 320;
-                int bh = 50;
+                int bw = 340;
+                int bh = 58;
                 int bx = contentX + (contentWidth - bw) / 2;
                 int by = contentY + (contentHeight - bh) / 2;
 
-                canvas.DrawFilledRectangle(Color.FromArgb(14, 20, 26), bx, by, bw, bh);
-                canvas.DrawRectangle(SelectBorder, bx, by, bw, bh);
-                SmallTextRenderer.DrawCentered(canvas, "CONGRATULATIONS! SOLITAIRE COMPLETED!", bx, by + 14, bw, SelectBorder);
-                SmallTextRenderer.DrawCentered(canvas, "Click New Game to play again.", bx, by + 30, bw, TextColor);
+                UiPainter.Shadow(canvas, bx, by, bw, bh, UiMetrics.MenuRadius);
+                UiPainter.RoundedPanel(canvas, bx, by, bw, bh, UiMetrics.MenuRadius, SystemTheme.SurfaceElevated, SystemTheme.Success);
+                ModernFontAtlas.DrawTextCentered(canvas, "CONGRATULATIONS! SOLITAIRE COMPLETED!", bx + 6, by + 11, bw - 12, ModernFontSize.Body, SystemTheme.Success, SystemTheme.SurfaceElevated);
+                ModernFontAtlas.DrawTextCentered(canvas, "Click New Game to play again.", bx + 6, by + 34, bw - 12, ModernFontSize.Small, SystemTheme.PrimaryText, SystemTheme.SurfaceElevated);
             }
 
             // Footer instructions

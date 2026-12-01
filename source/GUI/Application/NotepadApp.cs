@@ -1021,14 +1021,14 @@ namespace ZonderqOS.GUI.Apps
         internal const int OpenRowHeight = 30;
         internal const int OpenScrollBarReserve = 16;
 
-        private static readonly Color Chrome = Color.FromArgb(31, 37, 44);
-        private static readonly Color ChromeRaised = Color.FromArgb(40, 47, 55);
-        private static readonly Color Border = Color.FromArgb(69, 82, 95);
-        private static readonly Color Accent = Color.FromArgb(65, 140, 200);
-        private static readonly Color EditorBackground = Color.FromArgb(24, 29, 35);
-        private static readonly Color GutterBackground = Color.FromArgb(28, 34, 40);
-        private static readonly Color MainText = Color.FromArgb(229, 234, 239);
-        private static readonly Color SecondaryText = Color.FromArgb(145, 159, 173);
+        private static Color Chrome => SystemTheme.WindowBackground;
+        private static Color ChromeRaised => SystemTheme.PanelSurface;
+        private static Color Border => SystemTheme.Border;
+        private static Color Accent => SystemTheme.Accent;
+        private static Color EditorBackground => SystemTheme.ChartBackground;
+        private static Color GutterBackground => SystemTheme.SidebarSurface;
+        private static Color MainText => SystemTheme.PrimaryText;
+        private static Color SecondaryText => SystemTheme.MutedText;
 
         private int cacheVersion = -1;
         private int cacheScrollX = -1;
@@ -1169,7 +1169,7 @@ namespace ZonderqOS.GUI.Apps
 
         private void RenderToolbar(Canvas canvas)
         {
-            canvas.DrawFilledRectangle(ChromeRaised, X + 4, Y + 4, Math.Max(1, Width - 8), ToolbarHeight - 2);
+            UiComponents.DrawToolbarStrip(canvas, X + 4, Y + 4, Math.Max(1, Width - 8), ToolbarHeight - 2);
             if (Width >= 70)
                 DrawToolbarButton(canvas, 8, 58, IconType.File, "NEW");
             if (Width >= 140)
@@ -1182,19 +1182,20 @@ namespace ZonderqOS.GUI.Apps
             if (Width >= 520)
             {
                 string document = string.IsNullOrEmpty(app.FilePath) ? "UNNAMED" : app.FilePath;
-                SmallTextRenderer.DrawClipped(canvas, document, X + 308, Y + 18,
-                    Width - 320, SecondaryText);
+                ModernFontAtlas.DrawTextClipped(canvas, document, X + 308, Y + 14,
+                    Width - 320, ModernFontSize.Small, SecondaryText, ChromeRaised);
             }
         }
 
         private void DrawToolbarButton(Canvas canvas, int offset, int width, IconType icon, string label)
         {
             int x = X + offset;
+            Color btnBg = SystemTheme.ButtonBackground;
             UiPainter.RoundedPanel(canvas, x, Y + 7, width, 29,
-                UiMetrics.TileRadius, UiPalette.SurfaceRaised, UiPalette.Border);
-            IconManager.DrawScaled(canvas, icon, x + 6, Y + 13, 16, 16);
-            SmallTextRenderer.DrawClipped(canvas, label, x + 27, Y + 18,
-                Math.Max(10, width - 32), Color.FromArgb(226, 232, 238));
+                UiMetrics.ButtonRadius, btnBg, Border);
+            IconManager.DrawTinted(canvas, icon, x + 6, Y + 13, 16, 16, MainText, btnBg);
+            ModernFontAtlas.DrawTextClipped(canvas, label, x + 25, Y + 14,
+                Math.Max(10, width - 30), ModernFontSize.Small, MainText, btnBg);
         }
 
         private void RenderEditor(Canvas canvas)

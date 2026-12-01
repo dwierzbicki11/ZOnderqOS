@@ -7,14 +7,14 @@ namespace ZonderqOS.GUI.Apps
 {
     public sealed class ScreenshotApp : Application
     {
-        private static readonly Color Surface = Color.FromArgb(20, 25, 31);
-        private static readonly Color PanelBg = Color.FromArgb(27, 34, 41);
-        private static readonly Color Border = Color.FromArgb(57, 70, 82);
-        private static readonly Color ButtonNormal = Color.FromArgb(33, 42, 52);
-        private static readonly Color ButtonHover = Color.FromArgb(46, 60, 75);
-        private static readonly Color TextColor = Color.FromArgb(234, 239, 244);
-        private static readonly Color MutedColor = Color.FromArgb(132, 149, 164);
-        private static readonly Color AccentColor = Color.FromArgb(78, 185, 126);
+        private static Color Surface => SystemTheme.WindowBackground;
+        private static Color PanelBg => SystemTheme.PanelSurface;
+        private static Color Border => SystemTheme.Border;
+        private static Color ButtonNormal => SystemTheme.ButtonBackground;
+        private static Color ButtonHover => SystemTheme.PanelHover;
+        private static Color TextColor => SystemTheme.PrimaryText;
+        private static Color MutedColor => SystemTheme.MutedText;
+        private static Color AccentColor => SystemTheme.Success;
 
         private readonly Action closeCallback;
         private readonly Action<string> openImageCallback;
@@ -117,63 +117,47 @@ namespace ZonderqOS.GUI.Apps
             // Fill background
             canvas.DrawFilledRectangle(Surface, contentX, contentY, contentWidth, contentHeight);
 
-            // Header Banner
+            // Header Banner Card
             int bannerY = contentY + 8;
             int bannerH = 130;
-            canvas.DrawFilledRectangle(PanelBg, contentX + 8, bannerY, contentWidth - 16, bannerH);
-            canvas.DrawRectangle(Border, contentX + 8, bannerY, contentWidth - 16, bannerH);
+            UiComponents.DrawDashboardCard(canvas, contentX + 8, bannerY, contentWidth - 16, bannerH,
+                "SCREEN CAPTURE UTILITY", AccentColor);
 
-            // Camera Icon / Graphic
-            int icX = contentX + 24;
-            int icY = bannerY + 22;
-            canvas.DrawFilledRectangle(ButtonNormal, icX, icY + 8, 48, 36);
-            canvas.DrawFilledRectangle(AccentColor, icX + 16, icY + 2, 16, 8);
-            canvas.DrawFilledRectangle(Color.FromArgb(46, 117, 182), icX + 14, icY + 16, 20, 20);
-            canvas.DrawFilledRectangle(Color.White, icX + 22, icY + 24, 4, 4);
+            // Camera Badge
+            int icX = contentX + 22;
+            int icY = bannerY + 42;
+            ZonderqOS.GUI.Icons.IconManager.DrawBadge(canvas, ZonderqOS.GUI.Icons.IconType.ImageViewer, icX, icY, 44, 10);
 
             // Details (zero per-frame string allocation)
-            int textX = icX + 64;
-            SmallTextRenderer.Draw(canvas, "ZOnderqOS SCREENSHOT", textX, bannerY + 16, TextColor);
-            SmallTextRenderer.Draw(canvas, "Resolution: ", textX, bannerY + 36, MutedColor);
-            SmallTextRenderer.DrawUInt(canvas, (ulong)canvas.Width, textX + 72, bannerY + 36, MutedColor);
+            int textX = icX + 58;
+            int textW = Math.Max(60, contentWidth - 112);
+            SmallTextRenderer.Draw(canvas, "Resolution: ", textX, bannerY + 38, MutedColor);
+            SmallTextRenderer.DrawUInt(canvas, (ulong)canvas.Width, textX + 72, bannerY + 38, TextColor);
             int xMarkX = textX + 72 + SmallTextRenderer.WidthUInt((ulong)canvas.Width) + 4;
-            SmallTextRenderer.Draw(canvas, "x", xMarkX, bannerY + 36, MutedColor);
-            SmallTextRenderer.DrawUInt(canvas, (ulong)canvas.Height, xMarkX + 10, bannerY + 36, MutedColor);
-            SmallTextRenderer.Draw(canvas, "Format: 32-bit BMP (full quality)", textX, bannerY + 52, MutedColor);
-            SmallTextRenderer.Draw(canvas, "Location: ~/Screenshots/", textX, bannerY + 68, MutedColor);
-            SmallTextRenderer.Draw(canvas, status, textX, bannerY + 92, AccentColor);
+            SmallTextRenderer.Draw(canvas, "x", xMarkX, bannerY + 38, MutedColor);
+            SmallTextRenderer.DrawUInt(canvas, (ulong)canvas.Height, xMarkX + 10, bannerY + 38, TextColor);
+            ModernFontAtlas.DrawTextClipped(canvas, "Format: 32-bit BMP (lossless)", textX, bannerY + 54, textW, ModernFontSize.Small, MutedColor, PanelBg);
+            ModernFontAtlas.DrawTextClipped(canvas, "Location: ~/Screenshots/", textX, bannerY + 72, textW, ModernFontSize.Small, MutedColor, PanelBg);
+            ModernFontAtlas.DrawTextClipped(canvas, status, textX, bannerY + 96, textW, ModernFontSize.Small, AccentColor, PanelBg);
 
             // Main Capture Button
             int btnW = 220;
             int btnH = 34;
             int btnX = contentX + (contentWidth - btnW) / 2;
             int btn1Y = contentY + 154;
-
-            Color b1Bg = (hoveredBtn == 0) ? ButtonHover : ButtonNormal;
-            canvas.DrawFilledRectangle(b1Bg, btnX, btn1Y, btnW, btnH);
-            canvas.DrawFilledRectangle(Border, btnX, btn1Y, btnW, 1);
-            canvas.DrawFilledRectangle(Border, btnX, btn1Y + btnH - 1, btnW, 1);
-            canvas.DrawFilledRectangle(Border, btnX, btn1Y, 1, btnH);
-            canvas.DrawFilledRectangle(Border, btnX + btnW - 1, btn1Y, 1, btnH);
-            SmallTextRenderer.DrawCentered(canvas, "CAPTURE FULL SCREEN", btnX, btn1Y + 13, btnW, AccentColor);
+            UiControls.DrawButton(canvas, btnX, btn1Y, btnW, btnH, "CAPTURE FULL SCREEN", true, hoveredBtn == 0, false, false);
 
             // Secondary Button: Open in Viewer (enabled if screenshot taken)
             if (!string.IsNullOrEmpty(lastSavedPath))
             {
                 int btn2Y = contentY + 198;
-                Color b2Bg = (hoveredBtn == 1) ? ButtonHover : ButtonNormal;
-                canvas.DrawFilledRectangle(b2Bg, btnX, btn2Y, btnW, btnH);
-                canvas.DrawFilledRectangle(Border, btnX, btn2Y, btnW, 1);
-                canvas.DrawFilledRectangle(Border, btnX, btn2Y + btnH - 1, btnW, 1);
-                canvas.DrawFilledRectangle(Border, btnX, btn2Y, 1, btnH);
-                canvas.DrawFilledRectangle(Border, btnX + btnW - 1, btn2Y, 1, btnH);
-                SmallTextRenderer.DrawCentered(canvas, "OPEN IN IMAGE VIEWER", btnX, btn2Y + 13, btnW, TextColor);
+                UiControls.DrawButton(canvas, btnX, btn2Y, btnW, btnH, "OPEN IN IMAGE VIEWER", false, hoveredBtn == 1, false, false);
             }
 
             // Shortcut Hint
             int hintY = contentY + contentHeight - 24;
-            SmallTextRenderer.DrawCentered(canvas, "Shortcut: Ctrl + Alt + S captures a screenshot instantly",
-                contentX, hintY, contentWidth, MutedColor);
+            ModernFontAtlas.DrawTextCentered(canvas, "Shortcut: Ctrl + Alt + S captures instantly",
+                contentX, hintY, contentWidth, ModernFontSize.Small, MutedColor, Surface);
         }
     }
 }

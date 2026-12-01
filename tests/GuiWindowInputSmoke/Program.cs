@@ -68,18 +68,24 @@ namespace ZonderqOS.GUI
         public static readonly Color WindowBackground = Color.Black;
         public static readonly Color WindowTitlebar = Color.DarkGray;
         public static readonly Color WindowBorder = Color.Gray;
+        public static readonly Color Border = Color.Gray;
         public static readonly Color SurfaceElevated = Color.DarkGray;
+        public static readonly Color PanelSurface = Color.DarkGray;
         public static readonly Color SurfaceHover = Color.Gray;
         public static readonly Color PrimaryText = Color.White;
         public static readonly Color SecondaryText = Color.LightGray;
         public static readonly Color MutedText = Color.Gray;
         public static readonly Color Error = Color.Red;
+        public static bool IsLightTheme => false;
     }
 
     internal static class UiMetrics
     {
         public const int WindowRadius = 8;
         public const int TileRadius = 4;
+        public const int HeaderHeight = 38;
+        public const int MinimumWindowWidth = 220;
+        public const int MinimumWindowHeight = 140;
     }
 
     internal static class UiPainter
@@ -89,6 +95,8 @@ namespace ZonderqOS.GUI
         public static void RoundedPanel(Cosmos.Kernel.System.Graphics.Canvas canvas,
             int x, int y, int width, int height, int radius, Color fill, Color border) { }
         public static void RoundedTop(Cosmos.Kernel.System.Graphics.Canvas canvas,
+            int x, int y, int width, int height, int radius, Color fill) { }
+        public static void RoundedFill(Cosmos.Kernel.System.Graphics.Canvas canvas,
             int x, int y, int width, int height, int radius, Color fill) { }
     }
 

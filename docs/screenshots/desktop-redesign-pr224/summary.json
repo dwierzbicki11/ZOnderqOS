@@ -1,0 +1,148 @@
+{
+  "kind": "visual-only; no RAM or benchmark tests",
+  "qemu_1366_note": "OVMF standard VGA has no exact 1366 mode; explicit 1360x768 fallback is used after the 1366 request negotiated an incompatible scanout pitch.",
+  "sessions": [
+    {
+      "requested_resolution": "1366x768",
+      "boot_resolution": "1360x768",
+      "actual_resolution": "1360x768",
+      "status": "MODE_FALLBACK",
+      "screenshots": [
+        {
+          "file": "docs/screenshots/desktop-redesign-pr224/login_1366x768.png",
+          "width": 1360,
+          "height": 768,
+          "bytes": 11889,
+          "sha256": "976c1e6b3338e3ee12452e887f2c35c3d8ae63f65145244e09a9158ed0cf93a4"
+        },
+        {
+          "file": "docs/screenshots/desktop-redesign-pr224/desktop_1366x768.png",
+          "width": 1360,
+          "height": 768,
+          "bytes": 532937,
+          "sha256": "9b2bdaad7a5183e53f3a4f40e4f6e7b9c39e87238299996e14168554ef82bde4"
+        },
+        {
+          "file": "docs/screenshots/desktop-redesign-pr224/start_taskbar_1366x768.png",
+          "width": 1360,
+          "height": 768,
+          "bytes": 400852,
+          "sha256": "b9a1601cbc1eb10b5c25f40a14ab203bc3948b6b6be255a9229be8771d4883a0"
+        },
+        {
+          "file": "docs/screenshots/desktop-redesign-pr224/file_manager_1366x768.png",
+          "width": 1360,
+          "height": 768,
+          "bytes": 292960,
+          "sha256": "f0685e9c8dbd959cce21ce97eba93cc0d3c720b90992b9aa965f3d1e56fa656b"
+        },
+        {
+          "file": "docs/screenshots/desktop-redesign-pr224/disk_manager_1366x768.png",
+          "width": 1360,
+          "height": 768,
+          "bytes": 123400,
+          "sha256": "617660fbfd16184913cd2571880bbe966f968ec91a12673e007a69f00905c3c7"
+        },
+        {
+          "file": "docs/screenshots/desktop-redesign-pr224/theme_0_dark_1366x768.png",
+          "width": 1360,
+          "height": 768,
+          "bytes": 388392,
+          "sha256": "dc54a791507756f74ff1646ff329e878f3be02162a20c455ae4425b1acb7d69c"
+        },
+        {
+          "file": "docs/screenshots/desktop-redesign-pr224/theme_1_light_1366x768.png",
+          "width": 1360,
+          "height": 768,
+          "bytes": 389019,
+          "sha256": "7d4a6b6962c6b6b3f07c1eb966aa3ac7684743eb69c17a497263b3dcaacfe98b"
+        },
+        {
+          "file": "docs/screenshots/desktop-redesign-pr224/theme_2_oled_1366x768.png",
+          "width": 1360,
+          "height": 768,
+          "bytes": 388820,
+          "sha256": "7fd3eb67a3df73047c10f2bcc0b430afac22d412f45f332c2fb8b4754f8d1fa5"
+        },
+        {
+          "file": "docs/screenshots/desktop-redesign-pr224/theme_3_cyberpunk_1366x768.png",
+          "width": 1360,
+          "height": 768,
+          "bytes": 389517,
+          "sha256": "54ffed4cfb75f365aab23779cec8ebb54ba940f4b40ccb700aadac815e829b2a"
+        },
+        {
+          "file": "docs/screenshots/desktop-redesign-pr224/theme_4_nordic_1366x768.png",
+          "width": 1360,
+          "height": 768,
+          "bytes": 388255,
+          "sha256": "b5a552071c2c33191317f560aba65a322c5292fcaf68bf621e01c80966e65f79"
+        },
+        {
+          "file": "docs/screenshots/desktop-redesign-pr224/theme_5_retro_1366x768.png",
+          "width": 1360,
+          "height": 768,
+          "bytes": 389209,
+          "sha256": "5d3b1621df04e36c9f0d0e49f20c41e63dfcefce30d3b1e378a8f48b2a2c8563"
+        },
+        {
+          "file": "docs/screenshots/desktop-redesign-pr224/theme_6_emerald_1366x768.png",
+          "width": 1360,
+          "height": 768,
+          "bytes": 388047,
+          "sha256": "f9c76a7434fc7c9ad89277e096b21957febe768d3d5b8021a8d49f6e269e1ccd"
+        },
+        {
+          "file": "docs/screenshots/desktop-redesign-pr224/theme_7_custom_1366x768.png",
+          "width": 1360,
+          "height": 768,
+          "bytes": 388569,
+          "sha256": "4892dd25eecf149098aee0eb73821255b4c861cb76ea7b3cc08d2e3a1d17c065"
+        },
+        {
+          "file": "docs/screenshots/desktop-redesign-pr224/lock_1366x768.png",
+          "width": 1360,
+          "height": 768,
+          "bytes": 10598,
+          "sha256": "249c07189a619e44b509b1cc27f9ba0308ab8b1893a24cccc0699a30aa2fd07f"
+        },
+        {
+          "file": "docs/screenshots/desktop-redesign-pr224/unlocked_1366x768.png",
+          "width": 1360,
+          "height": 768,
+          "bytes": 533285,
+          "sha256": "e1529f01da814f276df99993edc6abff07155e884ac6dd37f6f898730f089a73"
+        }
+      ]
+    },
+    {
+      "requested_resolution": "1920x1080",
+      "boot_resolution": "1920x1080",
+      "actual_resolution": "1920x1080",
+      "status": "PASS",
+      "screenshots": [
+        {
+          "file": "docs/screenshots/desktop-redesign-pr224/login_1920x1080.png",
+          "width": 1920,
+          "height": 1080,
+          "bytes": 15811,
+          "sha256": "88920982370ead628c2e8725b61620b083ea218b154218881cb5f395fe222400"
+        },
+        {
+          "file": "docs/screenshots/desktop-redesign-pr224/desktop_1920x1080.png",
+          "width": 1920,
+          "height": 1080,
+          "bytes": 980203,
+          "sha256": "bbe29a66502d4baee1bd74d6972250709700f9d143512052dbab901596b2a6de"
+        },
+        {
+          "file": "docs/screenshots/desktop-redesign-pr224/start_taskbar_1920x1080.png",
+          "width": 1920,
+          "height": 1080,
+          "bytes": 842399,
+          "sha256": "bb1094f47d15b81b29f9e8d66ebe80edbbecabab33c830e0b5c88a0278f8079f"
+        }
+      ]
+    }
+  ]
+}

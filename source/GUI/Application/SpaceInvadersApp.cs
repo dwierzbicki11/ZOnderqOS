@@ -531,18 +531,17 @@ namespace ZonderqOS.GUI.Apps
             canvas.DrawFilledRectangle(BgColor, contentX, contentY, contentWidth, contentHeight);
 
             // Top Status Bar
-            canvas.DrawFilledRectangle(HeaderBg, contentX, contentY, contentWidth, 26);
-            canvas.DrawLine(BorderColor, contentX, contentY + 26, contentX + contentWidth, contentY + 26);
+            UiComponents.DrawToolbarStrip(canvas, contentX + 2, contentY + 1, contentWidth - 4, 24);
 
             string scoreStr = "SCORE: " + score.ToString("00000");
             string highStr = "BEST: " + highScore.ToString("00000");
             string waveStr = "WAVE " + wave;
-            SmallTextRenderer.Draw(canvas, scoreStr, contentX + 12, contentY + 9, TextColor);
-            SmallTextRenderer.Draw(canvas, highStr, contentX + 160, contentY + 9, AccentColor);
+            SmallTextRenderer.Draw(canvas, scoreStr, contentX + 12, contentY + 9, SystemTheme.PrimaryText);
+            SmallTextRenderer.Draw(canvas, highStr, contentX + 160, contentY + 9, SystemTheme.Accent);
             SmallTextRenderer.Draw(canvas, waveStr, contentX + 310, contentY + 9, AlienYellow);
 
             // Lives indicators
-            SmallTextRenderer.Draw(canvas, "LIVES:", contentX + 395, contentY + 9, MutedColor);
+            SmallTextRenderer.Draw(canvas, "LIVES:", contentX + 395, contentY + 9, SystemTheme.MutedText);
             for (int l = 0; l < lives; l++)
             {
                 int lx = contentX + 445 + l * 14;
@@ -614,39 +613,39 @@ namespace ZonderqOS.GUI.Apps
             // Overlays: GameOver, WaveClear, Paused
             if (gameState == 2) // Game Over
             {
-                int boxW = 240;
-                int boxH = 90;
+                int boxW = 248;
+                int boxH = 92;
                 int boxX = contentX + (contentWidth - boxW) / 2;
                 int boxY = boardY + 110;
 
-                canvas.DrawFilledRectangle(Color.FromArgb(20, 14, 22), boxX, boxY, boxW, boxH);
-                canvas.DrawRectangle(AlienRed, boxX, boxY, boxW, boxH);
-                SmallTextRenderer.DrawCentered(canvas, "GAME OVER!", boxX, boxY + 18, boxW, AlienRed);
-                SmallTextRenderer.DrawCentered(canvas, "SCORE: " + score, boxX, boxY + 40, boxW, TextColor);
-                SmallTextRenderer.DrawCentered(canvas, "Click or press [R] to replay", boxX, boxY + 62, boxW, MutedColor);
+                UiPainter.Shadow(canvas, boxX, boxY, boxW, boxH, UiMetrics.MenuRadius);
+                UiPainter.RoundedPanel(canvas, boxX, boxY, boxW, boxH, UiMetrics.MenuRadius, SystemTheme.SurfaceElevated, AlienRed);
+                ModernFontAtlas.DrawTextCentered(canvas, "GAME OVER!", boxX + 6, boxY + 14, boxW - 12, ModernFontSize.Body, AlienRed, SystemTheme.SurfaceElevated);
+                ModernFontAtlas.DrawTextCentered(canvas, "SCORE: " + score, boxX + 6, boxY + 38, boxW - 12, ModernFontSize.Small, SystemTheme.PrimaryText, SystemTheme.SurfaceElevated);
+                ModernFontAtlas.DrawTextCentered(canvas, "Click or press [R] to replay", boxX + 6, boxY + 60, boxW - 12, ModernFontSize.Small, SystemTheme.MutedText, SystemTheme.SurfaceElevated);
             }
             else if (gameState == 1) // Wave Cleared
             {
-                int boxW = 220;
-                int boxH = 65;
+                int boxW = 236;
+                int boxH = 68;
                 int boxX = contentX + (contentWidth - boxW) / 2;
                 int boxY = boardY + 120;
 
-                canvas.DrawFilledRectangle(Color.FromArgb(14, 24, 18), boxX, boxY, boxW, boxH);
-                canvas.DrawRectangle(PlayerColor, boxX, boxY, boxW, boxH);
-                SmallTextRenderer.DrawCentered(canvas, "WAVE " + wave + " COMPLETED!", boxX, boxY + 18, boxW, PlayerColor);
-                SmallTextRenderer.DrawCentered(canvas, "Get ready for the next wave...", boxX, boxY + 40, boxW, TextColor);
+                UiPainter.Shadow(canvas, boxX, boxY, boxW, boxH, UiMetrics.MenuRadius);
+                UiPainter.RoundedPanel(canvas, boxX, boxY, boxW, boxH, UiMetrics.MenuRadius, SystemTheme.SurfaceElevated, PlayerColor);
+                ModernFontAtlas.DrawTextCentered(canvas, "WAVE " + wave + " COMPLETED!", boxX + 6, boxY + 14, boxW - 12, ModernFontSize.Body, PlayerColor, SystemTheme.SurfaceElevated);
+                ModernFontAtlas.DrawTextCentered(canvas, "Get ready for the next wave...", boxX + 6, boxY + 40, boxW - 12, ModernFontSize.Small, SystemTheme.PrimaryText, SystemTheme.SurfaceElevated);
             }
             else if (gameState == 3) // Paused
             {
-                int boxW = 180;
-                int boxH = 50;
+                int boxW = 188;
+                int boxH = 52;
                 int boxX = contentX + (contentWidth - boxW) / 2;
                 int boxY = boardY + 130;
 
-                canvas.DrawFilledRectangle(Color.FromArgb(20, 26, 36), boxX, boxY, boxW, boxH);
-                canvas.DrawRectangle(AccentColor, boxX, boxY, boxW, boxH);
-                SmallTextRenderer.DrawCentered(canvas, "PAUSED", boxX, boxY + 20, boxW, AccentColor);
+                UiPainter.Shadow(canvas, boxX, boxY, boxW, boxH, UiMetrics.MenuRadius);
+                UiPainter.RoundedPanel(canvas, boxX, boxY, boxW, boxH, UiMetrics.MenuRadius, SystemTheme.SurfaceElevated, SystemTheme.Accent);
+                ModernFontAtlas.DrawTextCentered(canvas, "PAUSED", boxX + 6, boxY + 18, boxW - 12, ModernFontSize.Body, SystemTheme.Accent, SystemTheme.SurfaceElevated);
             }
         }
 

@@ -254,11 +254,15 @@ namespace ZonderqOS.GUI.Apps
         {
             if (!Visible) return;
 
-            canvas.DrawFilledRectangle(Color.Black, X, Y, Width, Height);
-            canvas.DrawRectangle(Color.DimGray, X, Y, Width, Height);
+            Color bg = SystemTheme.ChartBackground;
+            Color panel = SystemTheme.PanelSurface;
+            Color fg = SystemTheme.PrimaryText;
+            Color accent = SystemTheme.Accent;
+
+            UiPainter.RoundedPanel(canvas, X, Y, Width, Height, UiMetrics.TileRadius, bg, SystemTheme.Border);
 
             int lineHeight = 32;
-            int visibleLines = Math.Max(1, (Height - 42) / lineHeight);
+            int visibleLines = Math.Max(1, (Height - 44) / lineHeight);
             int scroll = getScrollY();
             int cy = getCursorY();
             int cx = getCursorX();
@@ -268,30 +272,36 @@ namespace ZonderqOS.GUI.Apps
                 int index = scroll + i;
                 if (index >= lines.Count) break;
 
+                if (index == cy)
+                    canvas.DrawFilledRectangle(panel, X + 2, Y + 4 + i * lineHeight, Math.Max(1, Width - 4), lineHeight - 2);
+
                 string text = lines[index] ?? "";
                 int maxChars = Math.Max(1, (Width - 16) / 16);
                 if (text.Length > maxChars)
                     text = text.Substring(0, maxChars);
 
-                canvas.DrawString(text, font, Color.White, X + 8, Y + 6 + i * lineHeight);
+                canvas.DrawString(text, font, fg, X + 8, Y + 6 + i * lineHeight);
             }
 
             int cursorScreenY = cy - scroll;
             if (cursorScreenY >= 0 && cursorScreenY < visibleLines)
             {
                 int cursorScreenX = Math.Min(cx, Math.Max(0, (Width - 20) / 16));
-                canvas.DrawFilledRectangle(Color.LightGray,
+                canvas.DrawFilledRectangle(accent,
                     X + 8 + cursorScreenX * 16,
                     Y + 6 + cursorScreenY * lineHeight,
                     2,
-                    30);
+                    28);
             }
 
             string footer = string.IsNullOrEmpty(getStatus())
-                ? "F2 Save    F3/Esc Exit"
+                ? "F2 Save  |  F3 / Esc Exit"
                 : getStatus();
-            canvas.DrawFilledRectangle(Color.DimGray, X, Y + Height - 34, Width, 34);
-            canvas.DrawString(footer, font, Color.White, X + 8, Y + Height - 30);
+            UiPainter.RoundedPanel(canvas, X + 2, Y + Height - 32, Math.Max(1, Width - 4), 30,
+                UiMetrics.ButtonRadius, panel, SystemTheme.Border);
+            UiPainter.RoundedFill(canvas, X + 10, Y + Height - 21, 7, 7, 3, accent);
+            ModernFontAtlas.DrawTextClipped(canvas, footer, X + 24, Y + Height - 24,
+                Math.Max(40, Width - 36), ModernFontSize.Small, fg, panel);
         }
     }
 }

@@ -571,8 +571,7 @@ namespace ZonderqOS.GUI
                 canvas.DrawFilledRectangle(kindColor, cardX + 1, cy + 6, 3, CardHeight - 12);
                 if (cardWidth >= 94)
                 {
-                    UiPainter.RoundedFill(canvas, cardX + 12, cy + 13, 28, 28, 5, SystemTheme.IconPlate);
-                    IconManager.DrawScaled(canvas, KindIcon(entry.Kind), cardX + 14, cy + 15, 24, 24);
+                    IconManager.DrawBadge(canvas, KindIcon(entry.Kind), cardX + 12, cy + 13, 28, 7);
                 }
 
                 Color titleColor = unread ? Text : SystemTheme.SecondaryText;
@@ -713,8 +712,7 @@ namespace ZonderqOS.GUI
             bool showIcon = width >= 120 && height >= 42;
             if (showIcon)
             {
-                UiPainter.RoundedFill(canvas, x + 10, y + 12, 24, 24, 4, SystemTheme.IconPlate);
-                IconManager.DrawScaled(canvas, KindIcon(entry.Kind), x + 12, y + 14, 20, 20);
+                IconManager.DrawBadge(canvas, KindIcon(entry.Kind), x + 10, y + 12, 24, 6);
             }
 
             int textX = showIcon ? x + 42 : x + 10;
