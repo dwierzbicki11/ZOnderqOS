@@ -294,21 +294,20 @@ namespace ZonderqOS.GUI.Apps
             int x = Window.X + 18;
             int y = Window.Y + 49;
             int width = Window.Width - 36;
-            UiPainter.Card(canvas, x, y, width, 54);
-            canvas.DrawFilledRectangle(SystemTheme.Accent, x, y, 4, 54);
-            IconManager.DrawScaled(canvas, IconType.DiskManager, x + 15, y + 13, 28, 28);
-            SmallTextRenderer.Draw(canvas, "DISK MANAGER", x + 55, y + 13, Text);
-            SmallTextRenderer.Draw(canvas, "F5 REFRESH  |  ARROWS SELECT  |  ENTER/M MOUNT", x + 55, y + 32, Muted);
+            UiPainter.RoundedPanel(canvas, x, y, width, 54, UiMetrics.TileRadius, Panel, Border);
+            canvas.DrawFilledRectangle(SystemTheme.Accent, x + 12, y + 1, Math.Max(8, width - 24), 2);
+            IconManager.DrawBadge(canvas, IconType.DiskManager, x + 14, y + 11, 32, 8);
+            UiTypography.Subheading(canvas, "Disk Manager", x + 56, y + 8, 220, Text, Panel);
+            ModernFontAtlas.DrawTextClipped(canvas, "F5 Refresh  |  Arrows Select  |  Enter/M Mount",
+                x + 56, y + 30, Math.Max(80, width - 340), ModernFontSize.Small, Muted, Panel);
 
-            if (Window.Width >= 1000)
+            if (Window.Width >= 960)
             {
-                int countX = x + width - 250;
-                SmallTextRenderer.Draw(canvas, "DISKS", countX, y + 15, Muted);
-                SmallTextRenderer.DrawUInt(canvas, (ulong)deviceCount, countX + 49, y + 15, Text);
-                SmallTextRenderer.Draw(canvas, "PART", countX + 90, y + 15, Muted);
-                SmallTextRenderer.DrawUInt(canvas, (ulong)partitionCount, countX + 132, y + 15, Text);
-                SmallTextRenderer.Draw(canvas, "VFS", countX + 174, y + 15, Muted);
-                SmallTextRenderer.DrawUInt(canvas, (ulong)mountCount, countX + 205, y + 15, Text);
+                int pillY = y + 13;
+                int rightX = x + width - 14;
+                UiControls.DrawStatusPill(canvas, rightX - 80, pillY, 80, 28, "VFS " + mountCount, Good);
+                UiControls.DrawStatusPill(canvas, rightX - 172, pillY, 84, 28, "PART " + partitionCount, SystemTheme.Accent);
+                UiControls.DrawStatusPill(canvas, rightX - 266, pillY, 86, 28, "DISKS " + deviceCount, SystemTheme.Warning);
             }
         }
 
@@ -325,13 +324,7 @@ namespace ZonderqOS.GUI.Apps
                 int tx = x + i * (tabWidth + gap);
                 bool selected = tab == i;
                 bool hover = hoveredTab == i;
-                Color bg = selected ? PanelSelected : hover ? PanelHover : Panel;
-                UiPainter.RoundedPanel(canvas, tx, y, tabWidth, 38, UiMetrics.ButtonRadius,
-                    bg, selected || hover ? SystemTheme.AccentBorder : Border);
-                if (selected)
-                    canvas.DrawFilledRectangle(SystemTheme.Accent, tx, y + 35, tabWidth, 3);
-                SmallTextRenderer.DrawCentered(canvas, TabLabels[i], tx + 5, y + 16, tabWidth - 10,
-                    selected ? Text : Muted);
+                UiControls.DrawTabPill(canvas, tx, y, tabWidth, 38, TabLabels[i], selected, hover);
             }
         }
 
@@ -539,13 +532,14 @@ namespace ZonderqOS.GUI.Apps
             IconType icon, Color color)
         {
             bool hover = hoveredAction == index;
+            Color bg = hover ? PanelHover : Panel;
             UiPainter.RoundedPanel(canvas, x, y, width, 48, UiMetrics.ButtonRadius,
-                hover ? PanelHover : Panel, hover ? SystemTheme.AccentBorder : Border);
+                bg, hover ? SystemTheme.AccentBorder : Border);
             if (hover)
-                canvas.DrawFilledRectangle(SystemTheme.Accent, x, y, width, 2);
-            IconManager.DrawScaled(canvas, icon, x + 13, y + 13, 22, 22);
-            SmallTextRenderer.Draw(canvas, label, x + 46, y + 14, color);
-            SmallTextRenderer.DrawClipped(canvas, hint, x + width - 150, y + 29, 135, Muted);
+                canvas.DrawFilledRectangle(SystemTheme.Accent, x + 8, y + 1, Math.Max(4, width - 16), 2);
+            IconManager.DrawBadge(canvas, icon, x + 11, y + 10, 28, 7);
+            ModernFontAtlas.DrawTextClipped(canvas, label, x + 46, y + 9, Math.Max(40, width - 54), ModernFontSize.Small, color, bg);
+            ModernFontAtlas.DrawTextClipped(canvas, hint, x + 46, y + 26, Math.Max(40, width - 54), ModernFontSize.Small, Muted, bg);
         }
 
         private void RenderStatus(Canvas canvas)
@@ -553,10 +547,11 @@ namespace ZonderqOS.GUI.Apps
             int x = Window.X + 18;
             int y = Window.Y + Window.Height - 43;
             int width = Window.Width - 36;
-            UiPainter.RoundedPanel(canvas, x, y, width, 26, UiMetrics.TileRadius,
+            UiPainter.RoundedPanel(canvas, x, y, width, 26, UiMetrics.ButtonRadius,
                 SystemTheme.SurfaceElevated, Border);
-            canvas.DrawFilledRectangle(statusColor, x + 9, y + 10, 5, 5);
-            SmallTextRenderer.DrawClipped(canvas, statusMessage, x + 24, y + 10, width - 34, statusColor);
+            UiPainter.RoundedFill(canvas, x + 9, y + 9, 8, 8, 4, statusColor);
+            ModernFontAtlas.DrawTextClipped(canvas, statusMessage, x + 24, y + 6, width - 34,
+                ModernFontSize.Small, statusColor, SystemTheme.SurfaceElevated);
         }
 
         private void UpdateHover(int mouseX, int mouseY)

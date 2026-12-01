@@ -351,10 +351,10 @@ namespace ZonderqOS.GUI.Apps
             int tabH = 26;
             int tabGap = 6;
 
-            DrawTab(canvas, "🛡 PROTECTION STATUS", wx + 12, tabY, tabW, tabH, activeTab == 0);
-            DrawTab(canvas, "🔍 INTEGRITY", wx + 12 + (tabW + tabGap), tabY, tabW, tabH, activeTab == 1);
-            DrawTab(canvas, "🧱 FIREWALL", wx + 12 + (tabW + tabGap) * 2, tabY, tabW, tabH, activeTab == 2);
-            DrawTab(canvas, "📜 AUDIT LOG", wx + 12 + (tabW + tabGap) * 3, tabY, tabW, tabH, activeTab == 3);
+            DrawTab(canvas, "Protection", wx + 12, tabY, tabW, tabH, activeTab == 0);
+            DrawTab(canvas, "Integrity", wx + 12 + (tabW + tabGap), tabY, tabW, tabH, activeTab == 1);
+            DrawTab(canvas, "Firewall", wx + 12 + (tabW + tabGap) * 2, tabY, tabW, tabH, activeTab == 2);
+            DrawTab(canvas, "Audit Log", wx + 12 + (tabW + tabGap) * 3, tabY, tabW, tabH, activeTab == 3);
 
             canvas.DrawLine(Border, wx + 10, tabY + tabH + 6, wx + ww - 10, tabY + tabH + 6);
 
@@ -368,12 +368,7 @@ namespace ZonderqOS.GUI.Apps
 
         private void DrawTab(Canvas canvas, string title, int x, int y, int w, int h, bool selected)
         {
-            Color bg = selected ? PanelHover : Panel;
-            Color text = selected ? AccentColor : MutedColor;
-            Color border = selected ? AccentColor : Border;
-
-            UiPainter.RoundedPanel(canvas, x, y, w, h, 4, bg, border);
-            SmallTextRenderer.DrawCentered(canvas, title, x, y + 8, w, text);
+            UiControls.DrawTabPill(canvas, x, y, w, h, title, selected, false);
         }
 
         // =========================================================================

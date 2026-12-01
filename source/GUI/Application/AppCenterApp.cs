@@ -216,17 +216,17 @@ namespace ZonderqOS.GUI.Apps
             int x = Window.X + 18;
             int y = Window.Y + 49;
             int width = Window.Width - 36;
-            canvas.DrawFilledRectangle(Header, x, y, width, 54);
-            canvas.DrawRectangle(Border, x, y, width, 54);
-            canvas.DrawFilledRectangle(SystemTheme.Accent, x, y, 4, 54);
-            IconManager.DrawScaled(canvas, IconType.AppCenter, x + 15, y + 13, 28, 28);
-            SmallTextRenderer.Draw(canvas, "APP CENTER", x + 55, y + 13, Text);
-            SmallTextRenderer.Draw(canvas, "LOCAL CATALOG OF ZONDERQOS APPLICATIONS", x + 55, y + 32, Muted);
+            UiPainter.RoundedPanel(canvas, x, y, width, 54, UiMetrics.TileRadius, Header, Border);
+            canvas.DrawFilledRectangle(SystemTheme.Accent, x + 12, y + 1, Math.Max(8, width - 24), 2);
+            IconManager.DrawBadge(canvas, IconType.AppCenter, x + 14, y + 11, 32, 8);
+            UiTypography.Subheading(canvas, "App Center", x + 56, y + 8, 220, Text, Header);
+            ModernFontAtlas.DrawTextClipped(canvas, "Local catalog of ZOnderqOS applications",
+                x + 56, y + 30, Math.Max(80, width - 260), ModernFontSize.Small, Muted, Header);
 
             if (Window.Width >= 950)
             {
-                SmallTextRenderer.Draw(canvas, "INSTALLED", x + width - 190, y + 14, Muted);
-                SmallTextRenderer.DrawUInt(canvas, (ulong)registry.AppCenterCount, x + width - 70, y + 14, Text);
+                UiControls.DrawStatusPill(canvas, x + width - 154, y + 13, 140, 28,
+                    "Installed: " + registry.AppCenterCount, SystemTheme.Accent);
             }
         }
 
@@ -243,14 +243,7 @@ namespace ZonderqOS.GUI.Apps
                 int tx = x + i * (tabWidth + gap);
                 bool selected = category == i;
                 bool hovered = hoveredTab == i;
-                canvas.DrawFilledRectangle(selected ? PanelSelected : hovered ? PanelHover : Panel,
-                    tx, y, tabWidth, 37);
-                canvas.DrawRectangle(selected || hovered ? SystemTheme.AccentBorder : Border,
-                    tx, y, tabWidth, 37);
-                if (selected)
-                    canvas.DrawFilledRectangle(SystemTheme.Accent, tx, y + 34, tabWidth, 3);
-                SmallTextRenderer.DrawCentered(canvas, CategoryLabels[i], tx + 4, y + 15,
-                    tabWidth - 8, selected ? Text : Muted);
+                UiControls.DrawTabPill(canvas, tx, y, tabWidth, 37, CategoryLabels[i], selected, hovered);
             }
         }
 
@@ -259,22 +252,23 @@ namespace ZonderqOS.GUI.Apps
             int x = Window.X + 18;
             int y = Window.Y + 157;
             int width = Window.Width - 36;
-            canvas.DrawFilledRectangle(Header, x, y, width, 39);
-            canvas.DrawRectangle(string.IsNullOrEmpty(searchText) ? Border : SystemTheme.AccentBorder,
-                x, y, width, 39);
-            IconManager.DrawScaled(canvas, IconType.Search, x + 11, y + 9, 20, 20);
-            SmallTextRenderer.Draw(canvas, "SEARCH", x + 41, y + 17, Muted);
+            Color inputBg = SystemTheme.InputBackground;
+            UiPainter.RoundedPanel(canvas, x, y, width, 39, UiMetrics.ButtonRadius, inputBg,
+                string.IsNullOrEmpty(searchText) ? Border : SystemTheme.AccentBorder);
+            IconManager.DrawTinted(canvas, IconType.Search, x + 11, y + 10, 18, 18,
+                string.IsNullOrEmpty(searchText) ? Muted : SystemTheme.Accent, inputBg);
 
             if (string.IsNullOrEmpty(searchText))
             {
-                SmallTextRenderer.Draw(canvas, "TYPE TO FILTER APPLICATIONS", x + 105, y + 17, Muted);
+                ModernFontAtlas.DrawTextClipped(canvas, "Type to filter applications...", x + 38, y + 12,
+                    Math.Max(40, width - 160), ModernFontSize.Body, Muted, inputBg);
             }
             else
             {
-                SmallTextRenderer.DrawClipped(canvas, searchText, x + 105, y + 17,
-                    Math.Max(40, width - 185), Text);
-                int caretX = x + 105 + Math.Min(SmallTextRenderer.Width(searchText) + 5, width - 120);
-                canvas.DrawFilledRectangle(SystemTheme.Accent, caretX, y + 12, 1, 15);
+                ModernFontAtlas.DrawTextClipped(canvas, searchText, x + 38, y + 12,
+                    Math.Max(40, width - 160), ModernFontSize.Body, Text, inputBg);
+                int caretX = x + 38 + Math.Min(ModernFontAtlas.MeasureWidth(searchText, ModernFontSize.Body) + 4, width - 150);
+                canvas.DrawFilledRectangle(SystemTheme.Accent, caretX, y + 11, 2, 16);
             }
 
             SmallTextRenderer.Draw(canvas, "RESULTS", x + width - 100, y + 17, Muted);

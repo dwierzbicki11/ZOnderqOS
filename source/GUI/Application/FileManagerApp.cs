@@ -3090,40 +3090,41 @@ namespace ZonderqOS.GUI.Apps
                 }
 
                 bool active = IsEntryActive(entry);
+                Color rowBg = active ? SystemTheme.SurfaceSelected : SidebarBackground;
                 if (active)
                 {
-                    canvas.DrawFilledRectangle(Color.FromArgb(37, 62, 83), x + 4, itemY + 1, width - 8, rowHeight - 2);
-                    canvas.DrawFilledRectangle(Accent, x + 4, itemY + 1, 3, rowHeight - 2);
+                    UiPainter.RoundedPanel(canvas, x + 5, itemY + 2, width - 10, rowHeight - 4,
+                        UiMetrics.ButtonRadius, rowBg, SystemTheme.AccentBorder);
+                    UiPainter.RoundedFill(canvas, x + 7, itemY + 8, 3, rowHeight - 16, 1, Accent);
                 }
 
-                int iconY = itemY + 8;
-                canvas.DrawFilledRectangle(Color.FromArgb(31, 38, 45), x + 10, iconY - 3, 26, 26);
-                IconManager.DrawScaled(canvas, entry.Icon, x + 14, iconY + 1, 18, 18);
+                int iconY = itemY + 6;
+                IconManager.DrawBadge(canvas, entry.Icon, x + 13, iconY, 24, 6);
 
                 int actionReserve = entry.IsVolume && entry.PartitionIndex > 0 ? 30 : 0;
                 // At 96-139px the icon and volume M/U control remain
                 // available; text would overlap the mount control.
                 if (width >= 140)
                 {
-                    SmallTextRenderer.DrawClipped(canvas, entry.Label, x + 44, itemY + 8,
-                        Math.Max(20, width - 52 - actionReserve), active ? Color.WhiteSmoke : MainText);
-                    SmallTextRenderer.DrawClipped(canvas, entry.Detail, x + 44, itemY + 21,
-                        Math.Max(20, width - 52 - actionReserve), active ? Color.FromArgb(143, 190, 226) : SecondaryText);
+                    ModernFontAtlas.DrawTextClipped(canvas, entry.Label, x + 44, itemY + 5,
+                        Math.Max(20, width - 52 - actionReserve), ModernFontSize.Small,
+                        active ? MainText : SystemTheme.SecondaryText, rowBg);
+                    SmallTextRenderer.DrawClipped(canvas, entry.Detail, x + 44, itemY + 22,
+                        Math.Max(20, width - 52 - actionReserve), active ? Accent : SecondaryText);
                 }
 
                 if (entry.IsVolume && entry.PartitionIndex > 0)
                 {
                     int actionX = x + width - 27;
                     Color actionBackground = entry.IsMounted
-                        ? Color.FromArgb(69, 48, 52)
-                        : Color.FromArgb(35, 64, 87);
+                        ? (SystemTheme.IsLightTheme ? Color.FromArgb(248, 224, 228) : Color.FromArgb(72, 36, 42))
+                        : SystemTheme.AccentSoft;
                     Color actionBorder = entry.IsMounted
-                        ? Color.FromArgb(121, 70, 76)
-                        : Color.FromArgb(67, 126, 171);
-                    canvas.DrawFilledRectangle(actionBackground, actionX, itemY + 7, 20, 22);
-                    canvas.DrawRectangle(actionBorder, actionX, itemY + 7, 20, 22);
+                        ? SystemTheme.Error
+                        : SystemTheme.AccentBorder;
+                    UiPainter.RoundedPanel(canvas, actionX, itemY + 7, 20, 22, 5, actionBackground, actionBorder);
                     SmallTextRenderer.DrawCentered(canvas, entry.IsMounted ? "U" : "M",
-                        actionX, itemY + 15, 20, Color.WhiteSmoke);
+                        actionX, itemY + 15, 20, entry.IsMounted ? SystemTheme.Error : MainText);
                 }
 
                 itemY += rowHeight;
@@ -3229,18 +3230,17 @@ namespace ZonderqOS.GUI.Apps
                 }
                 else
                 {
-                    int iconX = tileX + (tileWidth - iconSize) / 2;
-                    UiPainter.RoundedFill(canvas, iconX - 5, tileY + 3, iconSize + 10,
-                        iconSize + 8, UiMetrics.TileRadius, SystemTheme.IconPlate);
-                    IconManager.DrawScaled(canvas, ResolveEntryIcon(entry),
-                        iconX, tileY + 7, iconSize, iconSize);
+                    int badgeSize = 46;
+                    int iconX = tileX + (tileWidth - badgeSize) / 2;
+                    IconManager.DrawBadge(canvas, ResolveEntryIcon(entry),
+                        iconX, tileY + 6, badgeSize, 12);
 
                     DrawWrappedName(canvas, entry.Name ?? "",
                         tileX + (tileWidth - labelWidth) / 2,
-                        tileY + iconSize + 15,
+                        tileY + badgeSize + 13,
                         labelWidth,
                         labelHeight,
-                        index == app.SelectedIndex ? Color.WhiteSmoke : MainText);
+                        index == app.SelectedIndex ? MainText : SystemTheme.SecondaryText);
                 }
             }
         }
@@ -3298,9 +3298,10 @@ namespace ZonderqOS.GUI.Apps
         private void ToolbarButton(Canvas canvas, IconType type, int offset)
         {
             int buttonX = X + offset;
+            Color bg = SystemTheme.ButtonBackground;
             UiPainter.RoundedPanel(canvas, buttonX, Y + 7, 36, 30,
-                UiMetrics.TileRadius, UiPalette.SurfaceRaised, UiPalette.Border);
-            IconManager.Draw(canvas, type, buttonX + 9, Y + 11, Color.WhiteSmoke);
+                UiMetrics.ButtonRadius, bg, UiPalette.Border);
+            IconManager.DrawTinted(canvas, type, buttonX + 9, Y + 13, 18, 18, MainText, bg);
         }
 
         private void Menu(Canvas canvas)

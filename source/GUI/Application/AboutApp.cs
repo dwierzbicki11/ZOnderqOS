@@ -53,8 +53,7 @@ namespace ZonderqOS.GUI.Apps
 
             if (width >= 110 && height >= 64)
             {
-                UiPainter.RoundedFill(canvas, x + 16, y + 16, 48, 48, 8, SystemTheme.IconPlate);
-                IconManager.DrawScaled(canvas, IconType.Start, x + 19, y + 19, 42, 42);
+                UiControls.DrawZonderqEmblem(canvas, x + 16, y + 16, 48, true);
                 UiTypography.DisplayHeading(canvas, cachedTitleLine, x + 78, y + 14,
                     System.Math.Max(1, width - 94), SystemTheme.PrimaryText, cardBg);
                 UiTypography.Caption(canvas, cachedKernelLine,
@@ -66,7 +65,7 @@ namespace ZonderqOS.GUI.Apps
             if (height >= 115)
                 UiTypography.Body(canvas, cachedBuildLine, x + 18, y + 94, System.Math.Max(1, width - 36), SystemTheme.PrimaryText, cardBg);
             if (height >= 148)
-                UiTypography.Body(canvas, "Desktop: ZonderqOS Design System 2.0 (Noto Sans AA, 8 Themes)",
+                UiTypography.Body(canvas, "Desktop: ZonderqOS Desktop V3 (Plasma/Fluent Native UI, 8 Themes)",
                     x + 18, y + 124, System.Math.Max(1, width - 36), SystemTheme.SecondaryText, cardBg);
             if (height >= 180)
                 UiTypography.Caption(canvas, "Author: Zonderq  |  Repository: dwierzbicki11/ZOnderqOS",

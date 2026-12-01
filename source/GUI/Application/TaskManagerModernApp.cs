@@ -1756,8 +1756,7 @@ namespace ZonderqOS.GUI.Apps
             canvas.DrawLine(Border, X + paintedWidth, Y + 1, X + paintedWidth, Y + Height - 2);
             if (Width < SidebarWidth || Height < 36)
                 return;
-            UiPainter.RoundedFill(canvas, X + 14, Y + 14, 24, 24, 5, SystemTheme.IconPlate);
-            IconManager.DrawScaled(canvas, IconType.Settings, X + 16, Y + 16, 20, 20);
+            IconManager.DrawBadge(canvas, IconType.Settings, X + 14, Y + 14, 24, 6);
             ModernFontAtlas.DrawTextClipped(canvas, "Task Manager", X + 44, Y + 18, SidebarWidth - 52,
                 ModernFontSize.Body, Text, Sidebar);
             DrawNav(canvas, 0, "Processes", IconType.FileManager);
@@ -1795,8 +1794,7 @@ namespace ZonderqOS.GUI.Apps
                 UiPainter.RoundedPanel(canvas, compactX, compactY, 76, 32, UiMetrics.TileRadius, cBg, compactActive ? SystemTheme.AccentBorder : Sidebar);
                 if (compactActive)
                     canvas.DrawFilledRectangle(Accent, compactX, compactY + 5, 3, 22);
-                UiPainter.RoundedFill(canvas, compactX + 5, compactY + 5, 22, 22, 4, SystemTheme.IconPlate);
-                IconManager.DrawScaled(canvas, icon, compactX + 7, compactY + 7, 18, 18);
+                IconManager.DrawBadge(canvas, icon, compactX + 5, compactY + 5, 22, 5);
                 string compactLabel = page == 0 ? "Proc" : page == 1 ? "Perf" :
                     page == 2 ? "Det" : "Svc";
                 ModernFontAtlas.DrawTextClipped(canvas, compactLabel,
@@ -1813,8 +1811,7 @@ namespace ZonderqOS.GUI.Apps
                     UiMetrics.TileRadius, navBg, SystemTheme.AccentBorder);
                 canvas.DrawFilledRectangle(Accent, X + 8, y + 8, 3, NavHeight - 16);
             }
-            UiPainter.RoundedFill(canvas, X + 17, y + 10, 22, 22, 4, SystemTheme.IconPlate);
-            IconManager.DrawScaled(canvas, icon, X + 19, y + 12, 18, 18);
+            IconManager.DrawBadge(canvas, icon, X + 17, y + 10, 22, 5);
             ModernFontAtlas.DrawTextClipped(canvas, label, X + 46, y + 13, SidebarWidth - 56,
                 ModernFontSize.Small, active ? Text : SystemTheme.SecondaryText, navBg);
         }
@@ -1870,15 +1867,13 @@ namespace ZonderqOS.GUI.Apps
                 : SystemTheme.ButtonBackground;
             Color border = !enabled ? Border : danger ? SystemTheme.Error : Border;
             UiPainter.RoundedPanel(canvas, x, y, width, 30, UiMetrics.TileRadius, bg, border);
+            Color fg = !enabled ? Muted : danger ? SystemTheme.Error : Text;
             if (width < 40)
             {
-                UiPainter.RoundedFill(canvas, x + (width - 20) / 2, y + 5, 20, 20, 3, SystemTheme.IconPlate);
-                IconManager.DrawScaled(canvas, icon, x + (width - 16) / 2, y + 7, 16, 16);
+                IconManager.DrawTinted(canvas, icon, x + (width - 16) / 2, y + 7, 16, 16, fg, bg);
                 return;
             }
-            UiPainter.RoundedFill(canvas, x + 5, y + 5, 20, 20, 3, SystemTheme.IconPlate);
-            IconManager.DrawScaled(canvas, icon, x + 7, y + 7, 16, 16);
-            Color fg = !enabled ? Muted : danger ? SystemTheme.Error : Text;
+            IconManager.DrawTinted(canvas, icon, x + 7, y + 7, 16, 16, fg, bg);
             ModernFontAtlas.DrawTextClipped(canvas, label, x + 28, y + 8, width - 32, ModernFontSize.Small, fg, bg);
         }
 
@@ -1990,8 +1985,7 @@ namespace ZonderqOS.GUI.Apps
                 }
                 else
                 {
-                    UiPainter.RoundedFill(canvas, x + 6, y + 7, 22, 22, 4, SystemTheme.IconPlate);
-                    IconManager.DrawScaled(canvas, row.IsKernel ? IconType.Settings : IconType.File, x + 8, y + 9, 18, 18);
+                    IconManager.DrawBadge(canvas, row.IsKernel ? IconType.Settings : IconType.File, x + 6, y + 7, 22, 5);
                     nameOffset = 34;
                 }
 
@@ -2010,8 +2004,7 @@ namespace ZonderqOS.GUI.Apps
             }
             else
             {
-                UiPainter.RoundedFill(canvas, x + 10, y + 7, 22, 22, 4, SystemTheme.IconPlate);
-                IconManager.DrawScaled(canvas, row.IsKernel ? IconType.Settings : IconType.File, x + 12, y + 9, 18, 18);
+                IconManager.DrawBadge(canvas, row.IsKernel ? IconType.Settings : IconType.File, x + 10, y + 7, 22, 5);
                 ModernFontAtlas.DrawTextClipped(canvas, row.Name, x + 40, y + 4, Math.Max(80, width - 410), ModernFontSize.Body, Text, rowBg);
                 ModernFontAtlas.DrawTextClipped(canvas, row.IsKernel ? "Kernel" : "Application", x + 40, y + 20, 120, ModernFontSize.Small, Muted, rowBg);
             }

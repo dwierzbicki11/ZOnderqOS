@@ -574,15 +574,15 @@ namespace ZonderqOS.GUI.Apps
                     bool sel = i == selectedInterfaceIndex;
                     Color bg = sel ? SystemTheme.SurfaceSelected : Panel;
                     Color edge = sel ? Accent : Border;
-                    UiPainter.RoundedPanel(canvas, sideX + 8, itemY, sideW - 16, 66, 6, bg, edge);
+                    UiPainter.RoundedPanel(canvas, sideX + 8, itemY, sideW - 16, 66, UiMetrics.TileRadius, bg, edge);
                     if (sel)
-                        canvas.DrawFilledRectangle(Accent, sideX + 8, itemY + 6, 3, 54);
+                        UiPainter.RoundedFill(canvas, sideX + 10, itemY + 8, 3, 50, 1, Accent);
 
                     Color badgeCol = !d.DriverSupported ? Warn
                         : (d.Ready && d.LinkUp && d.IpAddress != "0.0.0.0" ? Good : Danger);
-                    canvas.DrawFilledRectangle(badgeCol, sideX + 16, itemY + 12, 6, 6);
-                    SmallTextRenderer.DrawClipped(canvas, d.Name + " (" + d.PciAddress + ")", sideX + 28, itemY + 9, sideW - 44, TextColor);
-                    SmallTextRenderer.DrawClipped(canvas, d.HardwareModel, sideX + 16, itemY + 27, sideW - 32, Muted);
+                    UiPainter.RoundedFill(canvas, sideX + 16, itemY + 11, 7, 7, 3, badgeCol);
+                    ModernFontAtlas.DrawTextClipped(canvas, d.Name + " (" + d.PciAddress + ")", sideX + 28, itemY + 8, sideW - 44, ModernFontSize.Small, TextColor, bg);
+                    SmallTextRenderer.DrawClipped(canvas, d.HardwareModel, sideX + 16, itemY + 28, sideW - 32, Muted);
                     SmallTextRenderer.DrawClipped(canvas, d.StatusLabel, sideX + 16, itemY + 45, sideW - 32, badgeCol);
                     itemY += 72;
                 }

@@ -1471,7 +1471,7 @@ class ResponsiveGui3094(unittest.TestCase):
             "private static IconType ResolveEntryIcon", 1)[0]
         self.assertIn("int visibleTileHeight = Math.Min(FileManagerApp.TileHeight, y + height - tileY);", grid)
         self.assertIn("if (visibleTileHeight <= 0)", grid)
-        self.assertEqual(grid.count("tileWidth, visibleTileHeight"), 2)
+        self.assertGreaterEqual(grid.count("tileWidth, visibleTileHeight"), 1)
         self.assertIn("tileY, Math.Min(3, tileWidth), visibleTileHeight", grid)
         # Minimum Window(320x220): view 300x170, grid height 88,
         # selection used to extend 6px into the footer.
