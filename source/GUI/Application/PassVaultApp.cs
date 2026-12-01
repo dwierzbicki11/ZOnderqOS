@@ -25,51 +25,46 @@ namespace ZonderqOS.GUI.Apps
         private static Color YellowColor => SystemTheme.Warning;
         private static Color GoldColor => SystemTheme.Warning;
 
-        private const string FallbackSalt = "ZONDERQ_VAULT_SECURE_SALT_2026";
         private const int InactivityTimeoutSeconds = 90;
         private const int ClipboardTimeoutSeconds = 20;
 
-        private string vaultSalt = "";
-        private string vaultHeaderVersion = "";
-
-        private struct VaultEntry
+        private enum VaultMode
         {
-            public string Title;
-            public string Username;
-            public string Password;
-            public string Category;
-            public string Notes;
+            Locked,
+            SetupNew,
+            SetupConfirm,
+            Unlocked,
+            ChangeNew,
+            ChangeConfirm,
+            Unavailable
         }
 
-        private readonly List<VaultEntry> entries = new List<VaultEntry>(16);
+        private readonly List<PassVaultEntry> entries = new List<PassVaultEntry>(16);
         private int selectedIndex = 0;
-        private bool isUnlocked = false;
+        private VaultMode mode = VaultMode.Locked;
+        private bool isUnlocked => mode == VaultMode.Unlocked || mode == VaultMode.ChangeNew || mode == VaultMode.ChangeConfirm;
 
         private static readonly string[] DigitLabels = { "0", "1", "2", "3", "4", "5", "6", "7", "8", "9" };
-        private static readonly string[] PinMaskLabels =
-        {
-            "----", " * ", " * * ", " * * * ", " * * * * ",
-            " * * * * * ", " * * * * * * ", " * * * * * * * ", " * * * * * * * * "
-        };
+        private static readonly string[] SecretMaskLabels = BuildMaskLabels(PassVaultFormat.MaxSecretLength);
 
-        // PIN & Master Key state
-        private string pinInput = "";
-        private string unlockedPin = "";
-        private string masterPinHash = "";
+        // Secret state (never logged)
+        private string secretInput = "";
+        private string pendingNewSecret = "";
+        private string unlockedSecret = "";
+        private string vaultSalt = "";
         private int failedAttempts = 0;
         private long lockoutUntilTicks = 0;
         private long lastActivityTicks = 0;
         private long clipboardClearTicks = 0;
         private string lastCopiedPassword = "";
 
-        // PIN change mode
-        private bool isChangingPin = false;
-
         // Display state
         private bool showPassword = false;
-        private string statusMessage = "Enter PIN: 1234 to unlock vault";
+        private string statusMessage = "Enter your master password to unlock the vault.";
         private Color statusColor = AccentColor;
+        private string lockSubtitle = "Enter your master password or PIN";
         private readonly Action closeCallback;
+        private readonly IPassVaultFileSystem fileSystem = PassVaultDiskFileSystem.Instance;
 
         public PassVaultApp(int x, int y, Action onClose) : base("Password Vault")
         {
@@ -77,14 +72,12 @@ namespace ZonderqOS.GUI.Apps
             Window = new Window(x, y, 580, 420, "Password Vault - Encrypted Storage");
             Window.CloseAction = Close;
 
-            // Deferred vault metadata load (salt/hash initialized without exposing secrets)
             lastActivityTicks = Stopwatch.GetTimestamp();
 
-            // Load vault metadata or defer default creation until valid unlock
+            // Inspect the vault file only; nothing is created before the user confirms a password.
             LoadVault();
         }
 
-        private const int VaultPbkdfIterations = Crypto.PasswordHashIterations;
         private long lastRenderedLockoutSecond = -1;
         private string cachedLockoutBanner = string.Empty;
 
@@ -129,6 +122,19 @@ namespace ZonderqOS.GUI.Apps
             }
         }
 
+        private static string[] BuildMaskLabels(int max)
+        {
+            string[] labels = new string[max + 1];
+            labels[0] = "----";
+            var sb = new StringBuilder(max * 2);
+            for (int i = 1; i <= max; i++)
+            {
+                sb.Append('*');
+                labels[i] = sb.ToString();
+            }
+            return labels;
+        }
+
         private static string GetVaultOwner()
         {
             string user = SecurityContext.CurrentUser;
@@ -143,36 +149,32 @@ namespace ZonderqOS.GUI.Apps
                 : "/home/" + owner + "/.zonderq-vault.enc";
         }
 
-        private static string HashPinLegacy(string pin, string salt)
-        {
-            string effectiveSalt = string.IsNullOrEmpty(salt) ? FallbackSalt : salt;
-            return Crypto.ComputeSha256("VAULT_HASH:" + effectiveSalt + ":" + (pin ?? ""));
-        }
-
-        private static string HashPin(string pin, string salt)
-        {
-            string effectiveSalt = string.IsNullOrEmpty(salt) ? FallbackSalt : salt;
-            return Crypto.HashPasswordV2(pin ?? "", "VAULT_PIN:" + effectiveSalt, VaultPbkdfIterations)
-                   ?? HashPinLegacy(pin, salt);
-        }
-
         private void RegisterActivity()
         {
             lastActivityTicks = Stopwatch.GetTimestamp();
         }
 
+        private void ClearSecretInput()
+        {
+            secretInput = "";
+        }
+
         private void LockVault()
         {
-            isUnlocked = false;
-            pinInput = "";
-            unlockedPin = "";
+            bool vaultExists = mode != VaultMode.SetupNew && mode != VaultMode.SetupConfirm && mode != VaultMode.Unavailable;
+            ClearSecretInput();
+            pendingNewSecret = "";
+            unlockedSecret = "";
             showPassword = false;
             lastCopiedPassword = "";
             clipboardClearTicks = 0;
-            isChangingPin = false;
             entries.Clear();
-            statusMessage = "Vault locked. Enter master PIN.";
-            statusColor = MutedColor;
+            if (vaultExists)
+            {
+                mode = VaultMode.Locked;
+                statusMessage = "Vault locked. Enter your master password.";
+                statusColor = MutedColor;
+            }
         }
 
         private void UnlockVault()
@@ -186,530 +188,353 @@ namespace ZonderqOS.GUI.Apps
                 long remainSec = ((lockoutUntilTicks - now) + freq - 1) / freq;
                 statusMessage = "Locked after failed attempts. Wait " + remainSec + " s";
                 statusColor = RedColor;
-                pinInput = "";
+                ClearSecretInput();
                 return;
             }
 
-            string candidatePin = pinInput;
-            string effectiveSalt = string.IsNullOrEmpty(vaultSalt) ? FallbackSalt : vaultSalt;
-            // v2/v3 headers store the legacy SHA-256 PIN hash; only v4 uses PBKDF2.
-            string enteredHash = (vaultHeaderVersion == "ZONDERQ_VAULT_v3" || vaultHeaderVersion == "ZONDERQ_VAULT_v2")
-                ? HashPinLegacy(candidatePin, effectiveSalt)
-                : HashPin(candidatePin, effectiveSalt);
-            if (Crypto.FixedTimeEquals(enteredHash, masterPinHash))
+            if (secretInput.Length == 0)
             {
-                if (!DecryptVaultData(candidatePin))
-                {
-                    pinInput = "";
-                    return;
-                }
+                statusMessage = "Enter your master password first.";
+                statusColor = YellowColor;
+                return;
+            }
 
-                // Unlock only after PIN verification AND integrity verification succeed
-                isUnlocked = true;
-                failedAttempts = 0;
-                lockoutUntilTicks = 0;
-                unlockedPin = candidatePin;
-                statusMessage = "Vault unlocked successfully.";
-                statusColor = GreenColor;
-                RegisterActivity();
-                pinInput = "";
+            string candidatePin = secretInput;
+            ClearSecretInput();
+
+            // Version-aware verification, integrity check and decryption happen together.
+            if (!DecryptVaultData(candidatePin))
+                return;
+
+            // Unlock only after secret verification AND integrity verification succeed
+            mode = VaultMode.Unlocked;
+            failedAttempts = 0;
+            lockoutUntilTicks = 0;
+            unlockedSecret = candidatePin;
+            RegisterActivity();
+        }
+
+        private void RegisterFailedAttempt()
+        {
+            long now = Stopwatch.GetTimestamp();
+            long freq = Stopwatch.Frequency > 0 ? Stopwatch.Frequency : 1000000;
+            failedAttempts++;
+
+            if (failedAttempts >= 8)
+            {
+                lockoutUntilTicks = now + (freq * 60L);
+                SecurityLogger.LogEvent("CRITICAL", "Brute-force attack on PassVault! 8 incorrect password attempts.");
+                statusMessage = "ALERT: Brute-force attack detected! Locked for 60 seconds.";
+            }
+            else if (failedAttempts >= 5)
+            {
+                lockoutUntilTicks = now + (freq * 30L);
+                SecurityLogger.LogEvent("WARN", "Multiple incorrect password attempts in PassVault (5 attempts).");
+                statusMessage = "5 incorrect attempts! Vault locked for 30 seconds.";
+            }
+            else if (failedAttempts >= 3)
+            {
+                lockoutUntilTicks = now + (freq * 5L);
+                statusMessage = "3 incorrect attempts! Wait 5 seconds.";
             }
             else
             {
-                // Failed attempt
-                failedAttempts++;
-                pinInput = "";
-
-                if (failedAttempts >= 8)
-                {
-                    lockoutUntilTicks = now + (freq * 60L);
-                    SecurityLogger.LogEvent("CRITICAL", "Brute-force attack on PassVault! 8 incorrect PIN attempts.");
-                    statusMessage = "ALERT: Brute-force attack detected! Locked for 60 seconds.";
-                }
-                else if (failedAttempts >= 5)
-                {
-                    lockoutUntilTicks = now + (freq * 30L);
-                    SecurityLogger.LogEvent("WARN", "Multiple incorrect PIN attempts in PassVault (5 attempts).");
-                    statusMessage = "5 incorrect attempts! Vault locked for 30 seconds.";
-                }
-                else if (failedAttempts >= 3)
-                {
-                    lockoutUntilTicks = now + (freq * 5L);
-                    statusMessage = "3 incorrect attempts! Wait 5 seconds.";
-                }
-                else
-                {
-                    int remain = 3 - failedAttempts;
-                    statusMessage = "Incorrect PIN! Attempts remaining: " + remain;
-                }
-
-                statusColor = RedColor;
+                statusMessage = "Incorrect password! Attempts remaining: " + (3 - failedAttempts);
             }
+            statusColor = RedColor;
         }
 
         // =========================================================================
-        // ENCRYPTED STORAGE ENGINE
+        // ENCRYPTED STORAGE ENGINE (format and crash-safe persistence: PassVaultFormat.cs)
         // =========================================================================
         private void LoadVault()
         {
             entries.Clear();
             string vaultPath = GetVaultPath(out _);
-            if (!File.Exists(vaultPath))
-            {
-                vaultSalt = Crypto.GenerateSalt();
-                masterPinHash = HashPin("1234", vaultSalt);
-                return;
-            }
 
             try
             {
-                string[] lines = File.ReadAllLines(vaultPath);
-                string header = lines.Length > 0 ? lines[0].Trim() : "";
-                if (lines.Length >= 3 && (header == "ZONDERQ_VAULT_v4" || header == "ZONDERQ_VAULT_v3" || header == "ZONDERQ_VAULT_v2"))
+                if (PassVaultStore.RecoverInterruptedCommit(fileSystem, vaultPath, out string note) && note != null)
+                    SecurityLogger.LogEvent("WARN", "PassVault: " + note);
+
+                if (!fileSystem.Exists(vaultPath))
                 {
-                    vaultHeaderVersion = header;
-                    vaultSalt = lines[1].Trim();
-                    masterPinHash = lines[2].Trim();
+                    if (PassVaultStore.AnyVaultFileExists(fileSystem, vaultPath))
+                    {
+                        // Leftover .bak/.new that could not be recovered: never replace it with a new vault.
+                        mode = VaultMode.Unavailable;
+                        statusMessage = "Vault files are damaged. Nothing was overwritten.";
+                        statusColor = RedColor;
+                        lockSubtitle = "Vault unavailable";
+                        return;
+                    }
+
+                    mode = VaultMode.SetupNew;
+                    lockSubtitle = "Create a master password (" + PassVaultFormat.MinNewSecretLength + "+ characters)";
+                    statusMessage = "No vault yet. Type a new master password and press Enter.";
+                    statusColor = AccentColor;
+                    return;
                 }
-                else
+
+                string[] lines = fileSystem.ReadAllLines(vaultPath);
+                if (!PassVaultFormat.TryReadHeader(lines, out _))
                 {
-                    vaultSalt = Crypto.GenerateSalt();
-                    masterPinHash = "";
-                    statusMessage = "Vault file header is corrupted.";
+                    mode = VaultMode.Unavailable;
+                    lockSubtitle = "Vault unavailable";
+                    statusMessage = "Vault file header is corrupted. Nothing was overwritten.";
                     statusColor = RedColor;
+                    return;
                 }
+
+                mode = VaultMode.Locked;
+                lockSubtitle = "Enter your master password or PIN";
+                statusMessage = "Enter your master password to unlock the vault.";
+                statusColor = AccentColor;
             }
             catch (Exception ex)
             {
-                vaultSalt = Crypto.GenerateSalt();
-                masterPinHash = "";
-                SecurityLogger.LogEvent("WARN", "PassVault header load failed: " + ex.Message);
+                mode = VaultMode.Unavailable;
+                lockSubtitle = "Vault unavailable";
+                statusMessage = "Vault could not be read. Nothing was overwritten.";
+                statusColor = RedColor;
+                SecurityLogger.LogEvent("WARN", "PassVault header load failed: " + ex.GetType().Name);
             }
         }
 
         private bool DecryptVaultData(string pin)
         {
             string vaultPath = GetVaultPath(out _);
-            if (!File.Exists(vaultPath))
-            {
-                if (string.IsNullOrEmpty(vaultSalt))
-                    vaultSalt = Crypto.GenerateSalt();
-                masterPinHash = HashPin(pin, vaultSalt);
-                LoadDefaultEntries();
-                SaveEncryptedVault(pin);
-                return true;
-            }
-
             try
             {
-                string[] lines = File.ReadAllLines(vaultPath);
-                if (lines.Length == 0)
+                if (!fileSystem.Exists(vaultPath))
                 {
-                    statusMessage = "Invalid vault file format!";
+                    statusMessage = "Vault file is missing. Reopen Password Vault.";
                     statusColor = RedColor;
                     return false;
                 }
 
-                string version = lines[0].Trim();
-                if (version == "ZONDERQ_VAULT_v4")
+                string[] lines = fileSystem.ReadAllLines(vaultPath);
+                var loaded = new List<PassVaultEntry>(16);
+                PassVaultOpenStatus status = PassVaultFormat.Open(lines, pin, loaded, out string version, out string salt);
+                switch (status)
                 {
-                    if (lines.Length < 6)
-                    {
-                        statusMessage = "Invalid vault v4 file format!";
-                        statusColor = RedColor;
+                    case PassVaultOpenStatus.Success:
+                        break;
+                    case PassVaultOpenStatus.WrongSecret:
+                        RegisterFailedAttempt();
                         return false;
-                    }
-
-                    string salt = lines[1].Trim();
-                    string storedPinHash = lines[2].Trim();
-                    string storedHmac = lines[3].Trim();
-                    string nonce = lines[4].Trim();
-                    string cipherHex = lines[5].Trim();
-
-                    string expectedPinHash = HashPin(pin, salt);
-                    if (!Crypto.FixedTimeEquals(expectedPinHash, storedPinHash))
-                    {
-                        statusMessage = "Incorrect PIN!";
-                        statusColor = RedColor;
-                        return false;
-                    }
-
-                    string masterDerived = Crypto.HashPasswordV2(pin ?? "", "VAULT_MASTER:" + salt, VaultPbkdfIterations)
-                                           ?? expectedPinHash;
-                    string key = Crypto.ComputeSha256("KEY:" + masterDerived + ":" + salt);
-                    string macKey = Crypto.ComputeSha256("MAC:" + masterDerived + ":" + salt);
-                    string actualHmac = Crypto.ComputeHmacSha256(macKey, "v4:" + salt + ":" + storedPinHash + ":" + nonce + ":" + cipherHex);
-                    if (!Crypto.FixedTimeEquals(storedHmac, actualHmac))
-                    {
-                        entries.Clear();
+                    case PassVaultOpenStatus.IntegrityFailure:
                         statusMessage = "Vault integrity error: stored data was modified!";
                         statusColor = RedColor;
-                        SecurityLogger.LogEvent("CRITICAL", "PassVault HMAC-SHA256 verification failed! Database tampering detected.");
+                        SecurityLogger.LogEvent("CRITICAL", "PassVault integrity verification failed! Database tampering detected.");
                         return false;
-                    }
-
-                    if (!TryHexToBytes(cipherHex, out byte[] cipherBytes))
-                    {
-                        entries.Clear();
-                        statusMessage = "Vault ciphertext is corrupted!";
+                    case PassVaultOpenStatus.UnsupportedVersion:
+                        statusMessage = "Unsupported vault file version!";
                         statusColor = RedColor;
                         return false;
-                    }
-
-                    byte[] plainBytes = CipherTransformCtr(cipherBytes, key, nonce);
-                    string plainText = Encoding.UTF8.GetString(plainBytes);
-                    vaultSalt = salt;
-                    masterPinHash = storedPinHash;
-                    DeserializeEntries(plainText);
-                    return true;
+                    default:
+                        statusMessage = "Vault file is corrupted. Nothing was overwritten.";
+                        statusColor = RedColor;
+                        return false;
                 }
 
-                if (version == "ZONDERQ_VAULT_v3")
+                entries.Clear();
+                entries.AddRange(loaded);
+                selectedIndex = entries.Count == 0 ? 0 : Math.Min(selectedIndex, entries.Count - 1);
+                vaultSalt = salt;
+                statusMessage = "Vault unlocked successfully.";
+                statusColor = GreenColor;
+
+                if (version == PassVaultFormat.HeaderV2)
                 {
-                    if (lines.Length < 6)
-                    {
-                        statusMessage = "Invalid vault v3 file format!";
-                        statusColor = RedColor;
-                        return false;
-                    }
-
-                    string salt = lines[1].Trim();
-                    string storedPinHash = lines[2].Trim();
-                    string storedHmac = lines[3].Trim();
-                    string nonce = lines[4].Trim();
-                    string cipherHex = lines[5].Trim();
-
-                    string expectedPinHash = HashPinLegacy(pin, salt);
-                    if (!Crypto.FixedTimeEquals(expectedPinHash, storedPinHash))
-                    {
-                        statusMessage = "Incorrect PIN!";
-                        statusColor = RedColor;
-                        return false;
-                    }
-
-                    string key = Crypto.ComputeSha256("KEY:" + pin + ":" + salt);
-                    string macKey = Crypto.ComputeSha256("MAC:" + pin + ":" + salt);
-                    string actualHmac = Crypto.ComputeHmacSha256(macKey, "v3:" + salt + ":" + storedPinHash + ":" + nonce + ":" + cipherHex);
-                    if (!Crypto.FixedTimeEquals(storedHmac, actualHmac))
-                    {
-                        entries.Clear();
-                        statusMessage = "Vault integrity error: stored data was modified!";
-                        statusColor = RedColor;
-                        SecurityLogger.LogEvent("CRITICAL", "PassVault HMAC-SHA256 verification failed! Database tampering detected.");
-                        return false;
-                    }
-
-                    if (!TryHexToBytes(cipherHex, out byte[] cipherBytes))
-                    {
-                        entries.Clear();
-                        statusMessage = "Vault ciphertext is corrupted!";
-                        statusColor = RedColor;
-                        return false;
-                    }
-
-                    byte[] plainBytes = CipherTransformCtr(cipherBytes, key, nonce);
-                    string plainText = Encoding.UTF8.GetString(plainBytes);
-                    vaultSalt = salt;
-                    masterPinHash = storedPinHash;
-                    DeserializeEntries(plainText);
-                    return true;
+                    // Upgrade the weak v2 container. The v2 file stays in place unless the
+                    // v4 copy is written and verified first.
+                    if (SaveEncryptedVault(pin, salt))
+                        statusMessage = "Vault unlocked and upgraded to the current format.";
+                    else
+                        statusMessage = "Vault unlocked. Format upgrade failed; legacy file kept.";
                 }
-
-                if (version == "ZONDERQ_VAULT_v2")
-                {
-                    if (lines.Length < 5)
-                    {
-                        statusMessage = "Invalid vault v2 file format!";
-                        statusColor = RedColor;
-                        return false;
-                    }
-
-                    string salt = lines[1].Trim();
-                    string storedPinHash = lines[2].Trim();
-                    string storedHmac = lines[3].Trim();
-                    string cipherHex = lines[4].Trim();
-
-                    string expectedPinHash = HashPinLegacy(pin, salt);
-                    if (!Crypto.FixedTimeEquals(expectedPinHash, storedPinHash))
-                    {
-                        statusMessage = "Incorrect PIN!";
-                        statusColor = RedColor;
-                        return false;
-                    }
-
-                    string key = Crypto.ComputeSha256("KEY:" + pin + ":" + salt);
-                    string macKey = Crypto.ComputeSha256("MAC:" + pin + ":" + salt);
-                    string actualHmac = Crypto.ComputeSha256(cipherHex + macKey);
-                    if (!Crypto.FixedTimeEquals(storedHmac, actualHmac))
-                    {
-                        entries.Clear();
-                        statusMessage = "Vault integrity error: stored data was modified!";
-                        statusColor = RedColor;
-                        SecurityLogger.LogEvent("CRITICAL", "PassVault legacy v2 integrity verification failed!");
-                        return false;
-                    }
-
-                    if (!TryHexToBytes(cipherHex, out byte[] cipherBytes))
-                    {
-                        entries.Clear();
-                        statusMessage = "Vault ciphertext is corrupted!";
-                        statusColor = RedColor;
-                        return false;
-                    }
-
-                    byte[] plainBytes = LegacyCipherTransform(cipherBytes, key);
-                    string plainText = BytesToAscii(plainBytes);
-                    DeserializeEntries(plainText);
-
-                    // Upgrade legacy v2 database in-place to v3 (HMAC-SHA256 + SHA-256 CTR)
-                    vaultSalt = salt;
-                    masterPinHash = storedPinHash;
-                    SaveEncryptedVault(pin);
-                    return true;
-                }
-
-                statusMessage = "Unsupported vault file version!";
-                statusColor = RedColor;
-                return false;
+                return true;
             }
             catch (Exception ex)
             {
-                entries.Clear();
-                statusMessage = "Decryption error: " + ex.Message;
+                statusMessage = "Vault could not be decrypted. Nothing was overwritten.";
                 statusColor = RedColor;
+                SecurityLogger.LogEvent("WARN", "PassVault decrypt failed: " + ex.GetType().Name);
                 return false;
             }
         }
 
-        private void SaveEncryptedVault(string pin)
+        /// <summary>
+        /// Persists the current entries. Returns false (and sets an error status) when the
+        /// vault was not durably written; the previous vault file is then left in place.
+        /// </summary>
+        private bool SaveEncryptedVault(string pin, string salt)
         {
-            string tempPath = null;
-            string backupPath = null;
+            string vaultPath = GetVaultPath(out string owner);
+            string nonce = Crypto.GenerateSalt();
+            PassVaultSaveResult result = PassVaultStore.Save(fileSystem, vaultPath, entries, pin, salt, nonce);
+            if (!result.Succeeded)
+            {
+                statusMessage = result.Message;
+                statusColor = RedColor;
+                SecurityLogger.LogEvent("WARN", "PassVault save failed: " + result.Status);
+                return false;
+            }
+
             try
             {
-                string vaultPath = GetVaultPath(out string owner);
-                string dir = Path.GetDirectoryName(vaultPath);
-                if (!string.IsNullOrEmpty(dir))
-                    Directory.CreateDirectory(dir);
-
-                if (string.IsNullOrEmpty(vaultSalt))
-                    vaultSalt = Crypto.GenerateSalt();
-
-                string nonce = Crypto.GenerateSalt();
-                masterPinHash = HashPin(pin, vaultSalt);
-
-                string serialized = SerializeEntries();
-                byte[] plainBytes = Encoding.UTF8.GetBytes(serialized);
-
-                string masterDerived = Crypto.HashPasswordV2(pin ?? "", "VAULT_MASTER:" + vaultSalt, VaultPbkdfIterations)
-                                       ?? masterPinHash;
-                string key = Crypto.ComputeSha256("KEY:" + masterDerived + ":" + vaultSalt);
-                string macKey = Crypto.ComputeSha256("MAC:" + masterDerived + ":" + vaultSalt);
-
-                byte[] cipherBytes = CipherTransformCtr(plainBytes, key, nonce);
-                string cipherHex = BytesToHex(cipherBytes);
-                string hmacTag = Crypto.ComputeHmacSha256(macKey, "v4:" + vaultSalt + ":" + masterPinHash + ":" + nonce + ":" + cipherHex);
-
-                // Atomic write-then-rename so crash/power loss never corrupts the encrypted vault
-                tempPath = vaultPath + ".new";
-                backupPath = vaultPath + ".bak";
-                if (File.Exists(tempPath))
-                    File.Delete(tempPath);
-
-                using (var sw = new StreamWriter(tempPath, false))
-                {
-                    sw.WriteLine("ZONDERQ_VAULT_v4");
-                    sw.WriteLine(vaultSalt);
-                    sw.WriteLine(masterPinHash);
-                    sw.WriteLine(hmacTag);
-                    sw.WriteLine(nonce);
-                    sw.WriteLine(cipherHex);
-                }
-
-                if (File.Exists(backupPath))
-                    File.Delete(backupPath);
-                if (File.Exists(vaultPath))
-                    File.Move(vaultPath, backupPath);
-
-                try
-                {
-                    File.Move(tempPath, vaultPath);
-                }
-                catch
-                {
-                    if (!File.Exists(vaultPath) && File.Exists(backupPath))
-                        File.Move(backupPath, vaultPath);
-                    throw;
-                }
-
-                if (File.Exists(backupPath))
-                    File.Delete(backupPath);
-                vaultHeaderVersion = "ZONDERQ_VAULT_v4";
-
                 // Protect permissions: 600 for active owner
                 PermissionManager.SetPermission(vaultPath, owner, 600);
             }
             catch (Exception ex)
             {
-                try
-                {
-                    if (!string.IsNullOrEmpty(tempPath) && File.Exists(tempPath))
-                        File.Delete(tempPath);
-                }
-                catch { }
-                statusMessage = "Vault save error: " + ex.Message;
-                statusColor = RedColor;
+                SecurityLogger.LogEvent("WARN", "PassVault permission update failed: " + ex.GetType().Name);
             }
-        }
-
-        private static byte[] CipherTransformCtr(byte[] input, string keyHex, string nonce)
-        {
-            byte[] output = new byte[input.Length];
-            int blockIdx = 0;
-            int offset = 0;
-            while (offset < input.Length)
-            {
-                string blockHex = Crypto.ComputeSha256("CTR:" + keyHex + ":" + nonce + ":" + blockIdx);
-                if (!TryHexToBytes(blockHex, out byte[] blockKey) || blockKey.Length == 0)
-                    throw new InvalidOperationException("Failed to derive cipher block.");
-
-                int take = Math.Min(blockKey.Length, input.Length - offset);
-                for (int i = 0; i < take; i++)
-                    output[offset + i] = (byte)(input[offset + i] ^ blockKey[i]);
-
-                offset += take;
-                blockIdx++;
-            }
-            return output;
-        }
-
-        private static byte[] LegacyCipherTransform(byte[] input, string keyHex)
-        {
-            byte[] output = new byte[input.Length];
-            if (!TryHexToBytes(keyHex, out byte[] keyBytes) || keyBytes.Length == 0)
-                return output;
-            int keyLen = keyBytes.Length;
-
-            for (int i = 0; i < input.Length; i++)
-            {
-                byte keyByte = keyBytes[i % keyLen];
-                output[i] = (byte)(input[i] ^ keyByte ^ ((i * 37) & 0xFF));
-            }
-            return output;
-        }
-
-        private string SerializeEntries()
-        {
-            var sw = new StringWriter();
-            sw.WriteLine(entries.Count);
-            for (int i = 0; i < entries.Count; i++)
-            {
-                VaultEntry e = entries[i];
-                sw.WriteLine(Clean(e.Title) + "|" + Clean(e.Username) + "|" + Clean(e.Password) + "|" + Clean(e.Category) + "|" + Clean(e.Notes));
-            }
-            return sw.ToString();
-        }
-
-        private void DeserializeEntries(string text)
-        {
-            entries.Clear();
-            using (var sr = new StringReader(text))
-            {
-                string countLine = sr.ReadLine();
-                int count;
-                if (!int.TryParse(countLine, out count)) count = 0;
-
-                string line;
-                while ((line = sr.ReadLine()) != null)
-                {
-                    string[] parts = line.Split('|');
-                    if (parts.Length >= 5)
-                    {
-                        entries.Add(new VaultEntry
-                        {
-                            Title = parts[0],
-                            Username = parts[1],
-                            Password = parts[2],
-                            Category = parts[3],
-                            Notes = parts[4]
-                        });
-                    }
-                }
-            }
-
-            if (entries.Count == 0) LoadDefaultEntries();
-            selectedIndex = Math.Min(selectedIndex, entries.Count - 1);
-        }
-
-        private static string Clean(string s) => (s ?? "").Replace('|', '/').Replace('\n', ' ');
-
-        private static byte[] AsciiToBytes(string s)
-        {
-            byte[] b = new byte[s.Length];
-            for (int i = 0; i < s.Length; i++) b[i] = (byte)s[i];
-            return b;
-        }
-
-        private static string BytesToAscii(byte[] b)
-        {
-            char[] c = new char[b.Length];
-            for (int i = 0; i < b.Length; i++) c[i] = (char)b[i];
-            return new string(c);
-        }
-
-        private static string BytesToHex(byte[] b)
-        {
-            const string hex = "0123456789ABCDEF";
-            char[] c = new char[b.Length * 2];
-            for (int i = 0; i < b.Length; i++)
-            {
-                c[i * 2] = hex[b[i] >> 4];
-                c[i * 2 + 1] = hex[b[i] & 0x0F];
-            }
-            return new string(c);
-        }
-
-        private static bool TryHexToBytes(string hex, out byte[] bytes)
-        {
-            bytes = Array.Empty<byte>();
-            if (string.IsNullOrEmpty(hex) || (hex.Length & 1) != 0)
-                return false;
-
-            int len = hex.Length / 2;
-            byte[] result = new byte[len];
-            for (int i = 0; i < len; i++)
-            {
-                int hi = ParseHexNibble(hex[i * 2]);
-                int lo = ParseHexNibble(hex[i * 2 + 1]);
-                if (hi < 0 || lo < 0)
-                    return false;
-                result[i] = (byte)((hi << 4) | lo);
-            }
-            bytes = result;
             return true;
         }
 
-        private static int ParseHexNibble(char c)
+        private bool SaveEncryptedVault()
         {
-            if (c >= '0' && c <= '9') return c - '0';
-            if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-            if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-            return -1;
+            return SaveEncryptedVault(unlockedSecret, vaultSalt);
         }
 
-        private void LoadDefaultEntries()
+        private void CreateNewVault(string secret)
         {
+            string vaultPath = GetVaultPath(out _);
+            if (PassVaultStore.AnyVaultFileExists(fileSystem, vaultPath))
+            {
+                mode = VaultMode.Unavailable;
+                statusMessage = "A vault file already exists. Nothing was overwritten.";
+                statusColor = RedColor;
+                return;
+            }
+
             entries.Clear();
-            entries.Add(new VaultEntry { Title = "ZOnderq Local Account", Username = "zonderq", Password = "password123", Category = "System", Notes = "System administrator account" });
-            entries.Add(new VaultEntry { Title = "Home Wi-Fi Router", Username = "admin", Password = "WPA3-SecureKey#2026", Category = "Network", Notes = "IP address: 192.168.1.1" });
-            entries.Add(new VaultEntry { Title = "Backup SSH Server", Username = "root", Password = "Zonderq-SuperSsh!99", Category = "Server", Notes = "Port: 2222, ed25519 key" });
-            entries.Add(new VaultEntry { Title = "Crypto Wallet / Database", Username = "dwierzbicki", Password = "vault-k7m9-p2x4-w8q1", Category = "Finance", Notes = "Offline backup key" });
+            string salt = Crypto.GenerateSalt();
+            if (!SaveEncryptedVault(secret, salt))
+            {
+                mode = VaultMode.SetupNew;
+                pendingNewSecret = "";
+                return;
+            }
+
+            vaultSalt = salt;
+            unlockedSecret = secret;
+            pendingNewSecret = "";
+            mode = VaultMode.Unlocked;
+            failedAttempts = 0;
             selectedIndex = 0;
+            statusMessage = PassVaultFormat.IsDigitsOnly(secret)
+                ? "Vault created. Note: a numeric-only PIN is weaker than a passphrase."
+                : "Vault created and encrypted.";
+            statusColor = GreenColor;
+            lockSubtitle = "Enter your master password or PIN";
+            SecurityLogger.LogEvent("INFO", "PassVault created.");
+            RegisterActivity();
+        }
+
+        private void ChangeMasterSecret(string newSecret)
+        {
+            string newSalt = Crypto.GenerateSalt();
+            if (!SaveEncryptedVault(newSecret, newSalt))
+            {
+                // In-memory secret stays the old one, matching the vault still on disk.
+                mode = VaultMode.Unlocked;
+                pendingNewSecret = "";
+                return;
+            }
+
+            unlockedSecret = newSecret;
+            vaultSalt = newSalt;
+            pendingNewSecret = "";
+            mode = VaultMode.Unlocked;
+            statusMessage = "Master password changed and vault re-encrypted.";
+            statusColor = GreenColor;
+            SecurityLogger.LogEvent("INFO", "PassVault master password updated successfully.");
         }
 
         // =========================================================================
         // INPUT & EVENTS
         // =========================================================================
+        private bool AcceptsSecretInput =>
+            mode == VaultMode.Locked || mode == VaultMode.SetupNew || mode == VaultMode.SetupConfirm ||
+            mode == VaultMode.ChangeNew || mode == VaultMode.ChangeConfirm;
+
+        private void AppendSecretChar(char c)
+        {
+            if (!PassVaultFormat.IsAllowedSecretChar(c) || secretInput.Length >= PassVaultFormat.MaxSecretLength)
+                return;
+            secretInput += c;
+        }
+
+        private void SubmitSecret()
+        {
+            switch (mode)
+            {
+                case VaultMode.Locked:
+                    UnlockVault();
+                    return;
+
+                case VaultMode.SetupNew:
+                case VaultMode.ChangeNew:
+                {
+                    if (!PassVaultFormat.ValidateNewSecret(secretInput, null, out string error))
+                    {
+                        statusMessage = error;
+                        statusColor = RedColor;
+                        ClearSecretInput();
+                        return;
+                    }
+                    pendingNewSecret = secretInput;
+                    ClearSecretInput();
+                    mode = mode == VaultMode.SetupNew ? VaultMode.SetupConfirm : VaultMode.ChangeConfirm;
+                    statusMessage = "Confirm the new master password and press Enter.";
+                    statusColor = YellowColor;
+                    return;
+                }
+
+                case VaultMode.SetupConfirm:
+                case VaultMode.ChangeConfirm:
+                {
+                    bool setup = mode == VaultMode.SetupConfirm;
+                    string confirmation = secretInput;
+                    ClearSecretInput();
+                    if (!PassVaultFormat.ValidateNewSecret(pendingNewSecret, confirmation, out string error))
+                    {
+                        pendingNewSecret = "";
+                        mode = setup ? VaultMode.SetupNew : VaultMode.ChangeNew;
+                        statusMessage = error;
+                        statusColor = RedColor;
+                        return;
+                    }
+                    if (setup)
+                        CreateNewVault(pendingNewSecret);
+                    else
+                        ChangeMasterSecret(pendingNewSecret);
+                    return;
+                }
+            }
+        }
+
+        private void CancelSecretEntry()
+        {
+            ClearSecretInput();
+            pendingNewSecret = "";
+            if (mode == VaultMode.ChangeNew || mode == VaultMode.ChangeConfirm)
+            {
+                mode = VaultMode.Unlocked;
+                statusMessage = "Password change cancelled.";
+                statusColor = MutedColor;
+            }
+            else if (mode == VaultMode.SetupConfirm)
+            {
+                mode = VaultMode.SetupNew;
+                statusMessage = "Type a new master password and press Enter.";
+                statusColor = AccentColor;
+            }
+        }
+
         public override void HandleKeyboard(KeyEvent key)
         {
             if (key == null)
@@ -719,79 +544,37 @@ namespace ZonderqOS.GUI.Apps
 
             if (key.Key == ConsoleKeyEx.Escape)
             {
-                if (isChangingPin)
+                if (mode == VaultMode.ChangeNew || mode == VaultMode.ChangeConfirm || mode == VaultMode.SetupConfirm)
                 {
-                    isChangingPin = false;
-                    statusMessage = "PIN change cancelled.";
+                    CancelSecretEntry();
                     return;
                 }
                 Close();
                 return;
             }
 
-            if (!isUnlocked)
+            if (AcceptsSecretInput)
             {
-                if (key.Key == ConsoleKeyEx.Backspace && pinInput.Length > 0)
+                if (key.Key == ConsoleKeyEx.Backspace)
                 {
-                    pinInput = pinInput.Substring(0, pinInput.Length - 1);
+                    if (secretInput.Length > 0)
+                        secretInput = secretInput.Substring(0, secretInput.Length - 1);
                     return;
                 }
 
                 if (key.Key == ConsoleKeyEx.Enter)
                 {
-                    UnlockVault();
+                    SubmitSecret();
                     return;
                 }
 
-                if (key.KeyChar >= '0' && key.KeyChar <= '9' && pinInput.Length < 8)
-                {
-                    pinInput += key.KeyChar;
-                    if (pinInput.Length == 4)
-                    {
-                        UnlockVault();
-                    }
-                }
+                // No auto-submit on a fixed length: passwords may be longer than 4 characters.
+                AppendSecretChar(key.KeyChar);
                 return;
             }
 
-            if (isChangingPin)
-            {
-                if (key.Key == ConsoleKeyEx.Backspace && pinInput.Length > 0)
-                {
-                    pinInput = pinInput.Substring(0, pinInput.Length - 1);
-                    statusMessage = "New PIN (" + pinInput.Length + " digits) [Enter=save, Esc=cancel]";
-                    return;
-                }
-
-                if (key.Key == ConsoleKeyEx.Enter)
-                {
-                    if (pinInput.Length < 4)
-                    {
-                        statusMessage = "New PIN must contain at least 4 digits.";
-                        statusColor = RedColor;
-                        return;
-                    }
-
-                    unlockedPin = pinInput;
-                    vaultSalt = Crypto.GenerateSalt();
-                    masterPinHash = HashPin(unlockedPin, vaultSalt);
-                    SaveEncryptedVault(unlockedPin);
-                    isChangingPin = false;
-                    pinInput = "";
-                    statusMessage = "Master PIN changed and vault re-encrypted.";
-                    statusColor = GreenColor;
-                    SecurityLogger.LogEvent("INFO", "PassVault master PIN updated successfully.");
-                    return;
-                }
-
-                if (key.KeyChar >= '0' && key.KeyChar <= '9' && pinInput.Length < 8)
-                {
-                    pinInput += key.KeyChar;
-                    statusMessage = "New PIN (" + pinInput.Length + " digits) [Enter=save, Esc=cancel]";
-                    statusColor = YellowColor;
-                }
+            if (mode != VaultMode.Unlocked)
                 return;
-            }
 
             // Keyboard navigation when unlocked
             if (key.Key == ConsoleKeyEx.UpArrow)
@@ -826,9 +609,12 @@ namespace ZonderqOS.GUI.Apps
             {
                 RegisterActivity();
 
-                // Lock screen keypad (aligned with RenderLockScreen coordinates)
-                if (!isUnlocked)
+                // Lock / setup screen keypad (aligned with RenderLockScreen coordinates)
+                if (mode != VaultMode.Unlocked)
                 {
+                    if (!AcceptsSecretInput)
+                        return;
+
                     int centerX = contentX + contentWidth / 2;
                     int padX = centerX - 70;
                     int padY = contentY + 140;
@@ -844,8 +630,7 @@ namespace ZonderqOS.GUI.Apps
 
                         if (Hit(mouseX, mouseY, bx, by, bW, bH))
                         {
-                            if (pinInput.Length < 8) pinInput += DigitLabels[n];
-                            if (pinInput.Length == 4) UnlockVault();
+                            AppendSecretChar((char)('0' + n));
                             return;
                         }
                     }
@@ -854,22 +639,21 @@ namespace ZonderqOS.GUI.Apps
                     // Button '0'
                     if (Hit(mouseX, mouseY, padX + bW + 8, lastY, bW, bH))
                     {
-                        if (pinInput.Length < 8) pinInput += "0";
-                        if (pinInput.Length == 4) UnlockVault();
+                        AppendSecretChar('0');
                         return;
                     }
 
                     // Button 'C' (Clear)
                     if (Hit(mouseX, mouseY, padX, lastY, bW, bH))
                     {
-                        pinInput = "";
+                        ClearSecretInput();
                         return;
                     }
 
                     // Button 'OK'
                     if (Hit(mouseX, mouseY, padX + 2 * (bW + 8), lastY, bW, bH))
                     {
-                        UnlockVault();
+                        SubmitSecret();
                         return;
                     }
                     return;
@@ -883,19 +667,19 @@ namespace ZonderqOS.GUI.Apps
                     AddNewEntry();
                     return;
                 }
-                // [GENERUJ HASŁO]
+                // [GEN PASSWORD]
                 if (Hit(mouseX, mouseY, contentX + 107, tbY + 2, 120, 24))
                 {
                     GenerateNewPassword();
                     return;
                 }
-                // [ZMIEŃ PIN]
+                // [CHANGE KEY]
                 if (Hit(mouseX, mouseY, contentX + 233, tbY + 2, 90, 24))
                 {
                     PromptChangePin();
                     return;
                 }
-                // [BLOKUJ SEJF]
+                // [LOCK VAULT]
                 if (Hit(mouseX, mouseY, contentX + 329, tbY + 2, 90, 24))
                 {
                     LockVault();
@@ -925,14 +709,14 @@ namespace ZonderqOS.GUI.Apps
                 int detailsX = contentX + listW + 8;
                 int detailsW = contentWidth - listW - 14;
 
-                // [POKAŻ / UKRYJ] hasło
+                // [SHOW / HIDE] password
                 if (Hit(mouseX, mouseY, detailsX + 235, bodyY + 86, 80, 24))
                 {
                     showPassword = !showPassword;
                     return;
                 }
 
-                // [KOPIUJ] do schowka z autoczyszczeniem
+                // [COPY] with auto-clear
                 if (Hit(mouseX, mouseY, detailsX + 150, bodyY + 86, 75, 24))
                 {
                     if (selectedIndex >= 0 && selectedIndex < entries.Count)
@@ -946,17 +730,24 @@ namespace ZonderqOS.GUI.Apps
                     return;
                 }
 
-                // [USUŃ] wpis
+                // [DELETE] entry
                 if (Hit(mouseX, mouseY, detailsX + detailsW - 95, bodyY + bodyH - 34, 85, 24))
                 {
-                    if (entries.Count > 1 && selectedIndex >= 0 && selectedIndex < entries.Count)
+                    if (selectedIndex >= 0 && selectedIndex < entries.Count)
                     {
-                        string deleted = entries[selectedIndex].Title;
-                        entries.RemoveAt(selectedIndex);
-                        selectedIndex = Math.Max(0, selectedIndex - 1);
-                        statusMessage = "Entry deleted: " + deleted;
-                        statusColor = YellowColor;
-                        SaveEncryptedVault(unlockedPin);
+                        int removedIndex = selectedIndex;
+                        PassVaultEntry removed = entries[removedIndex];
+                        entries.RemoveAt(removedIndex);
+                        if (SaveEncryptedVault())
+                        {
+                            selectedIndex = Math.Max(0, removedIndex - 1);
+                            statusMessage = "Entry deleted: " + removed.Title;
+                            statusColor = YellowColor;
+                        }
+                        else
+                        {
+                            entries.Insert(removedIndex, removed);
+                        }
                     }
                     return;
                 }
@@ -968,83 +759,74 @@ namespace ZonderqOS.GUI.Apps
             return mx >= x && mx < x + w && my >= y && my < y + h;
         }
 
+        private static void FillSecureRandom(byte[] buffer)
+        {
+            global::ZonderqOS.SystemCore.Networking.CryptoRandom.Fill(buffer, 0, buffer.Length);
+        }
+
         private void AddNewEntry()
         {
-            VaultEntry newEntry;
+            if (!PassVaultFormat.TryGeneratePassword(16, FillSecureRandom, out string password, out string error))
+            {
+                statusMessage = error;
+                statusColor = RedColor;
+                return;
+            }
+
+            PassVaultEntry newEntry;
             newEntry.Title = "New Account #" + (entries.Count + 1);
             newEntry.Username = "user";
-            newEntry.Password = GenerateRandomPassword(16);
+            newEntry.Password = password;
             newEntry.Category = "System";
             newEntry.Notes = "Created " + DateTime.UtcNow.ToString("dd.MM.yyyy");
 
             entries.Add(newEntry);
+            if (!SaveEncryptedVault())
+            {
+                entries.RemoveAt(entries.Count - 1);
+                return;
+            }
+
             selectedIndex = entries.Count - 1;
             showPassword = true;
             statusMessage = "New entry added and encrypted: " + newEntry.Title;
             statusColor = AccentColor;
-            SaveEncryptedVault(unlockedPin);
         }
 
         private void GenerateNewPassword()
         {
-            string newPass = GenerateRandomPassword(18);
-            if (selectedIndex >= 0 && selectedIndex < entries.Count)
+            if (selectedIndex < 0 || selectedIndex >= entries.Count)
+                return;
+
+            if (!PassVaultFormat.TryGeneratePassword(18, FillSecureRandom, out string newPass, out string error))
             {
-                VaultEntry cur = entries[selectedIndex];
-                cur.Password = newPass;
-                entries[selectedIndex] = cur;
-                showPassword = true;
-                statusMessage = "Generated a new strong password (18 characters)!";
-                statusColor = GreenColor;
-                SaveEncryptedVault(unlockedPin);
+                statusMessage = error;
+                statusColor = RedColor;
+                return;
             }
+
+            PassVaultEntry previous = entries[selectedIndex];
+            PassVaultEntry cur = previous;
+            cur.Password = newPass;
+            entries[selectedIndex] = cur;
+            if (!SaveEncryptedVault())
+            {
+                entries[selectedIndex] = previous;
+                return;
+            }
+
+            showPassword = true;
+            statusMessage = "Generated a new strong password (18 characters)!";
+            statusColor = GreenColor;
         }
 
         private void PromptChangePin()
         {
-            isChangingPin = true;
-            pinInput = "";
-            statusMessage = "Enter a new PIN (4-8 digits) and press Enter [Esc=cancel]";
+            mode = VaultMode.ChangeNew;
+            ClearSecretInput();
+            pendingNewSecret = "";
+            statusMessage = "Type a new master password (" + PassVaultFormat.MinNewSecretLength + "+ characters), Enter=next, Esc=cancel";
             statusColor = YellowColor;
-        }
-
-        private static string GenerateRandomPassword(int length)
-        {
-            // High-entropy character set derived from SHA-256 over mixed clock/salt entropy
-            const string chars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789!@#$%&*+=-_?";
-            string seedMaterial = Crypto.GenerateSalt() + ":" + Stopwatch.GetTimestamp();
-            string digestHex = Crypto.ComputeSha256(seedMaterial);
-            char[] result = new char[length];
-            int blockCounter = 0;
-            int hexPos = 0;
-            for (int i = 0; i < length; i++)
-            {
-                if (hexPos + 2 > digestHex.Length)
-                {
-                    blockCounter++;
-                    digestHex = Crypto.ComputeSha256(digestHex + ":" + blockCounter + ":" + Crypto.GenerateSalt());
-                    hexPos = 0;
-                }
-                int b = ParseHexByte(digestHex, hexPos);
-                hexPos += 2;
-                result[i] = chars[b % chars.Length];
-            }
-            return new string(result);
-        }
-
-        private static int ParseHexByte(string hex, int offset)
-        {
-            int hi = HexNibble(hex[offset]);
-            int lo = HexNibble(hex[offset + 1]);
-            return ((hi >= 0 ? hi : 0) << 4) | (lo >= 0 ? lo : 0);
-        }
-
-        private static int HexNibble(char c)
-        {
-            if (c >= '0' && c <= '9') return c - '0';
-            if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-            if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-            return 0;
         }
 
         // =========================================================================
@@ -1064,7 +846,7 @@ namespace ZonderqOS.GUI.Apps
 
             canvas.DrawFilledRectangle(Surface, contentX, contentY, contentWidth, contentHeight);
 
-            if (!isUnlocked)
+            if (mode != VaultMode.Unlocked)
             {
                 RenderLockScreen(canvas, contentX, contentY, contentWidth, contentHeight);
                 return;
@@ -1076,7 +858,7 @@ namespace ZonderqOS.GUI.Apps
 
             UiControls.DrawButton(canvas, contentX + 6, tbY + 3, 95, 24, "+ NEW ENTRY", true, false, false, false);
             UiControls.DrawButton(canvas, contentX + 107, tbY + 3, 120, 24, "GEN PASSWORD", false, false, false, false);
-            UiControls.DrawButton(canvas, contentX + 233, tbY + 3, 90, 24, "CHANGE PIN", false, false, false, false);
+            UiControls.DrawButton(canvas, contentX + 233, tbY + 3, 90, 24, "CHANGE KEY", false, false, false, false);
             UiControls.DrawButton(canvas, contentX + 329, tbY + 3, 90, 24, "LOCK VAULT", false, false, false, false);
 
             // Status message
@@ -1100,7 +882,7 @@ namespace ZonderqOS.GUI.Apps
 
             UiComponents.DrawAppBanner(canvas, x + 16, y + 10, Math.Max(120, w - 32), 54,
                 IconType.Settings, "Zonderq Encrypted Vault",
-                "Enter your numeric Master PIN (default: 1234)", AccentColor);
+                lockSubtitle, AccentColor);
 
             // Lockout banner if active (cached per second, no per-frame string allocation)
             long now = Stopwatch.GetTimestamp();
@@ -1122,8 +904,8 @@ namespace ZonderqOS.GUI.Apps
             int pinBoxY = y + 84;
             UiPainter.RoundedPanel(canvas, pinBoxX, pinBoxY, pinBoxW, 30, UiMetrics.ButtonRadius, SystemTheme.InputBackground, AccentColor);
 
-            int maskIdx = Math.Min(pinInput.Length, PinMaskLabels.Length - 1);
-            ModernFontAtlas.DrawTextCentered(canvas, PinMaskLabels[maskIdx], pinBoxX, pinBoxY + 7, pinBoxW, ModernFontSize.Body, GoldColor, SystemTheme.InputBackground);
+            int maskIdx = Math.Min(secretInput.Length, 16); // box fits 16 mask glyphs
+            ModernFontAtlas.DrawTextCentered(canvas, SecretMaskLabels[maskIdx], pinBoxX, pinBoxY + 7, pinBoxW, ModernFontSize.Body, GoldColor, SystemTheme.InputBackground);
 
             ModernFontAtlas.DrawTextCentered(canvas, statusMessage, x + 12, pinBoxY + 35, w - 24, ModernFontSize.Small, statusColor, Surface);
 
@@ -1186,7 +968,7 @@ namespace ZonderqOS.GUI.Apps
             if (selectedIndex < 0 || selectedIndex >= entries.Count)
                 return;
 
-            VaultEntry entry = entries[selectedIndex];
+            PassVaultEntry entry = entries[selectedIndex];
 
             // Header title
             SmallTextRenderer.Draw(canvas, "ENTRY: ", x + 14, y + 14, AccentColor);

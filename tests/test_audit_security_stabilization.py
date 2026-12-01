@@ -235,19 +235,24 @@ class TestGuiSecurityAndLifecycle(unittest.TestCase):
 
     def test_pass_vault_app_v3_hmac_ctr_and_interactive_pin(self):
         src = read_repo_file("source/GUI/Application/PassVaultApp.cs")
+        fmt = read_repo_file("source/Security/PassVaultFormat.cs")
         self.assertIn('"/root/.zonderq-vault.enc"', src)
         self.assertIn('"/home/" + owner + "/.zonderq-vault.enc"', src)
-        self.assertIn("ZONDERQ_VAULT_v3", src)
-        self.assertIn("Crypto.ComputeHmacSha256", src)
-        self.assertIn("CipherTransformCtr", src)
+        # Format/crypto moved to PassVaultFormat.cs (v2.1.1); v3 must stay readable.
+        self.assertIn("ZONDERQ_VAULT_v3", fmt)
+        self.assertIn("Crypto.ComputeHmacSha256", fmt)
+        self.assertIn("CipherTransformCtr", fmt)
+        self.assertIn("PassVaultFormat.Open(", src)
         self.assertNotIn('"9999"', src)
+        self.assertNotIn('"1234"', src + fmt)
 
         unlock_body = method_body(src, "private void UnlockVault()")
         self.assertIn("if (!DecryptVaultData(candidatePin))", unlock_body)
         self.assertLess(
             unlock_body.index("if (!DecryptVaultData(candidatePin))"),
-            unlock_body.index("isUnlocked = true;"),
+            unlock_body.index("mode = VaultMode.Unlocked;"),
         )
+        self.assertEqual(unlock_body.count("mode = VaultMode.Unlocked;"), 1)
 
         mouse_body = method_body(src, "public override void HandleMouse(")
         # RegisterActivity must be inside click branches, not triggered unconditionally on hover
@@ -256,6 +261,30 @@ class TestGuiSecurityAndLifecycle(unittest.TestCase):
         self.assertIn("detailsX + 235, bodyY + 86", mouse_body)
         self.assertIn("detailsX + 150, bodyY + 86", mouse_body)
         self.assertIn("detailsX + detailsW - 95, bodyY + bodyH - 34", mouse_body)
+
+    def test_pass_vault_v211_no_default_pin_demo_secrets_or_clock_generator(self):
+        src = read_repo_file("source/GUI/Application/PassVaultApp.cs")
+        fmt = read_repo_file("source/Security/PassVaultFormat.cs")
+        both = src + fmt
+        self.assertNotIn("LoadDefaultEntries", both)
+        self.assertNotIn("password123", both)
+        self.assertNotIn("WPA3-SecureKey", both)
+        # No auto-submit after four digits: longer master passwords must be typeable.
+        self.assertNotIn("Length == 4", src)
+        # Password generator: CryptoRandom only, no clock/Stopwatch/GenerateSalt seed.
+        gen = method_body(fmt, "public static bool TryGeneratePassword(")
+        self.assertNotIn("Stopwatch", gen)
+        self.assertNotIn("GenerateSalt", gen)
+        self.assertNotIn("DateTime", gen)
+        self.assertIn("CryptoRandom.Fill(", src)
+        self.assertNotIn("GenerateRandomPassword", src)
+        # Saves report the real outcome and the new vault is only created after confirmation.
+        self.assertIn("private bool SaveEncryptedVault(", src)
+        self.assertIn("VaultMode.SetupConfirm", src)
+        create_body = method_body(src, "private void CreateNewVault(")
+        self.assertIn("AnyVaultFileExists", create_body)
+        save_body = method_body(fmt, "public static PassVaultSaveResult Save(")
+        self.assertLess(save_body.index("VerifyEncodedV4"), save_body.index("fs.Move(vaultPath, backup)"))
 
     def test_user_accounts_notepad_imageviewer_and_per_user_apps(self):
         ua_src = read_repo_file("source/GUI/Application/UserAccountsApp.cs")

@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="BouncyCastle.Cryptography" Version="2.7.0" />
+    <Compile Include="../../source/Common/Crypto.cs" Link="Crypto.cs" />
+    <Compile Include="../../source/Core/Networking/CryptoRandom.cs" Link="CryptoRandom.cs" />
+    <Compile Include="../../source/Security/PassVaultFormat.cs" Link="PassVaultFormat.cs" />
+    <Compile Include="Program.cs" />
+  </ItemGroup>
+</Project>
