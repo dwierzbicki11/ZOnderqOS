@@ -22,6 +22,8 @@ namespace ZonderqOS.GUI.Apps
             RefreshData();
         }
 
+        protected override IconType HeaderIcon => IconType.DiskManager;
+
         protected override void RenderContent(Canvas canvas)
         {
             string mode = viewMode == 0 ? "DEVICES" : viewMode == 1 ? "PARTITIONS" : "MOUNTS";

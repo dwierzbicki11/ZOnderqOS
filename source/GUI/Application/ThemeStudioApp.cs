@@ -361,17 +361,16 @@ namespace ZonderqOS.GUI.Apps
             // Background
             canvas.DrawFilledRectangle(surface, contentX, contentY, contentWidth, contentHeight);
 
-            // Header labels (Noto Sans)
-            UiTypography.Subheading(canvas, "Theme Engine 2.0", contentX + 14, contentY + 10,
-                Math.Max(80, contentWidth - 250), SystemTheme.Accent, surface);
-            UiTypography.Caption(canvas, "Preview or apply system themes, high contrast, RGB accents & .ztheme files.",
-                contentX + 14, contentY + 34, Math.Max(80, contentWidth - 250), mutedColor, surface);
-
-            // Live Preview Card (Top Right)
+            // Header Banner (Left) + Live Preview Card (Top Right)
             int prevW = 216;
             int prevH = 70;
             int prevX = contentX + contentWidth - prevW - 14;
             int prevY = contentY + 8;
+
+            UiComponents.DrawAppBanner(canvas, contentX + 14, contentY + 8,
+                Math.Max(140, contentWidth - prevW - 38), prevH,
+                IconType.Paint, "Theme Studio V4",
+                "8 system themes, high contrast & .ztheme files", SystemTheme.Accent);
 
             UiPainter.RoundedPanel(canvas, prevX, prevY, prevW, prevH, UiMetrics.TileRadius, panel, SystemTheme.AccentBorder);
             UiPainter.RoundedTop(canvas, prevX + 1, prevY + 1, prevW - 2, 18, UiMetrics.TileRadius - 1, SystemTheme.Accent);
@@ -477,20 +476,19 @@ namespace ZonderqOS.GUI.Apps
             DrawBtn(canvas, contentX + 148, row2Y, 134, btnH, "Import .ztheme", false);
             DrawBtn(canvas, contentX + 290, row2Y, 150, btnH, "Restore Defaults", false);
 
-            // Status & Footer
-            ModernFontAtlas.DrawTextClipped(canvas, statusLine, contentX + 14, contentY + 368, contentWidth - 28,
-                ModernFontSize.Small, SystemTheme.Accent, surface);
+            // Status & Footer Strip
+            UiPainter.RoundedPanel(canvas, contentX + 14, contentY + 364, contentWidth - 28, 44,
+                UiMetrics.ButtonRadius, panel, border);
+            UiPainter.RoundedFill(canvas, contentX + 22, contentY + 373, 7, 7, 3, SystemTheme.Accent);
+            ModernFontAtlas.DrawTextClipped(canvas, statusLine, contentX + 35, contentY + 369, contentWidth - 56,
+                ModernFontSize.Small, SystemTheme.Accent, panel);
             ModernFontAtlas.DrawTextClipped(canvas, "Shortcuts: Tab = Cycle Theme  |  B = Cycle Wallpaper  |  Enter = Apply Preview",
-                contentX + 14, contentY + 388, contentWidth - 28, ModernFontSize.Small, mutedColor, surface);
+                contentX + 22, contentY + 388, contentWidth - 44, ModernFontSize.Small, mutedColor, panel);
         }
 
         private static void DrawBtn(Canvas canvas, int x, int y, int w, int h, string label, bool highlighted)
         {
-            Color bg = highlighted ? SystemTheme.SurfaceSelected : SystemTheme.ButtonBackground;
-            Color border = highlighted ? SystemTheme.AccentBorder : SystemTheme.Border;
-            UiPainter.RoundedPanel(canvas, x, y, w, h, UiMetrics.TileRadius, bg, border);
-            ModernFontAtlas.DrawTextCentered(canvas, label, x + 2, y + (h - 14) / 2, w - 4,
-                ModernFontSize.Small, highlighted ? SystemTheme.Accent : SystemTheme.PrimaryText, bg);
+            UiControls.DrawButton(canvas, x, y, w, h, label, highlighted, false, false, false);
         }
     }
 }

@@ -8,15 +8,15 @@ namespace ZonderqOS.GUI.Apps
 {
     public sealed class WelcomeApp : Application
     {
-        private static readonly Color Surface = Color.FromArgb(18, 24, 32);
-        private static readonly Color Panel = Color.FromArgb(26, 36, 48);
-        private static readonly Color PanelHover = Color.FromArgb(36, 50, 68);
-        private static readonly Color Border = Color.FromArgb(48, 68, 92);
-        private static readonly Color TextColor = Color.FromArgb(240, 245, 250);
-        private static readonly Color MutedColor = Color.FromArgb(130, 155, 180);
-        private static readonly Color AccentColor = Color.FromArgb(40, 150, 240);
-        private static readonly Color GreenColor = Color.FromArgb(50, 215, 105);
-        private static readonly Color GoldColor = Color.FromArgb(245, 195, 45);
+        private static Color Surface => SystemTheme.WindowBackground;
+        private static Color Panel => SystemTheme.PanelSurface;
+        private static Color PanelHover => SystemTheme.PanelHover;
+        private static Color Border => SystemTheme.Border;
+        private static Color TextColor => SystemTheme.PrimaryText;
+        private static Color MutedColor => SystemTheme.MutedText;
+        private static Color AccentColor => SystemTheme.Accent;
+        private static Color GreenColor => SystemTheme.Success;
+        private static Color GoldColor => SystemTheme.Warning;
 
         private const int HeaderHeight = 38;
         private int activeTab = 0; // 0 = Przegląd, 1 = Nowości Alfa, 2 = Skróty, 3 = Język/Lang, 4 = O Systemie
@@ -198,36 +198,31 @@ namespace ZonderqOS.GUI.Apps
             {
                 int tx = x + i * tabW;
                 bool isSel = (i == activeTab);
-
-                Color bg = isSel ? Panel : Surface;
-                Color border = isSel ? AccentColor : Border;
-                Color textCol = isSel ? TextColor : MutedColor;
-
-                UiPainter.RoundedPanel(canvas, tx, y, tabW - 4, h, 4, bg, border);
-                SmallTextRenderer.DrawCentered(canvas, TabLabels[i], tx, y + 6, tabW - 4, textCol);
+                UiControls.DrawTabPill(canvas, tx, y, tabW - 4, h, TabLabels[i], isSel, false);
             }
         }
 
         private void RenderOverviewTab(Canvas canvas, int x, int y, int w, int h)
         {
             // Hero Banner
-            UiPainter.RoundedPanel(canvas, x, y, w, 70, 6, Panel, Border);
-            IconManager.DrawScaled(canvas, IconType.Start, x + 14, y + 14, 42, 42);
+            UiPainter.RoundedPanel(canvas, x, y, w, 72, UiMetrics.TileRadius, Panel, Border);
+            canvas.DrawFilledRectangle(AccentColor, x + 12, y + 1, Math.Max(8, w - 24), 2);
+            UiControls.DrawZonderqEmblem(canvas, x + 14, y + 14, 44, true);
 
-            SmallTextRenderer.Draw(canvas, "ZONDERQOS 1.0 ALPHA - TEST RELEASE", x + 66, y + 14, AccentColor);
-            SmallTextRenderer.Draw(canvas, "Independent x86_64 operating system based on Cosmos Native Core.", x + 66, y + 30, TextColor);
-            SmallTextRenderer.Draw(canvas, "29 bundled applications, persistent FAT32 storage and OTA updates.", x + 66, y + 46, MutedColor);
+            ModernFontAtlas.DrawTextClipped(canvas, "ZONDERQOS 1.0 ALPHA - TEST RELEASE", x + 68, y + 10,
+                Math.Max(60, w - 184), ModernFontSize.Body, AccentColor, Panel);
+            ModernFontAtlas.DrawTextClipped(canvas, "Independent x86_64 operating system based on Cosmos Native Core.", x + 68, y + 30,
+                Math.Max(60, w - 184), ModernFontSize.Small, TextColor, Panel);
+            ModernFontAtlas.DrawTextClipped(canvas, "44 desktop applications, persistent FAT32 storage and OTA updates.", x + 68, y + 48,
+                Math.Max(60, w - 184), ModernFontSize.Small, MutedColor, Panel);
 
             // Quick language selector pills in top-right of hero banner
             bool isPl = global::ZonderqOS.Localization.LocalizationManager.CurrentLanguage == global::ZonderqOS.Localization.Language.Polish;
-            UiPainter.RoundedPanel(canvas, x + w - 105, y + 10, 48, 22, 3, isPl ? AccentColor : Surface, Border);
-            SmallTextRenderer.DrawCentered(canvas, "BETA", x + w - 105, y + 14, 48, MutedColor);
-
-            UiPainter.RoundedPanel(canvas, x + w - 52, y + 10, 48, 22, 3, !isPl ? AccentColor : Surface, Border);
-            SmallTextRenderer.DrawCentered(canvas, "EN", x + w - 52, y + 14, 48, !isPl ? Color.White : TextColor);
+            UiControls.DrawButton(canvas, x + w - 105, y + 10, 48, 22, "BETA", isPl, false, false, false);
+            UiControls.DrawButton(canvas, x + w - 52, y + 10, 48, 22, "EN", !isPl, false, false, false);
 
             // Subtitle
-            SmallTextRenderer.Draw(canvas, "QUICK START - CHOOSE AN APPLICATION:", x + 4, y + 82, GoldColor);
+            UiComponents.DrawSectionTitle(canvas, x + 4, y + 80, w - 8, "QUICK START - CHOOSE AN APPLICATION", Surface);
 
             // Action cards (2 columns x 3 rows)
             int cardW = (w - 16) / 2;
@@ -237,24 +232,25 @@ namespace ZonderqOS.GUI.Apps
             int col2 = x + 12 + cardW;
 
             // Row 1
-            DrawActionCard(canvas, col1, y + 104, cardW, cardH, "⚓ Battleship", "Tactical strategy game with AI and sound", GreenColor);
-            DrawActionCard(canvas, col2, y + 104, cardW, cardH, "🎵 Chiptune Studio", "8-bit music synthesizer and retro keyboard", AccentColor);
+            DrawActionCard(canvas, col1, y + 104, cardW, cardH, IconType.Games, "Battleship", "Tactical strategy game with AI and sound", GreenColor);
+            DrawActionCard(canvas, col2, y + 104, cardW, cardH, IconType.Music, "Chiptune Studio", "8-bit music synthesizer and retro keyboard", AccentColor);
 
             // Row 2
-            DrawActionCard(canvas, col1, y + 158, cardW, cardH, "🔄 Update Center", "Download OTA updates or install from USB", GoldColor);
-            DrawActionCard(canvas, col2, y + 158, cardW, cardH, "🎨 Settings and Themes", "Customize desktop, colors and network options", TextColor);
+            DrawActionCard(canvas, col1, y + 158, cardW, cardH, IconType.Refresh, "Update Center", "Download OTA updates or install from USB", GoldColor);
+            DrawActionCard(canvas, col2, y + 158, cardW, cardH, IconType.Settings, "Settings and Themes", "Customize desktop, colors and network options", AccentColor);
 
             // Row 3
-            DrawActionCard(canvas, col1, y + 212, cardW, cardH, "📁 File Manager", "Browse files on the ZONDERQDATA partition", TextColor);
-            DrawActionCard(canvas, col2, y + 212, cardW, cardH, "💻 Terminal Console", "CLI shell, utilities and diagnostics", AccentColor);
+            DrawActionCard(canvas, col1, y + 212, cardW, cardH, IconType.FileManager, "File Manager", "Browse files on the ZONDERQDATA partition", GreenColor);
+            DrawActionCard(canvas, col2, y + 212, cardW, cardH, IconType.Terminal, "Terminal Console", "CLI shell, utilities and diagnostics", AccentColor);
         }
 
-        private void DrawActionCard(Canvas canvas, int x, int y, int w, int h, string title, string sub, Color accent)
+        private void DrawActionCard(Canvas canvas, int x, int y, int w, int h, IconType icon, string title, string sub, Color accent)
         {
-            UiPainter.RoundedPanel(canvas, x, y, w, h, 4, Panel, Border);
-            canvas.DrawFilledRectangle(accent, x + 2, y + 4, 3, h - 8);
-            SmallTextRenderer.Draw(canvas, title, x + 12, y + 8, TextColor);
-            SmallTextRenderer.Draw(canvas, sub, x + 12, y + 26, MutedColor);
+            UiPainter.RoundedPanel(canvas, x, y, w, h, UiMetrics.TileRadius, Panel, Border);
+            UiPainter.RoundedFill(canvas, x + 2, y + 6, 3, h - 12, 1, accent);
+            IconManager.DrawBadge(canvas, icon, x + 10, y + 9, 28, 7);
+            ModernFontAtlas.DrawTextClipped(canvas, title, x + 46, y + 7, Math.Max(40, w - 54), ModernFontSize.Body, TextColor, Panel);
+            ModernFontAtlas.DrawTextClipped(canvas, sub, x + 46, y + 26, Math.Max(40, w - 54), ModernFontSize.Small, MutedColor, Panel);
         }
 
         private void RenderNewFeaturesTab(Canvas canvas, int x, int y, int w, int h)
@@ -403,15 +399,15 @@ namespace ZonderqOS.GUI.Apps
 
         private void RenderFooter(Canvas canvas, int x, int y, int w, int h)
         {
-            SmallTextRenderer.Draw(canvas, "ZOnderqOS 1.0 Alpha - Thank you for testing this release!", x + 4, y + 10, MutedColor);
+            ModernFontAtlas.DrawTextClipped(canvas, "ZOnderqOS 1.0 Alpha - Thank you for testing this release!",
+                x + 4, y + 8, Math.Max(40, w - 134), ModernFontSize.Small, MutedColor, Surface);
 
             int btnW = 120;
             int btnH = 26;
             int btnX = x + w - btnW;
             int btnY = y + 3;
 
-            UiPainter.RoundedPanel(canvas, btnX, btnY, btnW, btnH, 4, AccentColor, AccentColor);
-            SmallTextRenderer.DrawCentered(canvas, "GET STARTED", btnX, btnY + 6, btnW, Color.White);
+            UiControls.DrawButton(canvas, btnX, btnY, btnW, btnH, "GET STARTED", true, false, false, false);
         }
     }
 }

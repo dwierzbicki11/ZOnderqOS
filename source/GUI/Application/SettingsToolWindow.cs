@@ -83,13 +83,13 @@ namespace ZonderqOS.GUI.Apps
             RenderStatus(canvas);
         }
 
+        protected virtual IconType HeaderIcon => IconType.Settings;
+
         protected virtual void RenderHeader(Canvas canvas)
         {
-            UiTypography.DisplayHeading(canvas, headerName, Window.X + 22, Window.Y + 48,
-                System.Math.Max(100, Window.Width - 44), Text, Surface);
-            ModernFontAtlas.DrawTextClipped(canvas, "F5 Refresh  |  Esc Close", Window.X + 22, Window.Y + 78,
-                System.Math.Max(100, Window.Width - 44), ModernFontSize.Small, Muted, Surface);
-            canvas.DrawLine(Border, Window.X + 22, Window.Y + 100, Window.X + Window.Width - 22, Window.Y + 100);
+            UiComponents.DrawAppBanner(canvas, Window.X + 22, Window.Y + 46,
+                System.Math.Max(100, Window.Width - 44), 56,
+                HeaderIcon, headerName, "F5 Refresh  |  Esc Close", Accent);
         }
 
         protected void DrawRow(Canvas canvas, int row, IconType icon, string title, string description,

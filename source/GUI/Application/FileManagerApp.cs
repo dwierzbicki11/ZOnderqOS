@@ -3446,17 +3446,16 @@ namespace ZonderqOS.GUI.Apps
         {
             int hdrH = FileManagerApp.ListHeaderHeight;
             int rowH = FileManagerApp.ListRowHeight;
-            canvas.DrawFilledRectangle(ChromeRaised, x + 1, y + 1, Math.Max(1, width - 2), hdrH);
-            canvas.DrawLine(ChromeBorder, x + 1, y + hdrH, x + width - 1, y + hdrH);
+            UiComponents.DrawTableFrame(canvas, x, y, width, height, hdrH);
 
             int sizeColW = 76;
             int typeColW = Math.Min(120, Math.Max(0, (width - 210)));
             int nameColW = Math.Max(40, width - sizeColW - typeColW - 36);
 
-            SmallTextRenderer.DrawClipped(canvas, "NAME", x + 30, y + 8, nameColW, SecondaryText);
+            ModernFontAtlas.DrawTextClipped(canvas, "NAME", x + 30, y + 6, nameColW, ModernFontSize.Small, SecondaryText, SystemTheme.WindowTitlebar);
             if (typeColW >= 56)
-                SmallTextRenderer.DrawClipped(canvas, "TYPE", x + 30 + nameColW + 6, y + 8, typeColW - 6, SecondaryText);
-            SmallTextRenderer.DrawClipped(canvas, "SIZE", x + width - sizeColW, y + 8, sizeColW - 6, SecondaryText);
+                ModernFontAtlas.DrawTextClipped(canvas, "TYPE", x + 30 + nameColW + 6, y + 6, typeColW - 6, ModernFontSize.Small, SecondaryText, SystemTheme.WindowTitlebar);
+            ModernFontAtlas.DrawTextClipped(canvas, "SIZE", x + width - sizeColW, y + 6, sizeColW - 6, ModernFontSize.Small, SecondaryText, SystemTheme.WindowTitlebar);
 
             int maxRows = Math.Max(1, (height - hdrH) / rowH);
             for (int r = 0; r < maxRows; r++)
@@ -3471,18 +3470,14 @@ namespace ZonderqOS.GUI.Apps
                     break;
 
                 bool selected = index == app.SelectedIndex;
-                if (selected)
-                {
-                    canvas.DrawFilledRectangle(SystemTheme.SurfaceSelected, x + 2, ry + 1, Math.Max(1, width - 4), rowH - 2);
-                    canvas.DrawFilledRectangle(Accent, x + 2, ry + 1, 3, rowH - 2);
-                }
+                Color rowBg = UiComponents.DrawTableRowSurface(canvas, x, ry, width, rowH, r, selected, false);
 
                 IconManager.DrawScaled(canvas, ResolveEntryIcon(entry), x + 8, ry + 5, 16, 16);
-                Color fg = selected ? Color.WhiteSmoke : MainText;
-                SmallTextRenderer.DrawClipped(canvas, entry.Name ?? "", x + 30, ry + 9, nameColW, fg);
+                Color fg = selected ? SystemTheme.PrimaryText : MainText;
+                ModernFontAtlas.DrawTextClipped(canvas, entry.Name ?? "", x + 30, ry + 6, nameColW, ModernFontSize.Small, fg, rowBg);
                 if (typeColW >= 56)
-                    SmallTextRenderer.DrawClipped(canvas, entry.FileTypeLabel ?? "", x + 30 + nameColW + 6, ry + 9, typeColW - 6, SecondaryText);
-                SmallTextRenderer.DrawClipped(canvas, entry.GetFormattedSize(), x + width - sizeColW, ry + 9, sizeColW - 6, SecondaryText);
+                    ModernFontAtlas.DrawTextClipped(canvas, entry.FileTypeLabel ?? "", x + 30 + nameColW + 6, ry + 6, typeColW - 6, ModernFontSize.Small, SecondaryText, rowBg);
+                ModernFontAtlas.DrawTextClipped(canvas, entry.GetFormattedSize(), x + width - sizeColW, ry + 6, sizeColW - 6, ModernFontSize.Small, SecondaryText, rowBg);
             }
         }
 
@@ -3497,29 +3492,30 @@ namespace ZonderqOS.GUI.Apps
 
             bool isDelete = app.DialogMode == 4;
             Color borderColor = isDelete ? SystemTheme.Error : Accent;
+            Color dlgBg = SystemTheme.SurfaceElevated;
             UiPainter.Shadow(canvas, x, y, width, height, UiMetrics.MenuRadius);
             UiPainter.RoundedPanel(canvas, x, y, width, height, UiMetrics.MenuRadius,
-                SystemTheme.SurfaceElevated, borderColor);
-            canvas.DrawFilledRectangle(borderColor, x, y, width, 28);
+                dlgBg, borderColor);
+            UiPainter.RoundedTop(canvas, x + 1, y + 1, width - 2, 28, UiMetrics.MenuRadius - 1, borderColor);
 
             if (isDelete)
             {
                 FileEntry t = app.ModalTargetEntry;
                 string itemLabel = t != null ? ((t.IsDirectory ? "folder" : "file") + " '" + t.Name + "'") : "item";
-                SmallTextRenderer.DrawClipped(canvas, "CONFIRM PERMANENT DELETE", x + 12, y + 9, width - 24, Color.WhiteSmoke);
-                SmallTextRenderer.DrawClipped(canvas, "Delete " + itemLabel + "?", x + 14, y + 44, width - 28, MainText);
-                SmallTextRenderer.DrawClipped(canvas, "Path: " + (t?.FullPath ?? ""), x + 14, y + 68, width - 28, SecondaryText);
-                SmallTextRenderer.DrawClipped(canvas, "This action cannot be undone on FAT32.", x + 14, y + 94, width - 28, SystemTheme.Warning);
-                SmallTextRenderer.DrawClipped(canvas, "ENTER CONFIRM DELETE   ESC CANCEL", x + 14, y + height - 26, width - 28, Color.WhiteSmoke);
+                ModernFontAtlas.DrawTextClipped(canvas, "CONFIRM PERMANENT DELETE", x + 12, y + 7, width - 24, ModernFontSize.Small, Color.White, borderColor);
+                ModernFontAtlas.DrawTextClipped(canvas, "Delete " + itemLabel + "?", x + 14, y + 42, width - 28, ModernFontSize.Body, MainText, dlgBg);
+                ModernFontAtlas.DrawTextClipped(canvas, "Path: " + (t?.FullPath ?? ""), x + 14, y + 68, width - 28, ModernFontSize.Small, SecondaryText, dlgBg);
+                ModernFontAtlas.DrawTextClipped(canvas, "This action cannot be undone on FAT32.", x + 14, y + 94, width - 28, ModernFontSize.Small, SystemTheme.Warning, dlgBg);
+                ModernFontAtlas.DrawTextClipped(canvas, "ENTER CONFIRM DELETE   ESC CANCEL", x + 14, y + height - 26, width - 28, ModernFontSize.Small, MainText, dlgBg);
             }
             else
             {
-                SmallTextRenderer.DrawClipped(canvas, "PROPERTIES: " + (app.DialogName ?? ""), x + 12, y + 9, width - 24, Color.WhiteSmoke);
-                SmallTextRenderer.DrawClipped(canvas, app.PropertiesLine1, x + 14, y + 44, width - 28, MainText);
-                SmallTextRenderer.DrawClipped(canvas, app.PropertiesLine2, x + 14, y + 68, width - 28, SecondaryText);
-                SmallTextRenderer.DrawClipped(canvas, app.PropertiesLine3, x + 14, y + 92, width - 28, SecondaryText);
-                SmallTextRenderer.DrawClipped(canvas, app.PropertiesLine4, x + 14, y + 116, width - 28, SystemTheme.AccentHover);
-                SmallTextRenderer.DrawClipped(canvas, "ENTER / ESC CLOSE", x + 14, y + height - 26, width - 28, SecondaryText);
+                ModernFontAtlas.DrawTextClipped(canvas, "PROPERTIES: " + (app.DialogName ?? ""), x + 12, y + 7, width - 24, ModernFontSize.Small, Color.White, borderColor);
+                ModernFontAtlas.DrawTextClipped(canvas, app.PropertiesLine1, x + 14, y + 42, width - 28, ModernFontSize.Body, MainText, dlgBg);
+                ModernFontAtlas.DrawTextClipped(canvas, app.PropertiesLine2, x + 14, y + 66, width - 28, ModernFontSize.Small, SecondaryText, dlgBg);
+                ModernFontAtlas.DrawTextClipped(canvas, app.PropertiesLine3, x + 14, y + 90, width - 28, ModernFontSize.Small, SecondaryText, dlgBg);
+                ModernFontAtlas.DrawTextClipped(canvas, app.PropertiesLine4, x + 14, y + 114, width - 28, ModernFontSize.Small, SystemTheme.AccentHover, dlgBg);
+                ModernFontAtlas.DrawTextClipped(canvas, "ENTER / ESC CLOSE", x + 14, y + height - 26, width - 28, ModernFontSize.Small, SecondaryText, dlgBg);
             }
         }
     }

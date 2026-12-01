@@ -17,13 +17,13 @@ namespace ZonderqOS.GUI.Apps
     /// </summary>
     public sealed class ImageViewerApp : Application
     {
-        private static readonly Color Surface = Color.FromArgb(19, 24, 30);
-        private static readonly Color Toolbar = Color.FromArgb(27, 34, 41);
-        private static readonly Color ToolbarHover = Color.FromArgb(39, 52, 64);
-        private static readonly Color Border = Color.FromArgb(56, 69, 81);
-        private static readonly Color Text = Color.FromArgb(229, 235, 240);
-        private static readonly Color Muted = Color.FromArgb(132, 149, 164);
-        private static readonly Color ViewBackground = Color.FromArgb(14, 18, 23);
+        private static Color Surface => SystemTheme.WindowBackground;
+        private static Color Toolbar => SystemTheme.PanelSurface;
+        private static Color ToolbarHover => SystemTheme.ButtonBackground;
+        private static Color Border => SystemTheme.Border;
+        private static Color Text => SystemTheme.PrimaryText;
+        private static Color Muted => SystemTheme.MutedText;
+        private static Color ViewBackground => SystemTheme.ChartBackground;
 
         private const int ToolbarHeight = 48;
         // The seven actions share geometry for painting and hit testing.
@@ -238,8 +238,7 @@ namespace ZonderqOS.GUI.Apps
             int y = Window.Y + 38;
             int width = Window.Width - 20;
 
-            canvas.DrawFilledRectangle(Toolbar, x, y, width, ToolbarHeight);
-            canvas.DrawRectangle(Border, x, y, width, ToolbarHeight);
+            UiComponents.DrawToolbarStrip(canvas, x, y, width, ToolbarHeight);
 
             for (int i = 0; i < ToolbarIcons.Length; i++)
             {
@@ -258,12 +257,12 @@ namespace ZonderqOS.GUI.Apps
                 int infoX = x + lastX + lastWidth + 14;
                 if (infoX < x + width - 120)
                 {
-                    SmallTextRenderer.DrawClipped(canvas, displayName, infoX, y + 10,
-                        System.Math.Max(20, x + width - infoX - 92), Text);
-                    SmallTextRenderer.DrawUIntWithSuffix(canvas, (ulong)zoomPercent, "%", infoX, y + 28, Muted);
+                    ModernFontAtlas.DrawTextClipped(canvas, displayName, infoX, y + 6,
+                        System.Math.Max(20, x + width - infoX - 92), ModernFontSize.Body, Text, Toolbar);
+                    ModernFontAtlas.DrawUInt(canvas, (ulong)zoomPercent, "%", infoX, y + 25,
+                        ModernFontSize.Small, Muted, Toolbar);
                     if (fitToWindow)
-                        SmallTextRenderer.Draw(canvas, " FIT", infoX + SmallTextRenderer.WidthUInt((ulong)zoomPercent) + 10,
-                            y + 28, SystemTheme.Accent);
+                        UiComponents.DrawStatusBadge(canvas, infoX + 46, y + 23, 48, 19, "FIT", SystemTheme.Accent);
                 }
             }
         }
@@ -286,16 +285,15 @@ namespace ZonderqOS.GUI.Apps
 
         private static void DrawToolbarButton(Canvas canvas, int x, int y, int width, IconType icon, string text)
         {
-            canvas.DrawFilledRectangle(ToolbarHover, x, y, width, 38);
-            canvas.DrawRectangle(Border, x, y, width, 38);
+            UiPainter.RoundedPanel(canvas, x, y, width, 38, UiMetrics.ButtonRadius, ToolbarHover, Border);
 
             if (!string.IsNullOrEmpty(text))
             {
-                SmallTextRenderer.DrawCentered(canvas, text, x, y + 16, width, Text);
+                ModernFontAtlas.DrawTextCentered(canvas, text, x, y + 11, width, ModernFontSize.Body, Text, ToolbarHover);
                 return;
             }
 
-            IconManager.DrawScaled(canvas, icon, x + (width - 20) / 2, y + 9, 20, 20);
+            IconManager.DrawTinted(canvas, icon, x + (width - 20) / 2, y + 9, 20, 20, Text, ToolbarHover);
         }
 
         private void RenderViewport(Canvas canvas)
@@ -305,24 +303,23 @@ namespace ZonderqOS.GUI.Apps
             int width = GetViewportWidth();
             int height = GetViewportHeight();
 
-            canvas.DrawFilledRectangle(ViewBackground, x, y, width, height);
-            canvas.DrawRectangle(Border, x, y, width, height);
+            UiPainter.RoundedPanel(canvas, x, y, width, height, UiMetrics.TileRadius, ViewBackground, Border);
 
             if (sourcePixels == null || sourceWidth <= 0 || sourceHeight <= 0)
             {
                 if (width >= 100 && height >= 180)
                 {
-                    IconManager.DrawScaled(canvas, IconType.ImageViewer,
-                        x + (width - 56) / 2, y + height / 2 - 72, 56, 56);
-                    SmallTextRenderer.DrawCentered(canvas, "NO IMAGE OPEN", x + 8,
-                        y + height / 2 + 4, width - 16, Text);
-                    SmallTextRenderer.DrawCentered(canvas, "Open PNG/BMP by double-clicking in File Manager", x + 8,
-                        y + height / 2 + 24, width - 16, Muted);
+                    int cardW = System.Math.Min(width - 40, 360);
+                    int cardH = System.Math.Min(height - 40, 148);
+                    UiComponents.DrawEmptyState(canvas,
+                        x + (width - cardW) / 2, y + (height - cardH) / 2, cardW, cardH,
+                        IconType.ImageViewer, "NO IMAGE OPEN",
+                        "Open PNG/BMP by double-clicking in File Manager");
                 }
                 else if (width >= 40 && height >= 20)
                 {
-                    SmallTextRenderer.DrawClipped(canvas, "NO IMAGE OPEN",
-                        x + 6, y + (height - 12) / 2, width - 12, Text);
+                    ModernFontAtlas.DrawTextClipped(canvas, "NO IMAGE OPEN",
+                        x + 6, y + (height - 14) / 2, width - 12, ModernFontSize.Small, Text, ViewBackground);
                 }
                 return;
             }
@@ -370,10 +367,10 @@ namespace ZonderqOS.GUI.Apps
             int x = Window.X + 10;
             int y = Window.Y + Window.Height - FooterHeight - 6;
             int width = Window.Width - 20;
-            canvas.DrawFilledRectangle(Toolbar, x, y, width, FooterHeight);
-            canvas.DrawLine(Border, x, y, x + width, y);
-            SmallTextRenderer.DrawClipped(canvas, status, x + 8, y + 11,
-                System.Math.Max(20, width - 16), Muted);
+            UiPainter.RoundedPanel(canvas, x, y, width, FooterHeight, UiMetrics.ButtonRadius, Toolbar, Border);
+            UiPainter.RoundedFill(canvas, x + 9, y + 11, 7, 7, 3, SystemTheme.Accent);
+            ModernFontAtlas.DrawTextClipped(canvas, status, x + 22, y + 8,
+                System.Math.Max(20, width - 30), ModernFontSize.Small, Muted, Toolbar);
         }
 
         private int GetViewportWidth()

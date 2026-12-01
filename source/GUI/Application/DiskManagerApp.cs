@@ -356,35 +356,35 @@ namespace ZonderqOS.GUI.Apps
                 }
 
                 IconType icon = tab == 0 ? IconType.DiskManager : tab == 1 ? IconType.FileManager : IconType.Folder;
-                IconManager.DrawScaled(canvas, icon, x + 14, ry + 16, 24, 24);
-                RenderListText(canvas, index, x + 50, ry, width - 66, selected);
+                IconManager.DrawBadge(canvas, icon, x + 12, ry + 13, 32, 8);
+                RenderListText(canvas, index, x + 52, ry, width - 66, selected, bg);
             }
         }
 
-        private void RenderListText(Canvas canvas, int index, int x, int y, int width, bool selected)
+        private void RenderListText(Canvas canvas, int index, int x, int y, int width, bool selected, Color rowBg)
         {
             if (tab == 0)
             {
-                SmallTextRenderer.DrawClipped(canvas, deviceModels[index] ?? deviceNames[index] ?? "DISK", x, y + 15, width - 150, Text);
-                SmallTextRenderer.DrawClipped(canvas, deviceDetails[index] ?? string.Empty, x, y + 35, width - 150, Muted);
-                DrawSizeChip(canvas, x + width - 135, y + 12, 125, deviceSizeMb[index], selected ? SystemTheme.Accent : Text);
+                ModernFontAtlas.DrawTextClipped(canvas, deviceModels[index] ?? deviceNames[index] ?? "DISK", x, y + 10, width - 150, ModernFontSize.Body, Text, rowBg);
+                ModernFontAtlas.DrawTextClipped(canvas, deviceDetails[index] ?? string.Empty, x, y + 32, width - 150, ModernFontSize.Small, Muted, rowBg);
+                DrawSizeChip(canvas, x + width - 135, y + 16, 125, deviceSizeMb[index], selected ? SystemTheme.Accent : Text);
             }
             else if (tab == 1)
             {
-                SmallTextRenderer.DrawClipped(canvas, partitionNames[index] ?? "PARTITION", x, y + 15, width - 190, Text);
-                SmallTextRenderer.DrawClipped(canvas, partitionDetails[index] ?? string.Empty, x, y + 35, width - 190, Muted);
+                ModernFontAtlas.DrawTextClipped(canvas, partitionNames[index] ?? "PARTITION", x, y + 10, width - 190, ModernFontSize.Body, Text, rowBg);
+                ModernFontAtlas.DrawTextClipped(canvas, partitionDetails[index] ?? string.Empty, x, y + 32, width - 190, ModernFontSize.Small, Muted, rowBg);
                 string mount = partitionMounts[index];
                 if (!string.IsNullOrEmpty(mount))
-                    SmallTextRenderer.DrawClipped(canvas, mount, x + width - 180, y + 35, 170,
-                        partitionSourceIndex[index] == 0 ? Warning : Good);
+                    ModernFontAtlas.DrawTextClipped(canvas, mount, x + width - 180, y + 35, 170, ModernFontSize.Small,
+                        partitionSourceIndex[index] == 0 ? Warning : Good, rowBg);
                 DrawSizeChip(canvas, x + width - 180, y + 8, 170, partitionSizeMb[index], selected ? SystemTheme.Accent : Text);
             }
             else
             {
-                SmallTextRenderer.DrawClipped(canvas, mountNames[index] ?? "MOUNT", x, y + 15, width - 150, Text);
-                SmallTextRenderer.DrawClipped(canvas, mountDetails[index] ?? string.Empty, x, y + 35, width - 150, Muted);
-                SmallTextRenderer.DrawClipped(canvas, mountSources[index] ?? string.Empty, x + width - 130, y + 25, 120,
-                    selected ? SystemTheme.Accent : Good);
+                ModernFontAtlas.DrawTextClipped(canvas, mountNames[index] ?? "MOUNT", x, y + 10, width - 150, ModernFontSize.Body, Text, rowBg);
+                ModernFontAtlas.DrawTextClipped(canvas, mountDetails[index] ?? string.Empty, x, y + 32, width - 150, ModernFontSize.Small, Muted, rowBg);
+                ModernFontAtlas.DrawTextClipped(canvas, mountSources[index] ?? string.Empty, x + width - 130, y + 21, 120, ModernFontSize.Small,
+                    selected ? SystemTheme.Accent : Good, rowBg);
             }
         }
 
@@ -405,13 +405,12 @@ namespace ZonderqOS.GUI.Apps
             int y = Window.Y + ListTopOffset;
             int width = Window.Width - ListWidth - 50;
             int height = 382;
-            UiPainter.Card(canvas, x, y, width, height);
-            SmallTextRenderer.Draw(canvas, "DETAILS", x + 16, y + 16, Text);
-            canvas.DrawLine(Border, x + 16, y + 36, x + width - 16, y + 36);
+            UiComponents.DrawDashboardCard(canvas, x, y, width, height, "STORAGE DETAILS", SystemTheme.Accent);
 
             if (CurrentCount() <= 0 || selection < 0 || selection >= CurrentCount())
             {
-                SmallTextRenderer.Draw(canvas, "NO ITEM SELECTED", x + 16, y + 58, Muted);
+                UiComponents.DrawEmptyState(canvas, x + 16, y + 54, width - 32, 130,
+                    IconType.DiskManager, "NO ITEM SELECTED", "Select a disk, partition or mount");
                 return;
             }
 
