@@ -30,6 +30,7 @@ namespace ZonderqOS.GUI.Apps
         private const int ClipboardTimeoutSeconds = 20;
 
         private string vaultSalt = "";
+        private string vaultHeaderVersion = "";
 
         private struct VaultEntry
         {
@@ -191,7 +192,10 @@ namespace ZonderqOS.GUI.Apps
 
             string candidatePin = pinInput;
             string effectiveSalt = string.IsNullOrEmpty(vaultSalt) ? FallbackSalt : vaultSalt;
-            string enteredHash = HashPin(candidatePin, effectiveSalt);
+            // v2/v3 headers store the legacy SHA-256 PIN hash; only v4 uses PBKDF2.
+            string enteredHash = (vaultHeaderVersion == "ZONDERQ_VAULT_v3" || vaultHeaderVersion == "ZONDERQ_VAULT_v2")
+                ? HashPinLegacy(candidatePin, effectiveSalt)
+                : HashPin(candidatePin, effectiveSalt);
             if (Crypto.FixedTimeEquals(enteredHash, masterPinHash))
             {
                 if (!DecryptVaultData(candidatePin))
@@ -260,8 +264,10 @@ namespace ZonderqOS.GUI.Apps
             try
             {
                 string[] lines = File.ReadAllLines(vaultPath);
-                if (lines.Length >= 3 && (lines[0] == "ZONDERQ_VAULT_v3" || lines[0] == "ZONDERQ_VAULT_v2"))
+                string header = lines.Length > 0 ? lines[0].Trim() : "";
+                if (lines.Length >= 3 && (header == "ZONDERQ_VAULT_v4" || header == "ZONDERQ_VAULT_v3" || header == "ZONDERQ_VAULT_v2"))
                 {
+                    vaultHeaderVersion = header;
                     vaultSalt = lines[1].Trim();
                     masterPinHash = lines[2].Trim();
                 }
@@ -538,6 +544,7 @@ namespace ZonderqOS.GUI.Apps
 
                 if (File.Exists(backupPath))
                     File.Delete(backupPath);
+                vaultHeaderVersion = "ZONDERQ_VAULT_v4";
 
                 // Protect permissions: 600 for active owner
                 PermissionManager.SetPermission(vaultPath, owner, 600);
