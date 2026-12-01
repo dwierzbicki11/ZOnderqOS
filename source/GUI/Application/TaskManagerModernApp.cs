@@ -1852,20 +1852,21 @@ namespace ZonderqOS.GUI.Apps
                 canvas.DrawLine(Border, contentX, Y + HeaderHeight, X + Width - 4, Y + HeaderHeight);
                 return;
             }
-            UiTypography.DisplayHeading(canvas, title, contentX + 4, Y + 9, 170, Text, Chrome);
+            UiTypography.DisplayHeading(canvas, title, contentX + 4, Y + 9, 210, Text, Chrome);
             int refresh = X + Width - 210;
             int end = X + Width - 114;
             int clock = Math.Max(contentX + 120, refresh - 154);
             if (Width >= 820)
             {
-                int searchX = contentX + 158;
-                int searchW = Math.Max(84, Math.Min(164, refresh - 256 - searchX));
-                if (searchW >= 84 && (app.ActivePage == TaskManagerModernApp.PageProcesses || app.ActivePage == TaskManagerModernApp.PageDetails))
+                bool isSearchPage = app.ActivePage == TaskManagerModernApp.PageProcesses || app.ActivePage == TaskManagerModernApp.PageDetails;
+                int searchX = isSearchPage ? contentX + 158 : contentX + 216;
+                int searchW = Math.Max(0, Math.Min(164, refresh - 256 - searchX));
+                if (searchW >= 84 && isSearchPage)
                 {
                     UiComponents.DrawSearchField(canvas, searchX, Y + 11, searchW, 28,
                         app.SearchQuery, "Filter tasks...", !string.IsNullOrEmpty(app.SearchQuery));
                 }
-                else if (searchW >= 84)
+                else if (searchW >= 104)
                 {
                     UiComponents.DrawStatusBadge(canvas, searchX, Y + 13, Math.Min(126, searchW), 24, "LIVE TELEMETRY", Good);
                 }
@@ -2538,7 +2539,7 @@ namespace ZonderqOS.GUI.Apps
 
             int rx = x + halfW + 10;
             UiComponents.DrawDashboardCard(canvas, rx, cardsY, halfW, cardsH, "HARDWARE TELEMETRY STATUS", Accent);
-            DrawKeyTextInCard(canvas, rx + 12, cardsY + 34, halfW - 24, "GPU Load", "N/A - Hardware telemetry unavailable");
+            DrawKeyTextInCard(canvas, rx + 12, cardsY + 34, halfW - 24, "GPU Load", "N/A (No HW telemetry)");
             DrawKeyTextInCard(canvas, rx + 12, cardsY + 56, halfW - 24, "3D Engine", app.Telemetry.Gpu3DCapabilityText);
             DrawKeyTextInCard(canvas, rx + 12, cardsY + 78, halfW - 24, "Frame Time", app.Telemetry.GpuFrameTimeText);
             DrawKeyTextInCard(canvas, rx + 12, cardsY + 100, halfW - 24, "Damage Mode", "CursorDamageRenderer");

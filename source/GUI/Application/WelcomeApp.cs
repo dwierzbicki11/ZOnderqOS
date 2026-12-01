@@ -154,9 +154,9 @@ namespace ZonderqOS.GUI.Apps
             base.Render(canvas);
 
             int x = Window.X + 8;
-            int y = Window.Y + 28;
+            int y = Window.Y + 38;
             int w = Window.Width - 16;
-            int h = Window.Height - 36;
+            int h = Window.Height - 46;
 
             canvas.DrawFilledRectangle(Surface, x, y, w, h);
             canvas.DrawRectangle(Border, x, y, w, h);

@@ -162,7 +162,7 @@ def run_taskmanager_session(temp_root):
         shots.append(capture(channel, session_dir, TM_OUT, "tm_6_drivers"))
         HELPERS.send_keys(channel, "f11", delay=0.9)
         shots.append(capture(channel, session_dir, TM_OUT, "tm_7_power_sensors"))
-        HELPERS.send_keys(channel, "f12", delay=0.9)
+        HELPERS.send_keys(channel, "tab", delay=0.9)
         shots.append(capture(channel, session_dir, TM_OUT, "tm_8_diagnostics"))
 
         close_window(channel)
@@ -244,6 +244,12 @@ def main():
     try:
         if only in ("all", "taskmanager"):
             all_shots["taskmanager_v4"] = run_taskmanager_session(temp_root)
+        if only == "polish":
+            all_shots["taskmanager_v4"] = run_taskmanager_session(temp_root)
+            all_shots["polish_apps"] = run_apps_batch(temp_root, "polish_apps", [
+                ("app_app_center", "app center"),
+                ("app_system_updater", "system updates"),
+            ], run_nano=False)
         if only in ("all", "batch1"):
             all_shots["apps_batch1"] = run_apps_batch(temp_root, "apps_batch1", batch1, run_nano=True)
         if only in ("all", "batch2"):

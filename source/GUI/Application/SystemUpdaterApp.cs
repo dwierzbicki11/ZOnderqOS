@@ -49,7 +49,7 @@ namespace ZonderqOS.GUI.Apps
         public SystemUpdaterApp(int x, int y, Action onClose) : base("System Updates")
         {
             closeCallback = onClose;
-            Window = new Window(x, y, 620, 440, "ZonderqOS Update Center");
+            Window = new Window(x, y, 620, 478, "ZonderqOS Update Center");
             Window.CloseAction = Close;
 
             UpdateManager.Initialize();
@@ -136,15 +136,15 @@ namespace ZonderqOS.GUI.Apps
                     return;
                 }
 
-                // 1. Channel Selector Pill (wx + 12, wy + 76, 105, 24)
-                if (Hit(mouseX, mouseY, wx + 12, wy + 76, 105, 24))
+                // 1. Channel Selector Pill (wx + 12, wy + 76, 118, 24)
+                if (Hit(mouseX, mouseY, wx + 12, wy + 76, 118, 24))
                 {
                     CycleChannel();
                     return;
                 }
 
-                // 1b. Source Selector Pill (wx + 122, wy + 76, 115, 24)
-                if (Hit(mouseX, mouseY, wx + 122, wy + 76, 115, 24))
+                // 1b. Source Selector Pill (wx + 134, wy + 76, 126, 24)
+                if (Hit(mouseX, mouseY, wx + 134, wy + 76, 126, 24))
                 {
                     CycleSourceMode();
                     return;
@@ -552,7 +552,7 @@ namespace ZonderqOS.GUI.Apps
                 UpdateChannel.Testing => "CHANNEL: TESTING",
                 _ => "CHANNEL: STABLE"
             };
-            UiControls.DrawButton(canvas, x, y, 105, h, chText, false, false, false, false);
+            UiControls.DrawButton(canvas, x, y, 118, h, chText, false, false, false, false);
 
             string srcText = UpdateManager.SourceMode switch
             {
@@ -560,7 +560,7 @@ namespace ZonderqOS.GUI.Apps
                 UpdateSourceMode.CloudAuto => "AUTO (USB/CLOUD)",
                 _ => "USB (OFFLINE)"
             };
-            UiControls.DrawButton(canvas, x + 110, y, 115, h, srcText, false, false, false, false);
+            UiControls.DrawButton(canvas, x + 122, y, 126, h, srcText, false, false, false, false);
 
             UiControls.DrawButton(canvas, x + w - 245, y, 115, h, "CHECK UPDATES", true, false, false, false);
 

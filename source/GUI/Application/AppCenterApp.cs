@@ -236,9 +236,10 @@ namespace ZonderqOS.GUI.Apps
             int y = Window.Y + 111;
             int totalWidth = Window.Width - 36;
             const int gap = 7;
-            int tabWidth = (totalWidth - gap * 3) / 4;
+            int count = CategoryLabels.Length;
+            int tabWidth = (totalWidth - gap * (count - 1)) / count;
 
-            for (int i = 0; i < CategoryLabels.Length; i++)
+            for (int i = 0; i < count; i++)
             {
                 int tx = x + i * (tabWidth + gap);
                 bool selected = category == i;
@@ -337,7 +338,7 @@ namespace ZonderqOS.GUI.Apps
             IconManager.DrawBadge(canvas, app.Icon, x + 16, y + 48, 46, 10);
             UiTypography.Subheading(canvas, app.Name, x + 74, y + 52,
                 Math.Max(50, width - 90), Text, Panel);
-            UiComponents.DrawStatusBadge(canvas, x + 74, y + 76, 136, 20, "ZONDERQOS BUILT-IN", Good);
+            UiComponents.DrawStatusBadge(canvas, x + 74, y + 76, 154, 20, "ZONDERQOS BUILT-IN", Good);
 
             DrawDetailLine(canvas, x, y + 122, width, "CATEGORY", CategoryLabel(app.Category), Text);
             DrawDetailLine(canvas, x, y + 153, width, "STATUS", "INSTALLED", Good);
@@ -406,8 +407,9 @@ namespace ZonderqOS.GUI.Apps
             int tabsY = Window.Y + 111;
             int totalWidth = Window.Width - 36;
             const int gap = 7;
-            int tabWidth = (totalWidth - gap * 3) / 4;
-            for (int i = 0; i < CategoryLabels.Length; i++)
+            int count = CategoryLabels.Length;
+            int tabWidth = (totalWidth - gap * (count - 1)) / count;
+            for (int i = 0; i < count; i++)
             {
                 int tx = tabsX + i * (tabWidth + gap);
                 if (Hit(mouseX, mouseY, tx, tabsY, tabWidth, 37))
