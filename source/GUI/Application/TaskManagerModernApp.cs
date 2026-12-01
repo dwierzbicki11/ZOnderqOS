@@ -147,6 +147,29 @@ namespace ZonderqOS.GUI.Apps
         private string memoryPressureBadgeText = "PRESSURE: LOW";
         private string heapPoolUsedLabelText = "Heap Pool Used: 0.00 MB (0.00%)";
         private string freeMemoryLabelText = "Free: 0.00 MB";
+        private string labelSchedulerSource;
+        private int labelSchedulerThreads = -1;
+        private string schedulerSuffixText = "N/A sched";
+        private string schedulerBadgeText = "SCHED: Stride";
+        private string schedulerDiagText = "Stride  |  Threads: 0";
+        private string pressureSuffixText = "LOW pressure";
+        private uint labelOnlineCpu = uint.MaxValue;
+        private int labelLogicalTotal = -1;
+        private string logicalHeaderText = "Logical Processors";
+        private int labelDiskCount = -1;
+        private string disksBadgeText = "DISKS: 0";
+        private string labelNetKindSource;
+        private string labelNetStateSource;
+        private string networkSubtitleText = "N/A  |  OFFLINE";
+        private static readonly string[] PercentLabels = BuildPercentLabels();
+
+        private static string[] BuildPercentLabels()
+        {
+            string[] labels = new string[101];
+            for (int i = 0; i <= 100; i++)
+                labels[i] = i.ToString() + "%";
+            return labels;
+        }
         private int lastLayoutW = -1;
         private int lastLayoutH = -1;
         private int lastLayoutX = int.MinValue;
@@ -714,7 +737,7 @@ namespace ZonderqOS.GUI.Apps
                 telemetry.Refresh(cpuInfo, UsedPages, totalPages, rawGfxBufferBytes,
                     fbW, fbH,
                     refreshDevicesAndStorage: true);
-                RefreshMemoryRenderLabels();
+                RefreshRenderLabels();
             }
             status = GetPageTitle(page);
         }
@@ -770,7 +793,7 @@ namespace ZonderqOS.GUI.Apps
                     fbW, fbH,
                     refreshDevicesAndStorage: !telemetry.HasHardwareSnapshot,
                     refreshServices: false);
-                RefreshMemoryRenderLabels();
+                RefreshRenderLabels();
             }
         }
 
@@ -887,7 +910,7 @@ namespace ZonderqOS.GUI.Apps
                 refreshServices: needServices);
             // Start the interval after expensive sampling completes, including
             // F5 and toolbar refreshes, rather than immediately sampling again.
-            RefreshMemoryRenderLabels();
+            RefreshRenderLabels();
             lastRefreshTicks = Stopwatch.GetTimestamp();
         }
 
@@ -1069,7 +1092,7 @@ namespace ZonderqOS.GUI.Apps
                 rawGcEnabled = false;
             }
             RecordHistory(memoryHistory, ref memoryHistoryCount, ref memoryHistoryWrite, (int)usedMemoryPercent);
-            RefreshMemoryRenderLabels();
+            RefreshRenderLabels();
         }
 
         private void UpdateCpuSnapshot()
@@ -1200,6 +1223,7 @@ namespace ZonderqOS.GUI.Apps
             lastCpuTimestamp = now;
             lastBusyCpuNs = busyTotal;
             ClampLogicalPage();
+            RefreshRenderLabels();
         }
 
         private void EnsureLogicalCapacity(int required)
@@ -1256,6 +1280,7 @@ namespace ZonderqOS.GUI.Apps
                 storageDeviceCount = 0;
                 storagePartitionCount = 0;
             }
+            RefreshRenderLabels();
         }
 
         private static ulong TicksToNanoseconds(ulong ticks, ulong frequency)
@@ -1457,14 +1482,55 @@ namespace ZonderqOS.GUI.Apps
         internal string MemoryPressureBadgeText => memoryPressureBadgeText;
         internal string HeapPoolUsedLabelText => heapPoolUsedLabelText;
         internal string FreeMemoryLabelText => freeMemoryLabelText;
+        internal string SchedulerSuffixText => schedulerSuffixText;
+        internal string SchedulerBadgeText => schedulerBadgeText;
+        internal string SchedulerDiagText => schedulerDiagText;
+        internal string PressureSuffixText => pressureSuffixText;
+        internal string LogicalHeaderText => logicalHeaderText;
+        internal string DisksBadgeText => disksBadgeText;
+        internal string NetworkSubtitleText => networkSubtitleText;
+        internal string CpuPercentText => PercentLabels[Math.Max(0, Math.Min(100, cpuUsagePercent))];
 
-        private void RefreshMemoryRenderLabels()
+        private void RefreshRenderLabels()
         {
+            if (telemetry == null || memoryCache == null)
+                return;
             string pressure = telemetry.MemoryPressureText;
             if (!ReferenceEquals(pressure, labelPressureSource))
             {
                 labelPressureSource = pressure;
                 memoryPressureBadgeText = "PRESSURE: " + pressure;
+                pressureSuffixText = pressure + " pressure";
+            }
+            string sched = schedulerName;
+            if (!ReferenceEquals(sched, labelSchedulerSource) || schedulerThreadCount != labelSchedulerThreads)
+            {
+                labelSchedulerSource = sched;
+                labelSchedulerThreads = schedulerThreadCount;
+                string shown = sched ?? "Stride";
+                schedulerSuffixText = sched + " sched";
+                schedulerBadgeText = "SCHED: " + shown;
+                schedulerDiagText = shown + "  |  Threads: " + schedulerThreadCount;
+            }
+            int logicalTotal = LogicalDisplayCount;
+            if (onlineCpuCount != labelOnlineCpu || logicalTotal != labelLogicalTotal)
+            {
+                labelOnlineCpu = onlineCpuCount;
+                labelLogicalTotal = logicalTotal;
+                logicalHeaderText = "Logical Processors (Active Online: " + onlineCpuCount + " / Detected: " + logicalTotal + ")";
+            }
+            if (storageDeviceCount != labelDiskCount)
+            {
+                labelDiskCount = storageDeviceCount;
+                disksBadgeText = "DISKS: " + storageDeviceCount;
+            }
+            string netKind = telemetry.NetKindText;
+            string netState = telemetry.NetStateText;
+            if (!ReferenceEquals(netKind, labelNetKindSource) || !ReferenceEquals(netState, labelNetStateSource))
+            {
+                labelNetKindSource = netKind;
+                labelNetStateSource = netState;
+                networkSubtitleText = (netKind ?? "N/A") + "  |  " + (netState ?? "OFFLINE");
             }
             string detail = memoryCache.MemoryDetailText;
             if (!ReferenceEquals(detail, labelDetailSource))
@@ -1952,11 +2018,11 @@ namespace ZonderqOS.GUI.Apps
             UiComponents.DrawMetricCardNum(canvas, x, Y + SummaryTop, cardW, SummaryHeight,
                 "GUI APPS", (ulong)app.GuiAppCount, "", "Active windows", SystemTheme.ChartCpu);
             UiComponents.DrawMetricCardNum(canvas, x + cardW + gap, Y + SummaryTop, cardW, SummaryHeight,
-                "THREADS", (ulong)Math.Max(0, app.SchedulerThreadCount), "", app.SchedulerName + " sched", SystemTheme.ChartStorage);
+                "THREADS", (ulong)Math.Max(0, app.SchedulerThreadCount), "", app.SchedulerSuffixText, SystemTheme.ChartStorage);
             UiComponents.DrawMetricCardNum(canvas, x + (cardW + gap) * 2, Y + SummaryTop, cardW, SummaryHeight,
                 "CPU LOAD", (ulong)app.CpuUsagePercent, "%", "Single-core active", SystemTheme.Accent, app.CpuUsagePercent);
             UiComponents.DrawMetricCard(canvas, x + (cardW + gap) * 3, Y + SummaryTop, cardW, SummaryHeight,
-                "HEAP MEMORY", app.MemoryUsageText, app.Telemetry.MemoryPressureText + " pressure", SystemTheme.ChartMemory);
+                "HEAP MEMORY", app.MemoryUsageText, app.PressureSuffixText, SystemTheme.ChartMemory);
             RenderTable(canvas, x, width);
         }
 
@@ -2321,7 +2387,7 @@ namespace ZonderqOS.GUI.Apps
             int total = app.LogicalDisplayCount;
             int start = app.LogicalPageStart;
             int count = Math.Min(app.LogicalPerPageCount, Math.Max(0, total - start));
-            ModernFontAtlas.DrawTextClipped(canvas, "Logical Processors (Active Online: " + app.OnlineCpuCount + " / Detected: " + total + ")",
+            ModernFontAtlas.DrawTextClipped(canvas, app.LogicalHeaderText,
                 x, y, Math.Max(120, width - 120), ModernFontSize.Small, Muted, Chrome);
             if (app.LogicalPageCount > 1)
             {
@@ -2428,17 +2494,25 @@ namespace ZonderqOS.GUI.Apps
             SmallTextRenderer.DrawMiBOrNa(canvas, app.RawGcFragmentedBytes, app.RawGcEnabled, rightValX, cardsY + 92, Text);
             DrawKeyLabelInCard(canvas, rx + 12, cardsY + 108, cardW - 24, "GC Collects");
             SmallTextRenderer.DrawGcCollections(canvas, app.RawGcCollectionIndex, app.RawGcObjectsFreed, app.RawGcEnabled, rightValX, cardsY + 111, Text);
+            // MemoryOptimizer counters. "GC Candidate" is unrooted cache memory,
+            // NOT physical RAM already reclaimed by OrionGC.
             if (cardsH >= 146)
                 DrawKeyInCard(canvas, rx + 12, cardsY + 127, cardW - 24, "Cache Sweeps", app.OptimizerSweeps, null);
             if (cardsH >= 165)
-                DrawKeyInCard(canvas, rx + 12, cardsY + 146, cardW - 24, "Candidate KiB", app.OptimizerCandidateKiB, " KiB");
+                DrawKeyInCard(canvas, rx + 12, cardsY + 146, cardW - 24, "GC Candidate KiB", app.OptimizerCandidateKiB, " KiB");
+            if (cardsH >= 184)
+                DrawKeyInCard(canvas, rx + 12, cardsY + 165, cardW - 24, "MemOpt Samples", app.OptimizerSamples, null);
+            if (cardsH >= 203)
+                DrawKeyInCard(canvas, rx + 12, cardsY + 184, cardW - 24, "MemOpt Requests", app.OptimizerRequests, null);
+            if (cardsH >= 222)
+                DrawKeyInCard(canvas, rx + 12, cardsY + 203, cardW - 24, "Detached Buffers", app.OptimizerDetachedBuffers, null);
         }
 
         private void RenderSystem(Canvas canvas, int x, int y, int width)
         {
             UiTypography.Subheading(canvas, "System & Scheduler", x, y, width - 140, Text, Chrome);
             UiComponents.DrawStatusBadge(canvas, x + width - 128, y, 128, 24,
-                "SCHED: " + (app.SchedulerName ?? "Stride"), Good);
+                app.SchedulerBadgeText, Good);
 
             int cardY = y + 32;
             int gap = 8;
@@ -2476,7 +2550,7 @@ namespace ZonderqOS.GUI.Apps
         {
             UiTypography.Subheading(canvas, "Storage", x, y, 100, Text, Chrome);
             ModernFontAtlas.DrawTextClipped(canvas, "Block Devices, Partitions & A/B Boot Slots", x + 94, y + 3, Math.Max(80, width - 230), ModernFontSize.Small, Muted, Chrome);
-            UiComponents.DrawStatusBadge(canvas, x + width - 128, y, 128, 24, "DISKS: " + app.StorageDeviceCount, SystemTheme.ChartStorage);
+            UiComponents.DrawStatusBadge(canvas, x + width - 128, y, 128, 24, app.DisksBadgeText, SystemTheme.ChartStorage);
 
             int cardsY = y + 32;
             int gap = 8;
@@ -2520,7 +2594,7 @@ namespace ZonderqOS.GUI.Apps
             int heroY = y + 32;
             UiComponents.DrawAppBanner(canvas, x, heroY, width, 58, IconType.Network,
                 app.Telemetry.NetAdapterText ?? "No Active Adapter",
-                (app.Telemetry.NetKindText ?? "N/A") + "  |  " + (app.Telemetry.NetStateText ?? "OFFLINE"),
+                app.NetworkSubtitleText,
                 SystemTheme.ChartNetwork);
 
             // Two structured IPv4 & Traffic cards
@@ -2827,7 +2901,7 @@ namespace ZonderqOS.GUI.Apps
             UiComponents.DrawDashboardCard(canvas, x, cardY, width, cardH, "DIAGNOSTICS SUMMARY & REPORT STATUS", Accent);
             DrawKeyTextInCard(canvas, x + 14, cardY + 38, width - 28, "Doctor Status", app.Telemetry.LastDiagnosticsSummary);
             DrawKeyTextInCard(canvas, x + 14, cardY + 64, width - 28, "Last Export", app.Telemetry.LastExportPath);
-            DrawKeyTextInCard(canvas, x + 14, cardY + 90, width - 28, "Scheduler", (app.SchedulerName ?? "Stride") + "  |  Threads: " + app.SchedulerThreadCount);
+            DrawKeyTextInCard(canvas, x + 14, cardY + 90, width - 28, "Scheduler", app.SchedulerDiagText);
             if (cardH >= 140)
             {
                 UiComponents.DrawStatusBadge(canvas, x + 14, cardY + 116, 178, 24, "F6 RUN SYSTEM DOCTOR", Good);
@@ -2871,7 +2945,7 @@ namespace ZonderqOS.GUI.Apps
             if (labels)
             {
                 if (graphKind == GraphCpu)
-                    liveBadge = app.CpuUsagePercent + "%";
+                    liveBadge = app.CpuPercentText;
                 else if (graphKind == GraphMemory)
                     liveBadge = app.MemoryUsageText;
             }

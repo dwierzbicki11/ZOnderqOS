@@ -77,10 +77,13 @@ class MemoryOptimizerContracts(unittest.TestCase):
         self.assertIn("unrootedCandidateBytes", POLICY)
         self.assertIn("public readonly struct MemoryOptimizerSnapshot", POLICY)
         self.assertIn("candidateBytes", POLICY)
-        self.assertIn("MEMOPT SAMPLES", TASK)
-        self.assertIn("MEMOPT REQUESTS", TASK)
-        self.assertIn("DETACHED BUFFERS", TASK)
-        self.assertIn("GC CANDIDATE KiB", TASK)
+        # Task Manager V4 uses title-case card labels; the counters must still be rendered.
+        task_upper = TASK.upper()
+        self.assertIn('"MEMOPT SAMPLES", APP.OPTIMIZERSAMPLES', task_upper)
+        self.assertIn('"MEMOPT REQUESTS", APP.OPTIMIZERREQUESTS', task_upper)
+        self.assertIn('"DETACHED BUFFERS", APP.OPTIMIZERDETACHEDBUFFERS', task_upper)
+        self.assertIn('"GC CANDIDATE KIB", APP.OPTIMIZERCANDIDATEKIB', task_upper)
+        self.assertIn("unrooted cache memory", TASK)
         self.assertIn("mo_checks=", SERIAL)
         self.assertIn("mo_candidate_kb=", SERIAL)
 
