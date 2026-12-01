@@ -77,6 +77,8 @@ class AuditRemediationContracts(unittest.TestCase):
 
         pv = read("source/GUI/Application/PassVaultApp.cs")
         self.assertIn("public override bool NeedsContinuousRedraw => false;", pv)
+        # Vault format/KDF code lives in source/Security/PassVaultFormat.cs since v2.1.1.
+        pv = pv + read("source/Security/PassVaultFormat.cs")
         self.assertIn("ZONDERQ_VAULT_v4", pv)
         self.assertIn("Crypto.HashPasswordV2", pv)
 
@@ -102,7 +104,16 @@ class AuditRemediationContracts(unittest.TestCase):
 
     def test_h11_h12_m10_ui_hitboxes_and_english_strings(self):
         ss_app = read("source/GUI/Application/ScreenshotApp.cs")
-        self.assertIn("canvas.DrawRectangle(Border,", ss_app)
+        # H11: the banner must not be painted as a solid Border-coloured block over its text.
+        # Desktop Redesign V3 draws it as an outlined dashboard card.
+        self.assertNotIn("canvas.DrawFilledRectangle(Border, contentX + 8, bannerY", ss_app)
+        self.assertIn("UiComponents.DrawDashboardCard(canvas, contentX + 8, bannerY", ss_app)
+        # H12: button hitboxes must use the same geometry as the rendered buttons.
+        mouse, render = ss_app.split("public override void Render(", 1)
+        for geometry in ("int btnW = 220;", "int btnH = 34;", "int btnX = contentX + (contentWidth - btnW) / 2;",
+                         "int btn1Y = contentY + 154;", "int btn2Y = contentY + 198;"):
+            self.assertIn(geometry, mouse, geometry)
+            self.assertIn(geometry, render, geometry)
         self.assertNotIn("Rozdzielczosc", ss_app)
 
         welcome = read("source/GUI/Application/WelcomeApp.cs")
