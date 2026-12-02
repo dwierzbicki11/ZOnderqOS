@@ -17,7 +17,15 @@ from pyfatfs.PyFatFS import PyFatFS
 ROOT = Path(__file__).resolve().parents[1]
 ISO_PATH = ROOT / "output-x64/ZonderqOS.iso"
 ELF_PATH = ROOT / "output-x64/ZonderqOS.elf"
-OUT_LOG_DIR = ROOT / "docs/benchmarks/beta-network"
+# Published benchmark logs are refreshed only when this file is run as a script
+# (or ZONDERQ_BENCHMARK_LOG_DIR is set); under pytest they go to a temp dir so a
+# test run never rewrites tracked files in docs/.
+if os.environ.get("ZONDERQ_BENCHMARK_LOG_DIR"):
+    OUT_LOG_DIR = Path(os.environ["ZONDERQ_BENCHMARK_LOG_DIR"]) / "beta-network"
+elif __name__ == "__main__":
+    OUT_LOG_DIR = ROOT / "docs/benchmarks/beta-network"
+else:
+    OUT_LOG_DIR = Path(tempfile.gettempdir()) / "zonderq-benchmarks" / "beta-network"
 
 
 def kvm_args():
@@ -130,17 +138,26 @@ def prepare_zonderqdata_disk(disk_path: Path, boot_gui: bool = True, extra_files
     fs.close()
 
 
-def test_nic_driver_and_dhcp(nic_name: str, extra_qemu_args: list, expected_driver_marker: str):
+def check_nic_driver_and_dhcp(nic_name: str, extra_qemu_args: list, expected_driver_marker: str):
     print(f"\n[NET-QEMU] 1. Testing PCI/USB discovery, driver init & DHCP on '{nic_name}'...")
     with tempfile.TemporaryDirectory(prefix=f"zq_nic_{nic_name}_") as td:
         serial = Path(td) / "serial.log"
+        # The ISO's default Limine entry boots slot A from the ZONDERQDATA volume,
+        # so an ISO-only VM never reaches the kernel. Attach a prepared data disk,
+        # exactly like the other boots in this file.
+        disk = Path(td) / "zonderqdata.img"
+        prepare_zonderqdata_disk(disk, boot_gui=False)
         cmd = [
             "qemu-system-x86_64", *kvm_args(), "-M", "q35", "-m", "1024M", "-vga", "std",
-            "-cdrom", str(ISO_PATH), "-boot", "d", "-display", "none",
-            "-serial", f"file:{serial}", "-no-reboot", *extra_qemu_args,
+            "-drive", f"file={ISO_PATH},if=none,id=cd0,format=raw,readonly=on",
+            "-device", "ide-cd,drive=cd0,bootindex=0", "-boot", "d",
+            "-device", "ich9-ahci,id=ahci0",
+            "-drive", f"file={disk},if=none,id=hd0,format=raw,cache=directsync",
+            "-device", "ide-hd,drive=hd0,bus=ahci0.0",
+            "-display", "none", "-serial", f"file:{serial}", "-no-reboot", *extra_qemu_args,
         ]
         proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        deadline = time.time() + 30
+        deadline = time.time() + 60
         found_drv = False
         found_ip = False
         try:
@@ -169,6 +186,18 @@ def test_nic_driver_and_dhcp(nic_name: str, extra_qemu_args: list, expected_driv
         assert found_drv, f"[{nic_name}] Missing driver marker '{expected_driver_marker}'!\n{txt[-1200:]}"
         assert found_ip, f"[{nic_name}] DHCP 10.0.2.15 not acquired!\n{txt[-1200:]}"
         print(f"[NET-QEMU][PASS] {nic_name}: driver bound + DHCP lease 10.0.2.15 acquired!")
+
+
+NIC_CASES = (
+    ("e1000e", ["-netdev", "user,id=n0", "-device", "e1000e,netdev=n0"], 'E1000EDriver published network "e1000e"'),
+    ("virtio-net-pci", ["-netdev", "user,id=n0", "-device", "virtio-net-pci,netdev=n0"], 'VirtioNetDriver published network "virtio-net"'),
+    ("usb-net", ["-device", "qemu-xhci,id=xhci", "-netdev", "user,id=u0", "-device", "usb-net,netdev=u0"], "UsbTetheringDriver"),
+)
+
+
+def test_nic_drivers_and_dhcp():
+    for nic_name, extra_args, marker in NIC_CASES:
+        check_nic_driver_and_dhcp(nic_name, extra_args, marker)
 
 
 def test_terminal_tools_and_static_persistence():
@@ -390,9 +419,7 @@ def main():
     assert ISO_PATH.exists(), f"Missing {ISO_PATH}"
     assert ELF_PATH.exists(), f"Missing {ELF_PATH}"
 
-    test_nic_driver_and_dhcp("e1000e", ["-netdev", "user,id=n0", "-device", "e1000e,netdev=n0"], 'E1000EDriver published network "e1000e"')
-    test_nic_driver_and_dhcp("virtio-net-pci", ["-netdev", "user,id=n0", "-device", "virtio-net-pci,netdev=n0"], 'VirtioNetDriver published network "virtio-net"')
-    test_nic_driver_and_dhcp("usb-net", ["-device", "qemu-xhci,id=xhci", "-netdev", "user,id=u0", "-device", "usb-net,netdev=u0"], "UsbTetheringDriver")
+    test_nic_drivers_and_dhcp()
     test_terminal_tools_and_static_persistence()
     test_gui_network_manager_launch()
 

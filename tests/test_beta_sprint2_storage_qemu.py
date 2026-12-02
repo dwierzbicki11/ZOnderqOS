@@ -17,7 +17,15 @@ from pyfatfs.PyFatFS import PyFatFS
 ROOT = Path(__file__).resolve().parents[1]
 ISO_PATH = ROOT / "output-x64/ZonderqOS.iso"
 ELF_PATH = ROOT / "output-x64/ZonderqOS.elf"
-OUT_LOG_DIR = ROOT / "docs/benchmarks/beta-sprint2-storage"
+# Published benchmark logs are refreshed only when this file is run as a script
+# (or ZONDERQ_BENCHMARK_LOG_DIR is set); under pytest they go to a temp dir so a
+# test run never rewrites tracked files in docs/.
+if os.environ.get("ZONDERQ_BENCHMARK_LOG_DIR"):
+    OUT_LOG_DIR = Path(os.environ["ZONDERQ_BENCHMARK_LOG_DIR"]) / "beta-sprint2-storage"
+elif __name__ == "__main__":
+    OUT_LOG_DIR = ROOT / "docs/benchmarks/beta-sprint2-storage"
+else:
+    OUT_LOG_DIR = Path(tempfile.gettempdir()) / "zonderq-benchmarks" / "beta-sprint2-storage"
 
 
 def kvm_args():
