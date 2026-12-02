@@ -63,6 +63,24 @@ namespace ZonderqOS.GUI.Apps
         private string statusMessage = "Enter your master password to unlock the vault.";
         private Color statusColor = AccentColor;
         private string lockSubtitle = "Enter your master password or PIN";
+
+        // Constant strings only: read from Render().
+        private string CurrentLockSubtitle
+        {
+            get
+            {
+                switch (mode)
+                {
+                    case VaultMode.SetupConfirm:
+                    case VaultMode.ChangeConfirm:
+                        return "Confirm the new master password";
+                    case VaultMode.ChangeNew:
+                        return "Type a new master password (8+ characters)";
+                    default:
+                        return lockSubtitle;
+                }
+            }
+        }
         private readonly Action closeCallback;
         private readonly IPassVaultFileSystem fileSystem = PassVaultDiskFileSystem.Instance;
 
@@ -882,7 +900,7 @@ namespace ZonderqOS.GUI.Apps
 
             UiComponents.DrawAppBanner(canvas, x + 16, y + 10, Math.Max(120, w - 32), 54,
                 IconType.Settings, "Zonderq Encrypted Vault",
-                lockSubtitle, AccentColor);
+                CurrentLockSubtitle, AccentColor);
 
             // Lockout banner if active (cached per second, no per-frame string allocation)
             long now = Stopwatch.GetTimestamp();
@@ -933,6 +951,13 @@ namespace ZonderqOS.GUI.Apps
         private void RenderEntriesList(Canvas canvas, int x, int y, int w, int h)
         {
             UiPainter.RoundedPanel(canvas, x, y, w, h, 4, Panel, Border);
+
+            if (entries.Count == 0)
+            {
+                SmallTextRenderer.Draw(canvas, "No entries yet.", x + 10, y + 12, MutedColor);
+                SmallTextRenderer.Draw(canvas, "Use + NEW ENTRY to add one.", x + 10, y + 26, MutedColor);
+                return;
+            }
 
             int itemH = 34;
             for (int i = 0; i < entries.Count; i++)
