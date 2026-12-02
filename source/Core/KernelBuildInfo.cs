@@ -5,8 +5,10 @@ namespace ZonderqOS.SystemCore
     /// <summary>
     /// Single source of truth for ZonderqOS version, release channel, build number, and runtime slot.
     /// - DisplayVersion ("v2.1.1-alpha") is the ZonderqOS Alpha release line displayed across GUI/About/Sysinfo.
-    /// - KernelVersion ("1.0.2") and KernelBuild (3120) preserve wire/manifest compatibility with existing
-    ///   OTA manifests and historical update records without overwriting history.
+    /// - KernelVersion ("1.0.2") preserves wire/manifest compatibility with existing OTA manifests and
+    ///   historical update records. KernelBuild is raised for every release (3120 = v2.0.0/v2.1.0,
+    ///   3121 = v2.1.1-alpha) because UpdateManager.IsNewerVersion compares the build number when
+    ///   KernelVersion is equal.
     /// </summary>
     public static class KernelBuildInfo
     {
@@ -16,15 +18,22 @@ namespace ZonderqOS.SystemCore
         public const string DisplayTitle = "ZonderqOS " + DisplayVersion;
 
         public const string KernelVersion = "1.0.2";
-        public const int KernelBuild = 3120;
+        public const int KernelBuild = 3121;
         #if ZONDERQ_ARCH_ARM64
         public const string Architecture = "arm64";
 #else
         public const string Architecture = "x86_64";
 #endif
         public const string CosmosVersion = "Cosmos 3.0.99 Native Core";
-        public const string GitCommit = "3693a39a";
-        public const string CompileTimestamp = "2026-11-23 15:45:00 UTC";
+#if ZONDERQ_BUILD_STAMP
+        // Generated at build time by ZonderqOS.csproj (ZonderqGenerateBuildStamp).
+        public const string GitCommit = KernelBuildStamp.GitCommit;
+        public const string CompileTimestamp = KernelBuildStamp.CompileTimestamp;
+#else
+        // Host-side test builds that link this file without the kernel project.
+        public const string GitCommit = "unknown";
+        public const string CompileTimestamp = "unknown";
+#endif
         public const string KernelBinaryName = "ZonderqOS.elf";
 
         /// <summary>

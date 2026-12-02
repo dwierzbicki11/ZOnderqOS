@@ -339,7 +339,9 @@ namespace ZonderqOS.Commands
             CommandIO.WriteLine("=== ZonderqOS System Updater & Boot Diagnostics ===");
             CommandIO.WriteLine("  Running kernel:        " + KernelBuildInfo.KernelVersion + " (Build " + KernelBuildInfo.KernelBuild + ")");
             CommandIO.WriteLine("  Architecture:          " + KernelBuildInfo.Architecture + " (" + KernelBuildInfo.CosmosVersion + ")");
+            CommandIO.WriteLine("  Release:               " + KernelBuildInfo.DisplayVersion);
             CommandIO.WriteLine("  Build date:            " + KernelBuildInfo.CompileTimestamp);
+            CommandIO.WriteLine("  Source commit:         " + KernelBuildInfo.GitCommit);
             CommandIO.WriteLine("  Active slot:           Slot " + BootSlotManager.ActiveSlot + " (" + KernelBuildInfo.RunningSlotPath + ")");
             CommandIO.WriteLine("  Current slot status:" + (KernelBuildInfo.IsHealthyAndConfirmed ? "CONFIRMED (HEALTHY)" : "PENDING CONFIRMATION"));
             CommandIO.WriteLine("  Version in /etc:       " + UpdateManager.CurrentVersion + " (Build " + UpdateManager.CurrentBuild + ")");

@@ -122,4 +122,32 @@
            Text="RAM-root GUI needs the normal graphical startup profile." />
   </Target>
 
+  <!-- Stamp the kernel with the git commit and UTC build time so an ISO/ELF can be
+       traced back to its source (KernelBuildInfo.GitCommit / CompileTimestamp).
+       Falls back to "unknown" outside a git checkout; "-dirty" marks local changes. -->
+  <Target Name="ZonderqGenerateBuildStamp" BeforeTargets="CoreCompile">
+    <Exec Command="git rev-parse --short=8 HEAD" ConsoleToMSBuild="true" ContinueOnError="true"
+          IgnoreExitCode="true" StandardOutputImportance="low" StandardErrorImportance="low"
+          WorkingDirectory="$(MSBuildProjectDirectory)">
+      <Output TaskParameter="ConsoleOutput" PropertyName="ZonderqGitCommit" />
+    </Exec>
+    <Exec Command="git status --porcelain --untracked-files=no -- source Kernel.cs ZonderqOS.csproj" ConsoleToMSBuild="true"
+          ContinueOnError="true" IgnoreExitCode="true" StandardOutputImportance="low" StandardErrorImportance="low"
+          WorkingDirectory="$(MSBuildProjectDirectory)">
+      <Output TaskParameter="ConsoleOutput" PropertyName="ZonderqGitDirty" />
+    </Exec>
+    <PropertyGroup>
+      <ZonderqGitCommit Condition="'$(ZonderqGitCommit)' == '' or $(ZonderqGitCommit.Contains(' '))">unknown</ZonderqGitCommit>
+      <ZonderqGitCommit Condition="'$(ZonderqGitDirty)' != '' and '$(ZonderqGitCommit)' != 'unknown'">$(ZonderqGitCommit)-dirty</ZonderqGitCommit>
+      <ZonderqBuildTime>$([System.DateTime]::UtcNow.ToString("yyyy-MM-dd HH:mm:ss")) UTC</ZonderqBuildTime>
+      <ZonderqBuildStampFile>$(IntermediateOutputPath)ZonderqBuildStamp.g.cs</ZonderqBuildStampFile>
+      <DefineConstants>$(DefineConstants);ZONDERQ_BUILD_STAMP</DefineConstants>
+    </PropertyGroup>
+    <WriteLinesToFile File="$(ZonderqBuildStampFile)" Overwrite="true"
+                      Lines="namespace ZonderqOS.SystemCore { internal static class KernelBuildStamp { public const string GitCommit = &quot;$(ZonderqGitCommit)&quot;%3B public const string CompileTimestamp = &quot;$(ZonderqBuildTime)&quot;%3B } }" />
+    <ItemGroup>
+      <Compile Include="$(ZonderqBuildStampFile)" />
+    </ItemGroup>
+  </Target>
+
 </Project>
