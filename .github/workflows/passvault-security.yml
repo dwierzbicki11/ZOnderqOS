@@ -3,7 +3,7 @@ name: PassVault & Security Smoke
 on:
   push:
     branches:
-      - fix/v2.1.1-alpha-hotfix
+      - main
   pull_request:
     paths:
       - 'source/Security/**'
@@ -15,6 +15,9 @@ on:
       - 'tests/SecurityAuditSmoke/**'
       - 'tests/NetworkOtaSmoke/**'
       - 'tests/test_audit_security_stabilization.py'
+      - 'tests/test_integrity_managed_writes.py'
+      - 'source/Core/SystemSettings.cs'
+      - 'source/Core/SystemIdentity.cs'
       - '.github/workflows/passvault-security.yml'
 
 concurrency:
@@ -38,3 +41,5 @@ jobs:
         run: dotnet run --project tests/NetworkOtaSmoke/NetworkOtaSmoke.csproj --configuration Release
       - name: PassVault and security source contracts
         run: python3 -m unittest discover -s tests -p 'test_audit_security_stabilization.py' -v
+      - name: IntegrityGuard managed-write contracts
+        run: python3 -m unittest discover -s tests -p 'test_integrity_managed_writes.py' -v
