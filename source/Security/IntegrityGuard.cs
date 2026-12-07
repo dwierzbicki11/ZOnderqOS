@@ -90,7 +90,7 @@ namespace ZonderqOS.Security
             for (int i = 0; i < MonitoredPaths.Length; i++)
             {
                 string path = MonitoredPaths[i];
-                int expectedPerms = (path == "/etc/shadow" || path == "/etc/acl.map" || path == "/etc/firewall.cfg") ? 600 : 644;
+                int expectedPerms = DefaultExpectedPerms(path);
                 string hash = string.Empty;
                 long size = 0;
 
@@ -161,7 +161,7 @@ namespace ZonderqOS.Security
                 string path = MonitoredPaths[i];
                 if (!records.ContainsKey(path))
                 {
-                    int perms = (path == "/etc/shadow" || path == "/etc/acl.map" || path == "/etc/firewall.cfg") ? 600 : 644;
+                    int perms = DefaultExpectedPerms(path);
                     records[path] = new FileIntegrityRecord
                     {
                         Path = path,
@@ -196,6 +196,11 @@ namespace ZonderqOS.Security
 
         public static void ScanAll()
         {
+            // ACL modes are read before _lock is taken: PermissionManager calls
+            // RecordManagedWrite while holding its own lock, so taking the two
+            // locks in the opposite order here could deadlock.
+            Dictionary<string, int> aclModes = ReadAclModes();
+
             lock (_lock)
             {
                 int violations = 0;
@@ -207,9 +212,17 @@ namespace ZonderqOS.Security
 
                     if (!File.Exists(path))
                     {
-                        rec.Status = IntegrityStatus.Missing;
                         rec.CurrentHash = string.Empty;
                         rec.FileSize = 0;
+                        if (string.IsNullOrEmpty(rec.ExpectedHash))
+                        {
+                            // Absent in the baseline and still absent (for example
+                            // settings.conf before the first save): not tampering.
+                            rec.Status = IntegrityStatus.Match;
+                            continue;
+                        }
+
+                        rec.Status = IntegrityStatus.Missing;
                         violations++;
                         continue;
                     }
@@ -221,9 +234,9 @@ namespace ZonderqOS.Security
                         rec.CurrentHash = Crypto.ComputeSha256(data);
 
                         // Check permissions
-                        var acl = PermissionManager.GetPermission(path);
-                        int actualPerms = acl.Perms;
-                        if (actualPerms == 0) actualPerms = 644;
+                        int actualPerms;
+                        if (!aclModes.TryGetValue(path, out actualPerms) || actualPerms == 0)
+                            actualPerms = 644;
                         rec.CurrentPerms = actualPerms;
 
                         if (rec.ExpectedPerms != 0 && actualPerms != rec.ExpectedPerms)
@@ -259,6 +272,8 @@ namespace ZonderqOS.Security
 
         public static void UpdateBaseline()
         {
+            Dictionary<string, int> aclModes = ReadAclModes();
+
             lock (_lock)
             {
                 foreach (var kvp in records)
@@ -274,9 +289,9 @@ namespace ZonderqOS.Security
                             rec.ExpectedHash = Crypto.ComputeSha256(data);
                             rec.CurrentHash = rec.ExpectedHash;
                             rec.FileSize = data.Length;
-                            var acl = PermissionManager.GetPermission(path);
-                            int perms = acl.Perms;
-                            if (perms != 0) rec.ExpectedPerms = perms;
+                            int perms;
+                            if (aclModes.TryGetValue(path, out perms) && perms != 0)
+                                rec.ExpectedPerms = perms;
                             rec.CurrentPerms = rec.ExpectedPerms;
                             rec.Status = IntegrityStatus.Match;
                         }
@@ -296,6 +311,186 @@ namespace ZonderqOS.Security
                 SaveBaselineLocked();
                 SecurityLogger.LogEvent("INFO", "Integrity baseline re-calculated by user " + SecurityContext.CurrentUser);
             }
+        }
+
+        /// <summary>
+        /// SHA-256 of a monitored file as it is on disk right before a managed
+        /// write ("" when absent, null when unreadable). Pass the result to
+        /// <see cref="RecordManagedWrite"/> once the write has finished.
+        /// </summary>
+        public static string CaptureBeforeManagedWrite(string path)
+        {
+            if (!IsMonitoredPath(path))
+                return null;
+
+            try
+            {
+                return File.Exists(path) ? Crypto.ComputeSha256(File.ReadAllBytes(path)) : string.Empty;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        /// <summary>
+        /// Moves the baseline of one monitored file to the content a system
+        /// component has just written, so legitimate account, ACL, settings,
+        /// hostname and firewall changes stop raising integrity alerts.
+        /// The baseline only moves when the file matched it before the write;
+        /// earlier tampering is never laundered by a later legitimate save.
+        /// </summary>
+        public static void RecordManagedWrite(string path, string hashBeforeWrite, int expectedPerms)
+        {
+            if (!IsMonitoredPath(path))
+                return;
+
+            string newHash;
+            long size;
+            try
+            {
+                if (File.Exists(path))
+                {
+                    byte[] data = File.ReadAllBytes(path);
+                    newHash = Crypto.ComputeSha256(data);
+                    size = data.Length;
+                }
+                else
+                {
+                    newHash = string.Empty;
+                    size = 0;
+                }
+            }
+            catch (Exception ex)
+            {
+                SecurityLogger.LogEvent("WARN", "IntegrityGuard could not hash managed write of " + path + ": " + ex.Message);
+                return;
+            }
+
+            lock (_lock)
+            {
+                try
+                {
+                    bool createdFresh;
+                    if (!EnsureBaselineLoadedLocked(out createdFresh))
+                        return;
+
+                    // A baseline created just now already hashed the file as
+                    // this write left it, so there is nothing to compare against.
+                    if (createdFresh)
+                        return;
+
+                    FileIntegrityRecord rec;
+                    if (!records.TryGetValue(path, out rec))
+                        return;
+
+                    if (!ShouldAdoptManagedWrite(rec.ExpectedHash, hashBeforeWrite))
+                    {
+                        SecurityLogger.LogEvent("CRITICAL", "Host integrity alert: " + path +
+                            " did not match its baseline before a managed write; baseline left unchanged.");
+                        return;
+                    }
+
+                    rec.ExpectedHash = newHash;
+                    rec.CurrentHash = newHash;
+                    rec.FileSize = size;
+                    if (IsValidPermsMode(expectedPerms))
+                    {
+                        rec.ExpectedPerms = expectedPerms;
+                        rec.CurrentPerms = expectedPerms;
+                    }
+                    rec.Status = IntegrityStatus.Match;
+                    SaveBaselineLocked();
+                }
+                catch (Exception ex)
+                {
+                    SecurityLogger.LogEvent("WARN", "IntegrityGuard managed write bookkeeping failed for " + path + ": " + ex.Message);
+                }
+            }
+        }
+
+        /// <summary>
+        /// A managed write may move the baseline only when the pre-write content
+        /// is known and equals the baseline. An empty baseline means the file was
+        /// absent when the baseline was taken, so there is nothing to protect yet.
+        /// </summary>
+        public static bool ShouldAdoptManagedWrite(string baselineHash, string hashBeforeWrite)
+        {
+            if (hashBeforeWrite == null)
+                return false;
+            if (string.IsNullOrEmpty(baselineHash))
+                return true;
+            return Crypto.FixedTimeEquals(baselineHash, hashBeforeWrite);
+        }
+
+        private static bool EnsureBaselineLoadedLocked(out bool createdFresh)
+        {
+            createdFresh = false;
+            if (records.Count > 0)
+                return true;
+
+            if (!Directory.Exists("/etc"))
+                Directory.CreateDirectory("/etc");
+            if (!File.Exists(DatabasePath) && File.Exists(DatabaseBackupPath))
+                File.Copy(DatabaseBackupPath, DatabasePath, true);
+
+            if (File.Exists(DatabasePath))
+            {
+                LoadBaseline();
+            }
+            else
+            {
+                CreateDefaultBaseline();
+                createdFresh = true;
+            }
+
+            return records.Count > 0;
+        }
+
+        private static bool IsMonitoredPath(string path)
+        {
+            if (string.IsNullOrEmpty(path))
+                return false;
+            for (int i = 0; i < MonitoredPaths.Length; i++)
+            {
+                if (string.Equals(MonitoredPaths[i], path, StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+            return false;
+        }
+
+        private static int DefaultExpectedPerms(string path)
+        {
+            return (path == "/etc/shadow" || path == "/etc/acl.map" ||
+                    path == "/etc/firewall.cfg" || path == "/etc/zonderq/settings.conf") ? 600 : 644;
+        }
+
+        private static bool IsValidPermsMode(int mode)
+        {
+            return mode >= 0 && mode <= 777 &&
+                mode % 10 <= 7 && (mode / 10) % 10 <= 7 && (mode / 100) % 10 <= 7;
+        }
+
+        private static Dictionary<string, int> ReadAclModes()
+        {
+            List<string> paths;
+            lock (_lock)
+            {
+                paths = new List<string>(records.Keys);
+            }
+
+            var modes = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < paths.Count; i++)
+            {
+                try
+                {
+                    modes[paths[i]] = PermissionManager.GetPermission(paths[i]).Perms;
+                }
+                catch
+                {
+                }
+            }
+            return modes;
         }
 
         public static List<FileIntegrityRecord> GetRecords()

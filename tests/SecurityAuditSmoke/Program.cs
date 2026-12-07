@@ -24,6 +24,7 @@ namespace SecurityAuditSmoke
                 RunTest("Crypto UTF-8, HMAC & PBKDF2", TestCrypto);
                 RunTest("AuthenticationGuard Concurrency & Normalization", TestAuthenticationGuard);
                 RunTest("UserProfileManager & UserManager Fail-Closed", TestUsersAndProfiles);
+                RunTest("IntegrityGuard Managed-Write Baseline Policy", TestIntegrityManagedWritePolicy);
                 RunTest("TmpFs & RunFs Path Hardening", TestTmpFsAndRunFs);
                 RunTest("CommandIO Nested Input & Redirection Stack", TestCommandIO);
                 RunTest("ProcessManager & KernelProcess Concurrency", TestProcessManager);
@@ -171,6 +172,39 @@ namespace SecurityAuditSmoke
                 PermissionManager.RemovePermissionsUnder("/tmp/audit_cap_src");
                 PermissionManager.RemovePermissionsUnder("/tmp/audit_cap_dst");
             }
+        }
+
+        private static void TestIntegrityManagedWritePolicy()
+        {
+            const string baseline = "BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD";
+            const string other = "CA978112CA1BBDCAFAC231B39A23DC4DA786EFF8147C4E72B9807785AFEE48BB";
+
+            // Legitimate save: on-disk content matched the baseline before the write.
+            Check(ZonderqOS.Security.IntegrityGuard.ShouldAdoptManagedWrite(baseline, baseline),
+                "Matching pre-write hash must move the baseline");
+            // Tampered before the save: a later legitimate write must not launder it.
+            Check(!ZonderqOS.Security.IntegrityGuard.ShouldAdoptManagedWrite(baseline, other),
+                "Tampered pre-write content must keep the baseline");
+            // File was deleted out of band, then re-created with defaults.
+            Check(!ZonderqOS.Security.IntegrityGuard.ShouldAdoptManagedWrite(baseline, string.Empty),
+                "Out-of-band deletion must keep the baseline");
+            // Unreadable pre-write content is never trusted.
+            Check(!ZonderqOS.Security.IntegrityGuard.ShouldAdoptManagedWrite(baseline, null),
+                "Unknown pre-write content must keep the baseline");
+            Check(!ZonderqOS.Security.IntegrityGuard.ShouldAdoptManagedWrite(string.Empty, null),
+                "Unknown pre-write content must keep an empty baseline");
+            // Absent when the baseline was taken (e.g. settings.conf before the first save).
+            Check(ZonderqOS.Security.IntegrityGuard.ShouldAdoptManagedWrite(string.Empty, string.Empty),
+                "First creation of a baseline-absent file must be adopted");
+            Check(ZonderqOS.Security.IntegrityGuard.ShouldAdoptManagedWrite(string.Empty, other),
+                "Empty baseline protects nothing yet");
+
+            // Paths outside the monitored set are ignored without touching /etc.
+            Check(ZonderqOS.Security.IntegrityGuard.CaptureBeforeManagedWrite("/home/user/notes.txt") == null,
+                "Unmonitored path must not be captured");
+            ZonderqOS.Security.IntegrityGuard.RecordManagedWrite("/home/user/notes.txt", string.Empty, 644);
+            Check(ZonderqOS.Security.IntegrityGuard.GetRecords().Count == 0,
+                "Unmonitored managed write must not load or create a baseline");
         }
 
         private static void TestCrypto()

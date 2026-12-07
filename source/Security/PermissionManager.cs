@@ -46,10 +46,11 @@ namespace ZonderqOS
                         "/etc/acl.map|root|600\n" +
                         "/etc/firewall.cfg|root|600\n" +
                         "/etc/hostname|root|644\n" +
-                        "/etc/zonderq/settings.conf|root|644\n" +
+                        "/etc/zonderq/settings.conf|root|600\n" +
                         "/var/log/auth.log|root|600\n" +
                         "/etc/profile|root|644\n";
                     File.WriteAllText(AclPath, defaultAcl);
+                    ZonderqOS.Security.IntegrityGuard.RecordManagedWrite(AclPath, string.Empty, 600);
                 }
 
                 LoadAcl();
@@ -519,6 +520,7 @@ namespace ZonderqOS
                 if (File.Exists(AclTempPath))
                     File.Delete(AclTempPath);
 
+                string aclBefore = ZonderqOS.Security.IntegrityGuard.CaptureBeforeManagedWrite(AclPath);
                 File.WriteAllText(AclTempPath, payload);
 
                 if (File.Exists(AclBackupPath))
@@ -540,6 +542,8 @@ namespace ZonderqOS
 
                 if (File.Exists(AclBackupPath))
                     File.Delete(AclBackupPath);
+
+                ZonderqOS.Security.IntegrityGuard.RecordManagedWrite(AclPath, aclBefore, 600);
             }
             catch (Exception ex)
             {
