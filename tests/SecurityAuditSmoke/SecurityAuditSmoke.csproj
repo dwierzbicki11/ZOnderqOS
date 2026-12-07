@@ -24,6 +24,8 @@
     <Compile Include="../../source/Security/PermissionManager.cs" Link="PermissionManager.cs" />
     <Compile Include="../../source/Security/SecurityContext.cs" Link="SecurityContext.cs" />
     <Compile Include="../../source/Security/UserManager.cs" Link="UserManager.cs" />
+    <Compile Include="../../source/Security/ShadowFileTransaction.cs" Link="ShadowFileTransaction.cs" />
+    <Compile Include="../../source/Security/AccountFileTransaction.cs" Link="AccountFileTransaction.cs" />
     <Compile Include="../../source/Security/UserProfileManager.cs" Link="UserProfileManager.cs" />
     <Compile Include="Program.cs" />
   </ItemGroup>
