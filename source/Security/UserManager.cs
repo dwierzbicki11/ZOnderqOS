@@ -39,6 +39,13 @@ namespace ZonderqOS
                     if (!Directory.Exists("/etc"))
                         Directory.CreateDirectory("/etc");
 
+                    // Power loss between the .bak rename and the commit of a
+                    // replacement leaves only the backup: restore it before the
+                    // missing-file checks below can re-create factory defaults.
+                    // A leftover .new file is never trusted.
+                    ShadowFileTransaction.RecoverMissingPrimary(PasswdPath);
+                    ShadowFileTransaction.RecoverMissingPrimary(ShadowPath);
+
                     // Never overwrite an existing account database just because its companion
                     // file is missing. Each database is initialized independently.
                     if (!File.Exists(PasswdPath))
@@ -498,26 +505,30 @@ namespace ZonderqOS
                     if (string.IsNullOrEmpty(credential))
                         return false;
 
-                    string oldPasswd = File.Exists(PasswdPath) ? File.ReadAllText(PasswdPath) : string.Empty;
-                    string oldShadow = File.Exists(ShadowPath) ? File.ReadAllText(ShadowPath) : string.Empty;
-                    string passwdEntry = username + ":x:" + uid + ":" + homeDir + "\n";
-                    string shadowEntry = username + ":" + credential + "\n";
+                    if (!File.Exists(PasswdPath) || !File.Exists(ShadowPath))
+                        return false;
 
+                    string passwdEntry = username + ":x:" + uid + ":" + homeDir;
+                    string shadowEntry = username + ":" + credential;
+
+                    // Neither committed database is overwritten in place. Shadow
+                    // is published before passwd, so a power cut between the two
+                    // commits leaves a non-loginable orphan, never a passwd-only
+                    // account. Ordinary IO errors roll shadow back.
                     try
                     {
-                        File.WriteAllText(PasswdPath, AppendLine(oldPasswd, passwdEntry));
-                        File.WriteAllText(ShadowPath, AppendLine(oldShadow, shadowEntry));
-                        InvalidateCredentialCache();
+                        AccountFileTransaction.AppendAccount(
+                            PasswdPath, ShadowPath, username, passwdEntry, shadowEntry,
+                            (path, mode) => PermissionManager.SetPermission(path, "root", mode));
+
+                        PermissionManager.SetPermission(ShadowPath, "root", 600);
+                        PermissionManager.SetPermission(PasswdPath, "root", 644);
                     }
-                    catch
+                    finally
                     {
-                        // Best-effort rollback keeps the two account databases synchronized if
-                        // the second write fails. A sudden power loss still cannot be made fully
-                        // atomic on FAT, but normal IO failures no longer leave a half-account.
-                        try { File.WriteAllText(PasswdPath, oldPasswd); } catch { }
-                        try { File.WriteAllText(ShadowPath, oldShadow); } catch { }
                         InvalidateCredentialCache();
-                        throw;
+                        RemoveStagingPermissions(PasswdPath);
+                        RemoveStagingPermissions(ShadowPath);
                     }
                 }
 
@@ -696,19 +707,30 @@ namespace ZonderqOS
                     return false;
 
                 lines[entryIndex] = username + ":" + credential;
-                File.WriteAllLines(ShadowPath, lines);
-                InvalidateCredentialCache();
-                return true;
+                try
+                {
+                    // Stage, back up and commit: the old hashes stay readable
+                    // until the complete replacement exists.
+                    ShadowFileTransaction.Replace(ShadowPath, lines,
+                        path => PermissionManager.SetPermission(path, "root", 600));
+                    PermissionManager.SetPermission(ShadowPath, "root", 600);
+                    return true;
+                }
+                finally
+                {
+                    InvalidateCredentialCache();
+                    RemoveStagingPermissions(ShadowPath);
+                }
             }
         }
 
-        private static string AppendLine(string existing, string entry)
+        // Temporary .new/.bak ACL records must not accumulate in /etc/acl.map.
+        // A surviving .bak keeps its root-only entry until boot recovery.
+        private static void RemoveStagingPermissions(string path)
         {
-            if (string.IsNullOrEmpty(existing))
-                return entry;
-            if (existing.EndsWith("\n", StringComparison.Ordinal))
-                return existing + entry;
-            return existing + "\n" + entry;
+            PermissionManager.RemovePermission(path + ".new");
+            if (!File.Exists(path + ".bak"))
+                PermissionManager.RemovePermission(path + ".bak");
         }
 
         private static int FindNextUid()
