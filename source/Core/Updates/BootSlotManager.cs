@@ -171,6 +171,29 @@ namespace ZonderqOS.SystemCore.Updates
 
         private static bool isInitialized = false;
 
+        /// <summary>
+        /// Path of the kernel file the bootloader actually loaded (Limine
+        /// executable-file response), e.g. "/boot/slot_b/ZonderqOS.elf".
+        /// Set by Kernel.cs before <see cref="Initialize"/>; host tests set it directly.
+        /// boot_state.cfg says which slot SHOULD run; only this path says which one DID.
+        /// </summary>
+        public static string BootedKernelPath { get; set; } = string.Empty;
+
+        /// <summary>"A" or "B" when the kernel was loaded from a slot, otherwise empty (ISO/recovery).</summary>
+        public static string BootedSlot => SlotFromKernelPath(BootedKernelPath);
+
+        internal static string SlotFromKernelPath(string path)
+        {
+            if (string.IsNullOrEmpty(path))
+                return string.Empty;
+            string p = path.Replace('\\', '/');
+            if (p.IndexOf("/boot/slot_a/", StringComparison.OrdinalIgnoreCase) >= 0)
+                return SlotA;
+            if (p.IndexOf("/boot/slot_b/", StringComparison.OrdinalIgnoreCase) >= 0)
+                return SlotB;
+            return string.Empty;
+        }
+
         public static void Initialize()
         {
             if (isInitialized)
@@ -211,9 +234,27 @@ namespace ZonderqOS.SystemCore.Updates
                 // Check pending confirmation and watchdog boot attempts
                 CheckWatchdogFailover();
 
-                // Reflect running slot in KernelBuildInfo
-                KernelBuildInfo.RunningSlot = ActiveSlot;
-                KernelBuildInfo.RunningSlotPath = ActiveSlot == SlotB ? SlotBPath : SlotAPath;
+                // Reflect the slot that was really loaded; fall back to the
+                // configured slot only when booted from ISO/recovery media.
+                string runningSlot = BootedSlot;
+                if (string.IsNullOrEmpty(runningSlot))
+                    runningSlot = ActiveSlot;
+                KernelBuildInfo.RunningSlot = runningSlot;
+                KernelBuildInfo.RunningSlotPath = runningSlot == SlotB ? SlotBPath : SlotAPath;
+
+                // EFI BootGuard selects the probation slot by rewriting
+                // default_entry in limine.conf for this one boot. Put the safe
+                // (fallback) default back so a boot without BootGuard can
+                // never land on an unconfirmed kernel.
+                if (PrebootGuardEnabled && !string.IsNullOrEmpty(PendingSlot))
+                {
+                    try { SyncLimineConfig(); }
+                    catch (Exception syncEx)
+                    {
+                        SystemLogger.Log(SystemLogLevel.Warning, "BOOTSLOT",
+                            "Could not restore safe Limine default: " + syncEx.Message);
+                    }
+                }
 
                 isInitialized = true;
             }
@@ -484,6 +525,20 @@ namespace ZonderqOS.SystemCore.Updates
 
             if (!string.IsNullOrEmpty(PendingSlot) && PendingSlot == ActiveSlot)
             {
+                string booted = BootedSlot;
+                if (booted != PendingSlot)
+                {
+                    // The bootloader did not load the pending kernel (e.g. it
+                    // ignored the slot selection, or this is a recovery boot).
+                    // Confirming now would mark an image healthy that never ran.
+                    KernelBuildInfo.IsHealthyAndConfirmed = false;
+                    SystemLogger.Log(SystemLogLevel.Warning, "BOOTSLOT",
+                        "Slot " + PendingSlot + " awaits confirmation but the running kernel was loaded from " +
+                        (string.IsNullOrEmpty(booted) ? "outside the A/B slots" : "slot " + booted) +
+                        "; not confirming.");
+                    return;
+                }
+
                 if (ActiveSlot == SlotA)
                     SlotAStatus = SlotHealth.Healthy;
                 else
@@ -495,6 +550,13 @@ namespace ZonderqOS.SystemCore.Updates
                 KernelBuildInfo.IsHealthyAndConfirmed = true;
 
                 SaveBootState();
+                // The confirmed slot becomes the plain Limine default.
+                try { SyncLimineConfig(); }
+                catch (Exception syncEx)
+                {
+                    SystemLogger.Log(SystemLogLevel.Warning, "BOOTSLOT",
+                        "Could not update Limine default after confirmation: " + syncEx.Message);
+                }
                 SystemLogger.Log(SystemLogLevel.Info, "BOOTSLOT", $"Slot {ActiveSlot} successfully marked healthy (HEALTHY).");
             }
             else
@@ -679,6 +741,13 @@ namespace ZonderqOS.SystemCore.Updates
         {
             Initialize();
             error = string.Empty;
+            string stagingSlot = GetInactiveSlot();
+            if (!string.IsNullOrEmpty(BootedSlot) && BootedSlot == stagingSlot)
+            {
+                error = "Refusing to overwrite slot " + stagingSlot +
+                        ": it holds the running kernel (boot state disagrees with the bootloader). Run 'zupdate slots'.";
+                return false;
+            }
             if (string.IsNullOrEmpty(sourceKernelPath) || !File.Exists(sourceKernelPath))
             {
                 error = "Kernel source file is missing.";

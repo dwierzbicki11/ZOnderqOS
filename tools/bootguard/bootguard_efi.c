@@ -270,6 +270,77 @@ static EFI_STATUS configure_one_shot(char slot, int simulate_nvram_fail) {
         length, entry);
 }
 
+/*
+ * Limine (10.x) ignores the Boot Loader Interface LoaderEntryOneShot variable,
+ * so the one-shot variable alone never changes which slot boots. The only
+ * Limine config is the one BootSlotManager writes on ZONDERQDATA; point its
+ * "default_entry:" at the chosen slot (entry 1 = slot A, 2 = slot B) with a
+ * single in-place digit write, exactly like the boot_state digits. The kernel
+ * restores the safe fallback default once it is running.
+ * Returns 1 if at least one config now selects the slot and none failed.
+ */
+static int find_default_entry_digit(const CHAR8 *data, UINTN length, UINTN *offset) {
+    const char key[] = "default_entry:";
+    UINTN start = 0;
+    int matches = 0;
+    while (start < length) {
+        UINTN end = start;
+        while (end < length && data[end] != '\n' && data[end] != '\r') end++;
+        UINTN k = 0;
+        while (key[k] && start + k < end && data[start + k] == (CHAR8)key[k]) k++;
+        if (key[k] == 0) {
+            UINTN v = start + k;
+            while (v < end && data[v] == ' ') v++;
+            if (v + 1 != end || data[v] < '1' || data[v] > '9') return 0;
+            *offset = v;
+            matches++;
+        }
+        start = end;
+        while (start < length && (data[start] == '\n' || data[start] == '\r')) start++;
+    }
+    return matches == 1;
+}
+
+static int select_limine_default(EFI_FILE_HANDLE root, char slot) {
+    static CHAR16 *configs[] = {
+        L"\\boot\\limine\\limine.conf",
+        L"\\boot\\limine.conf",
+        L"\\limine.conf",
+    };
+    if (root == NULL || (slot != 'A' && slot != 'B')) return 0;
+    CHAR8 want = slot == 'A' ? '1' : '2';
+    int updated = 0;
+    for (UINTN i = 0; i < sizeof(configs) / sizeof(configs[0]); i++) {
+        EFI_FILE_HANDLE file = NULL;
+        EFI_STATUS status = uefi_call_wrapper(root->Open, 5, root, &file, configs[i],
+                                              EFI_FILE_MODE_READ | EFI_FILE_MODE_WRITE, 0);
+        if (EFI_ERROR(status) || file == NULL) continue;      /* copy absent */
+        CHAR8 data[STATE_LIMIT];
+        UINTN length = sizeof(data);
+        UINTN pos = 0;
+        int ok = 0;
+        status = uefi_call_wrapper(file->Read, 3, file, &length, data);
+        if (!EFI_ERROR(status) && length < STATE_LIMIT &&
+            find_default_entry_digit(data, length, &pos)) {
+            if (data[pos] == want) {
+                ok = 1;
+            } else {
+                UINTN size = 1;
+                status = uefi_call_wrapper(file->SetPosition, 2, file, (UINT64)pos);
+                if (!EFI_ERROR(status))
+                    status = uefi_call_wrapper(file->Write, 3, file, &size, &want);
+                if (!EFI_ERROR(status) && size == 1)
+                    status = uefi_call_wrapper(file->Flush, 1, file);
+                ok = !EFI_ERROR(status) && size == 1;
+            }
+        }
+        uefi_call_wrapper(file->Close, 1, file);
+        if (!ok) return 0;
+        updated++;
+    }
+    return updated > 0;
+}
+
 static void check_nvram_boot_order(void) {
     UINT16 order[16];
     UINTN bytes = sizeof(order);
@@ -408,6 +479,8 @@ EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *system_table) {
                 if (EFI_ERROR(status)) {
                     clear_one_shot();
                     Print(L"BootGuard: NVRAM/variable write rejected; Limine safe default\r\n");
+                } else if (!read_only && !select_limine_default(volume_root, chosen)) {
+                    Print(L"BootGuard: limine.conf default_entry not updated; Limine safe default\r\n");
                 } else {
                     Print(L"BootGuard: choosing slot %c (attempts=%d)\r\n",
                           chosen, state.attempts);

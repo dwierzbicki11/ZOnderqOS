@@ -48,6 +48,8 @@ namespace ZonderqOS
                     throw new InvalidOperationException(
                         "No approved ZONDERQDATA volume: refusing normal boot before any filesystem/user writes.");
                 BootSplash.Advance(27, "DISK READY");
+                ZonderqOS.SystemCore.Updates.BootSlotManager.BootedKernelPath =
+                    ZonderqOS.Storage.LimineBootMediaDetector.BootFilePath;
                 ZonderqOS.SystemCore.Updates.BootSlotManager.Initialize();
                 if (ZonderqOS.SystemCore.Updates.BootSlotManager.EmergencyRecoveryNeeded)
                     throw new InvalidOperationException(

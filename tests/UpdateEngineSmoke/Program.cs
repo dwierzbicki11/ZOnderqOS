@@ -17,6 +17,7 @@ namespace UpdateEngineSmoke
             TestManifestV2RejectsLegacyHmac();
             TestSemverComparison();
             TestBootSlotManagerLifecycleAndFailover();
+            TestBootedSlotDetection();
             TestElfStructureValidation();
             TestRealEd25519SignatureVectors();
             TestPackageIntegrityRejectsUndeclaredPayload();
@@ -347,6 +348,19 @@ namespace UpdateEngineSmoke
 
             // Cleanup test sandbox
             try { Directory.Delete(tempDir, true); } catch { }
+        }
+
+        private static void TestBootedSlotDetection()
+        {
+            Console.WriteLine("  -> Testing booted-slot detection from the Limine kernel path...");
+            Assert(BootSlotManager.SlotFromKernelPath("/boot/slot_a/ZonderqOS.elf") == "A", "slot A path");
+            Assert(BootSlotManager.SlotFromKernelPath("/boot/slot_b/ZonderqOS.elf") == "B", "slot B path");
+            Assert(BootSlotManager.SlotFromKernelPath("fslabel(ZONDERQDATA):/boot/slot_b/ZonderqOS.elf") == "B",
+                   "Limine fslabel() URI");
+            Assert(BootSlotManager.SlotFromKernelPath("\\BOOT\\SLOT_A\\ZONDERQOS.ELF") == "A", "backslashes, upper case");
+            Assert(BootSlotManager.SlotFromKernelPath("/boot/ZonderqOS.elf") == "", "ISO/recovery kernel is not a slot");
+            Assert(BootSlotManager.SlotFromKernelPath("/boot/slot_bx/ZonderqOS.elf") == "", "look-alike directory");
+            Assert(BootSlotManager.SlotFromKernelPath(null) == "", "unknown path");
         }
 
         private static void Assert(bool condition, string message)

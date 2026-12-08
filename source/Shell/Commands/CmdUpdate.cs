@@ -345,6 +345,9 @@ namespace ZonderqOS.Commands
             string releaseKeyId = ReleaseSignatureVerifier.GetProductionKeyId();
             CommandIO.WriteLine("  Release key:           " + (releaseKeyId ?? "NOT PROVISIONED (all update packages are refused)"));
             CommandIO.WriteLine("  Active slot:           Slot " + BootSlotManager.ActiveSlot + " (" + KernelBuildInfo.RunningSlotPath + ")");
+            string bootedPath = BootSlotManager.BootedKernelPath;
+            CommandIO.WriteLine("  Booted kernel file:    " + (string.IsNullOrEmpty(bootedPath) ? "unknown" : bootedPath) +
+                (string.IsNullOrEmpty(BootSlotManager.BootedSlot) ? " (not an A/B slot)" : " (slot " + BootSlotManager.BootedSlot + ")"));
             CommandIO.WriteLine("  Current slot status:   " + (KernelBuildInfo.IsHealthyAndConfirmed ? "CONFIRMED (HEALTHY)" : "PENDING CONFIRMATION"));
             CommandIO.WriteLine("  Version in /etc:       " + UpdateManager.CurrentVersion + " (Build " + UpdateManager.CurrentBuild + ")");
 
