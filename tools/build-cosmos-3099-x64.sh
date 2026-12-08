@@ -4,6 +4,7 @@
 # the multi-RID project without these globals can leave an ARM64 assets graph
 # that contains no Cosmos.Kernel.Native.X64 assembly sources.
 set -euo pipefail
+# Extra arguments are passed to dotnet publish (e.g. -p:ZonderqRequireReleaseKey=true).
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PROJECT="$ROOT/ZonderqOS.csproj"
@@ -47,7 +48,7 @@ dotnet publish "$PROJECT" \
   -p:ZonderqReadOnlyHardwareProbe=false \
   -p:ZonderqInputDiagnosticBoot=false \
   -p:ZonderqRamRoot=false \
-  -o "$OUTPUT" --no-restore
+  -o "$OUTPUT" --no-restore "$@"
 
 [[ -s "$OUTPUT/ZonderqOS.iso" ]] || fail "Publish completed without ZonderqOS.iso"
 [[ -s "$OUTPUT/ZonderqOS.elf" ]] || fail "Publish completed without ZonderqOS.elf"
