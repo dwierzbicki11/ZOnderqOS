@@ -1,6 +1,8 @@
 # .NET / Cosmos build outputs
 output-x64/
 output-arm64/
+output-release/
+output-e2e/
 bin/
 obj/
 .nuget/
@@ -27,3 +29,9 @@ __pycache__/
 # OS junk
 .DS_Store
 Thumbs.db
+
+# Hand-provisioned release key source (the build now generates it in obj/ from keys/)
+source/Core/Updates/TrustedReleaseKey.Provisioned.g.cs
+# Release private keys must never be committed
+*.key
+*private*.pem

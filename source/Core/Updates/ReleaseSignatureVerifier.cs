@@ -37,6 +37,18 @@ namespace ZonderqOS.SystemCore.Updates
             return TryTrustedPublicKey(out _);
         }
 
+        /// <summary>
+        /// Short identifier of the compiled-in release key ("ed25519:" + first
+        /// 16 hex digits of the public key), or null when no key is provisioned.
+        /// tools/release-keygen.sh prints the same value for comparison.
+        /// </summary>
+        public static string GetProductionKeyId()
+        {
+            if (!TryTrustedPublicKey(out _))
+                return null;
+            return "ed25519:" + TrustedReleaseKey.PublicKeyHex.Substring(0, 16).ToLowerInvariant();
+        }
+
         public static bool VerifyProductionManifest(byte[] manifestBytes, byte[] signature)
         {
             return TryTrustedPublicKey(out byte[] publicKey) &&

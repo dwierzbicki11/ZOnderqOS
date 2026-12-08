@@ -131,7 +131,7 @@
           WorkingDirectory="$(MSBuildProjectDirectory)">
       <Output TaskParameter="ConsoleOutput" PropertyName="ZonderqGitCommit" />
     </Exec>
-    <Exec Command="git status --porcelain --untracked-files=no -- source Kernel.cs ZonderqOS.csproj" ConsoleToMSBuild="true"
+    <Exec Command="git status --porcelain --untracked-files=no -- source Kernel.cs ZonderqOS.csproj keys" ConsoleToMSBuild="true"
           ContinueOnError="true" IgnoreExitCode="true" StandardOutputImportance="low" StandardErrorImportance="low"
           WorkingDirectory="$(MSBuildProjectDirectory)">
       <Output TaskParameter="ConsoleOutput" PropertyName="ZonderqGitDirty" />
@@ -147,6 +147,36 @@
                       Lines="namespace ZonderqOS.SystemCore { internal static class KernelBuildStamp { public const string GitCommit = &quot;$(ZonderqGitCommit)&quot;%3B public const string CompileTimestamp = &quot;$(ZonderqBuildTime)&quot;%3B } }" />
     <ItemGroup>
       <Compile Include="$(ZonderqBuildStampFile)" />
+    </ItemGroup>
+  </Target>
+
+  <!-- Release trust root. The PUBLIC Ed25519 key in keys/ is compiled into the
+       kernel so every build from a given commit trusts the same signer. The
+       private key never enters the repository or the ISO. Without a key the
+       update gate stays fail-closed; release builds set
+       ZonderqRequireReleaseKey=true so a missing key aborts the build. -->
+  <PropertyGroup>
+    <ZonderqReleasePublicKey Condition="'$(ZonderqReleasePublicKey)' == ''">$(MSBuildProjectDirectory)/keys/zonderq-release-ed25519.pub</ZonderqReleasePublicKey>
+    <ZonderqLegacyProvisionedKey>$(MSBuildProjectDirectory)/source/Core/Updates/TrustedReleaseKey.Provisioned.g.cs</ZonderqLegacyProvisionedKey>
+  </PropertyGroup>
+
+  <Target Name="ZonderqProvisionReleaseKey" BeforeTargets="CoreCompile">
+    <PropertyGroup>
+      <ZonderqReleaseKeyFile>$(IntermediateOutputPath)TrustedReleaseKey.Provisioned.g.cs</ZonderqReleaseKeyFile>
+      <ZonderqHasLegacyKey Condition="Exists('$(ZonderqLegacyProvisionedKey)')">true</ZonderqHasLegacyKey>
+      <ZonderqHasPublicKey Condition="Exists('$(ZonderqReleasePublicKey)')">true</ZonderqHasPublicKey>
+    </PropertyGroup>
+    <Error Condition="'$(ZonderqHasLegacyKey)' == 'true' and '$(ZonderqHasPublicKey)' == 'true'"
+           Text="Both $(ZonderqLegacyProvisionedKey) and $(ZonderqReleasePublicKey) exist. Delete the hand-provisioned source file; the build now generates it from keys/." />
+    <Error Condition="'$(ZonderqRequireReleaseKey)' == 'true' and '$(ZonderqHasPublicKey)' != 'true' and '$(ZonderqHasLegacyKey)' != 'true'"
+           Text="Release build requires a release public key at $(ZonderqReleasePublicKey). Run tools/release-keygen.sh first." />
+    <Warning Condition="'$(ZonderqHasPublicKey)' != 'true' and '$(ZonderqHasLegacyKey)' != 'true'"
+             Text="No release public key provisioned: this kernel will refuse every update package." />
+    <Exec Condition="'$(ZonderqHasPublicKey)' == 'true'"
+          Command="python3 &quot;$(MSBuildProjectDirectory)/tools/provision-release-public-key.py&quot; --public-key &quot;$(ZonderqReleasePublicKey)&quot; --output &quot;$(ZonderqReleaseKeyFile)&quot;"
+          StandardOutputImportance="low" />
+    <ItemGroup Condition="'$(ZonderqHasPublicKey)' == 'true'">
+      <Compile Include="$(ZonderqReleaseKeyFile)" />
     </ItemGroup>
   </Target>
 
