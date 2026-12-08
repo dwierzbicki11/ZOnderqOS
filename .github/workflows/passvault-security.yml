@@ -3,7 +3,7 @@ name: PassVault & Security Smoke
 on:
   push:
     branches:
-      - fix/v2.1.1-alpha-hotfix
+      - main
   pull_request:
     paths:
       - 'source/Security/**'
