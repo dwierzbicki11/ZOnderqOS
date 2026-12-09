@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Assemble the Raspberry Pi 4 (ARM64) release package:
-#   dist/rpi4/ZonderqOS-<version>-rpi4-sdcard.zip   (+ .sha256)
+#   dist/rpi4/ZonderqOS-<version>-rpi4-sdcard.zip   (+ .sha256; a trailing -rpi4 in <version> is not repeated)
 #
 #   tools/rpi4/package-rpi4-release.sh <version> [kernel.elf]
 #
@@ -29,7 +29,7 @@ curl -fsSL -o "$WORK/fw.zip" "$FW_URL"
 ACTUAL="$(sha256sum "$WORK/fw.zip" | cut -d' ' -f1)"
 [[ "$ACTUAL" == "$FW_SHA" ]] || die "pftf firmware sha256 mismatch: $ACTUAL"
 
-PKG="ZonderqOS-$VERSION-rpi4-sdcard"
+PKG="ZonderqOS-${VERSION%-rpi4}-rpi4-sdcard"
 D="$WORK/$PKG"; mkdir -p "$D/fw"
 (cd "$D/fw" && unzip -q "$WORK/fw.zip")
 sed -i '/^hdmi_force_hotplug=1$/d' "$D/fw/config.txt"
