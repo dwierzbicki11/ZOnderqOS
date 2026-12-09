@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Linked into Raspberry Pi 4 diagnostic kernels only (see ../Program.cs).
+       No Cosmos dependency: it talks to the page tables through the native
+       helpers Cosmos.Kernel.Native.ARM64 already exports. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <AssemblyName>ZonderqOS.Rpi4Uart</AssemblyName>
+  </PropertyGroup>
+</Project>

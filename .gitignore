@@ -3,6 +3,7 @@ output-x64/
 output-arm64/
 output-release/
 output-e2e/
+output-rpi4-diag/
 bin/
 obj/
 .nuget/

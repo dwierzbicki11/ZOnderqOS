@@ -86,6 +86,7 @@
 
   <ItemGroup>
     <Compile Remove="tests/**/*.cs" />
+    <Compile Remove="tools/**/*.cs" />
     <Compile Remove="source/Core/CosmosGen3DiagnosticsCompat.cs" />
     <Compile Remove="**/CosmosGen3DiagnosticsCompat.cs" />
   </ItemGroup>
@@ -177,6 +178,49 @@
           StandardOutputImportance="low" />
     <ItemGroup Condition="'$(ZonderqHasPublicKey)' == 'true'">
       <Compile Include="$(ZonderqReleaseKeyFile)" />
+    </ItemGroup>
+  </Target>
+
+  <!-- Raspberry Pi 4 diagnostic builds only (-p:ZonderqRpi4Serial=true, ARM64):
+       after the Cosmos patcher has copied the kernel libraries to cosmos/ref and
+       before ILC compiles them, point the early serial console at the Pi 4 PL011
+       (0xFE201000) instead of the QEMU virt PL011 (0x09000000). Works on the
+       obj/ copy only; the NuGet package and normal builds are untouched. -->
+  <Target Name="ZonderqRpi4PatchSerial" AfterTargets="RunPatcher" BeforeTargets="WriteIlcRsp;CompileWithIlc"
+          Condition="'$(ZonderqRpi4Serial)' == 'true'">
+    <Error Condition="'$(CosmosArch)' != 'arm64'" Text="ZonderqRpi4Serial=true is only valid for CosmosArch=arm64." />
+    <PropertyGroup>
+      <ZonderqRpi4CoreRef>$([System.IO.Path]::GetFullPath('$(IntermediateOutputPath)cosmos/ref/Cosmos.Kernel.Core.dll'))</ZonderqRpi4CoreRef>
+    </PropertyGroup>
+    <Error Condition="!Exists('$(ZonderqRpi4CoreRef)')" Text="Expected $(ZonderqRpi4CoreRef) after the Cosmos patcher." />
+    <PropertyGroup>
+      <ZonderqRpi4UartOut>$([System.IO.Path]::GetFullPath('$(IntermediateOutputPath)rpi4uart/'))</ZonderqRpi4UartOut>
+    </PropertyGroup>
+    <Exec Command="dotnet build &quot;$(MSBuildProjectDirectory)/tools/rpi4-serial-patch/Rpi4Uart/Rpi4Uart.csproj&quot; -c Release -o &quot;$(ZonderqRpi4UartOut)&quot;" />
+    <Exec Command="dotnet run --project &quot;$(MSBuildProjectDirectory)/tools/rpi4-serial-patch/Rpi4SerialPatch.csproj&quot; -c Release -- &quot;$(ZonderqRpi4CoreRef)&quot; &quot;$(ZonderqRpi4UartOut)ZonderqOS.Rpi4Uart.dll&quot;" StandardOutputImportance="high" />
+  </Target>
+
+  <!-- Raspberry Pi 4 diagnostic builds only: assemble an instrumented COPY of
+       the Cosmos ARM64 CPU/ sources (exception vectors print one character to
+       the Pi 4 UART on entry). The package itself is not modified. -->
+  <Target Name="ZonderqRpi4InstrumentVectors" BeforeTargets="FindAsmSourceFiles"
+          Condition="'$(ZonderqRpi4Serial)' == 'true'">
+    <ItemGroup>
+      <_ZqRpi4CpuAsmDir Include="@(AsmSearchPath)" Condition="$([System.String]::Copy('%(FullPath)').TrimEnd('/').EndsWith('/CPU'))" />
+    </ItemGroup>
+    <Error Condition="'@(_ZqRpi4CpuAsmDir)' == ''" Text="Cosmos ARM64 CPU/ assembly directory not found in AsmSearchPath." />
+    <PropertyGroup>
+      <_ZqRpi4CpuSrc>%(_ZqRpi4CpuAsmDir.FullPath)</_ZqRpi4CpuSrc>
+      <_ZqRpi4CpuDst>$([System.IO.Path]::GetFullPath('$(IntermediateOutputPath)rpi4asm/CPU/'))</_ZqRpi4CpuDst>
+    </PropertyGroup>
+    <ItemGroup>
+      <_ZqRpi4CpuFiles Include="$(_ZqRpi4CpuSrc)/*.s" />
+    </ItemGroup>
+    <Copy SourceFiles="@(_ZqRpi4CpuFiles)" DestinationFolder="$(_ZqRpi4CpuDst)" />
+    <Exec Command="python3 &quot;$(MSBuildProjectDirectory)/tools/rpi4-serial-patch/patch-vectors.py&quot; &quot;$(_ZqRpi4CpuDst)Interrupts.s&quot;" StandardOutputImportance="high" />
+    <ItemGroup>
+      <AsmSearchPath Remove="@(_ZqRpi4CpuAsmDir)" />
+      <AsmSearchPath Include="$(_ZqRpi4CpuDst)" />
     </ItemGroup>
   </Target>
 
