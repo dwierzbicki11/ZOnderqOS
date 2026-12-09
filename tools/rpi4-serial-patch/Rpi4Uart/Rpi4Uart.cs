@@ -30,15 +30,27 @@ namespace ZonderqOS.Rpi4
 
         private static ulong s_uartVirt;       // 0 until the Device mapping is in place
         private static bool s_initDone;
-        private static L2Storage s_l2;         // 8 KiB in the kernel image, aligned at run time
+        private static TablePool s_pool;       // page tables in the kernel image, aligned at run time
+        private static int s_poolUsed;
+        private const int PoolTables = 6;
 
-        private struct L2Storage { public fixed ulong Words[1024]; }
+        private struct TablePool { public fixed ulong Words[512 * (PoolTables + 1)]; }
+
+        /// <summary>The VL805 xHCI registers: BAR0 as the UEFI firmware assigned it, CPU view.</summary>
+        public const ulong XhciPhys = 0x600000000UL;
+
+        /// <summary>Base of the Normal Non-Cacheable alias of physical 0..4 GiB used for DMA.</summary>
+        public const ulong DmaAliasBase = 0xFFFF800000000000UL;
+        private static bool s_dmaAlias;
+        private static ulong s_hhdm;
 
         [DllImport("*", ExactSpelling = true, EntryPoint = "_native_arm64_read_ttbr1_el1"), SuppressGCTransition] private static extern ulong ReadTtbr1();
         [DllImport("*", ExactSpelling = true, EntryPoint = "_native_arm64_read_mair_el1"), SuppressGCTransition] private static extern ulong ReadMair();
         [DllImport("*", ExactSpelling = true, EntryPoint = "_native_arm64_va_to_pa"), SuppressGCTransition] private static extern ulong VaToPa(ulong va);
         [DllImport("*", ExactSpelling = true, EntryPoint = "_native_arm64_tlbi_all"), SuppressGCTransition] private static extern void TlbiAll();
         [DllImport("*", ExactSpelling = true, EntryPoint = "_native_arm64_dsb_isb"), SuppressGCTransition] private static extern void DsbIsb();
+        [DllImport("*", ExactSpelling = true, EntryPoint = "_native_arm64_dc_civac"), SuppressGCTransition] private static extern void DcCivac(ulong va);
+        [DllImport("*", ExactSpelling = true, EntryPoint = "_zonderq_rpi4_write_mair"), SuppressGCTransition] private static extern void WriteMair(ulong mair);
 
         /// <summary>Replaces Cosmos Serial.ComInit. The UEFI firmware already
         /// configured the UART (115200 8N1, 48 MHz clock), so only map it.</summary>
@@ -48,8 +60,33 @@ namespace ZonderqOS.Rpi4
             s_initDone = true;
             ulong hhdm = FindHhdmOffset();
             if (hhdm == 0) return;
+            s_hhdm = hhdm;
             if (MapDevice2M(UartPhys & Block2M, hhdm))
                 s_uartVirt = hhdm + UartPhys;
+
+            // VL805 xHCI behind the BCM2711 PCIe bridge: above 4 GiB, where
+            // Limine's HHDM has no tables and Cosmos' DeviceMapper gives up.
+            bool xhci = MapDevice2M(XhciPhys & Block2M, hhdm);
+            s_dmaAlias = MapDmaAlias(hhdm, out ulong mair, out int ncIdx);
+            Text("[RPI4] MAIR=0x"); Hex(mair); Text(" nc-index="); Hex((ulong)(uint)ncIdx);
+            Text(xhci ? " xhci-regs=mapped" : " xhci-regs=FAILED");
+            Text(s_dmaAlias ? " dma=non-cacheable-alias\n" : " dma=cacheable(NO ALIAS)\n");
+        }
+
+        /// <summary>
+        /// Called at the start of DmaBuffer's constructor (patched in): the
+        /// BCM2711 PCIe bridge does not snoop the CPU caches, so DMA memory is
+        /// written back and invalidated once, then used only through the
+        /// Normal Non-Cacheable alias. The device keeps the physical address.
+        /// </summary>
+        public static ulong DmaAlias(ulong address, ulong physical, int length)
+        {
+            if (!s_dmaAlias || length <= 0 || physical + (ulong)length > 0x100000000UL)
+                return address;
+            ulong end = address + (ulong)length;
+            for (ulong line = address & ~63UL; line < end; line += 64)
+                DcCivac(line);
+            return DmaAliasBase + physical;
         }
 
         /// <summary>Replaces Cosmos Serial.ComWrite.</summary>
@@ -68,7 +105,7 @@ namespace ZonderqOS.Rpi4
         // of a page we know: our own L2 storage.
         private static ulong FindHhdmOffset()
         {
-            fixed (ulong* p = s_l2.Words)
+            fixed (ulong* p = s_pool.Words)
             {
                 ulong pa = VaToPa((ulong)p);
                 if (pa == 0) return 0;
@@ -77,6 +114,66 @@ namespace ZonderqOS.Rpi4
                 if (VaToPa(0xFF00000000000000UL + page) == page) return 0xFF00000000000000UL;
                 return 0;
             }
+        }
+
+        /// <summary>A zeroed 4 KiB page table from the pool, or null; *pa gets its physical address.</summary>
+        private static ulong* NewTable(out ulong pa)
+        {
+            pa = 0;
+            if (s_poolUsed >= PoolTables) return null;
+            fixed (ulong* raw = s_pool.Words)
+            {
+                ulong va = (((ulong)raw + 0xFFFUL) & ~0xFFFUL) + (ulong)s_poolUsed * 4096UL;
+                pa = VaToPa(va);
+                if (pa == 0) return null;
+                s_poolUsed++;
+                ulong* t = (ulong*)va;
+                for (int i = 0; i < 512; i++) t[i] = 0;
+                return t;
+            }
+        }
+
+        private static int NormalNcMairIndex(ulong mair)
+        {
+            for (int i = 0; i < 8; i++)
+                if ((byte)(mair >> (i * 8)) == 0x44) return i;
+            return -1;
+        }
+
+        /// <summary>
+        /// TTBR1 L0 slot 256 (VA 0xFFFF8000_00000000) -> a new L1 table with
+        /// four 1 GiB Normal Non-Cacheable, inner-shareable, execute-never
+        /// blocks covering physical 0..4 GiB.
+        /// </summary>
+        private static bool MapDmaAlias(ulong hhdm, out ulong mair, out int nc)
+        {
+            mair = ReadMair();
+            nc = NormalNcMairIndex(mair);
+            if (nc < 0)
+            {
+                // Limine programs MAIR 0xFF (Normal WB) and 0xBB (framebuffer)
+                // only; DeviceMapper takes the first 0x00 slot (index 2) for
+                // Device. Slot 7 is unused by any descriptor: make it 0x44.
+                if ((byte)(mair >> 56) != 0x00 || DeviceMairIndex(mair) == 7) return false;
+                mair |= 0x44UL << 56;
+                WriteMair(mair);
+                mair = ReadMair();
+                nc = NormalNcMairIndex(mair);
+                if (nc < 0) return false;
+            }
+            ulong* l0 = (ulong*)((ReadTtbr1() & AddrMask) + hhdm);
+            int i0 = (int)((DmaAliasBase >> 39) & 0x1FF);
+            if ((l0[i0] & DescValid) != 0) return false;
+            ulong* l1 = NewTable(out ulong l1pa);
+            if (l1 == null) return false;
+            const ulong ShInner = 3UL << 8;
+            for (int g = 0; g < 4; g++)
+                l1[g] = ((ulong)g << 30) | ((ulong)nc << 2) | DescAf | ShInner | DescPxn | DescUxn | DescValid;
+            DsbIsb();
+            l0[i0] = (l1pa & AddrMask) | DescValid | DescTable;
+            DsbIsb();
+            TlbiAll();
+            return true;
         }
 
         private static int DeviceMairIndex(ulong mair)
@@ -110,12 +207,9 @@ namespace ZonderqOS.Rpi4
             }
             else
             {
-                fixed (ulong* raw = s_l2.Words)
                 {
-                    ulong va = ((ulong)raw + 0xFFFUL) & ~0xFFFUL;
-                    ulong pa = VaToPa(va);
-                    if (pa == 0) return false;
-                    l2 = (ulong*)va;
+                    l2 = NewTable(out ulong pa);
+                    if (l2 == null) return false;
                     if ((e1 & DescValid) == 0)
                     {
                         // GiB not in the HHDM at all: start from an empty table.

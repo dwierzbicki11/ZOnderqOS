@@ -19,6 +19,22 @@ static class Program
 {
     static int Main(string[] args)
     {
+        // Compile-time mode: copies of reference assemblies with
+        // InternalsVisibleTo("ZonderqOS") so ZonderqOS' Pi 4 drivers can use
+        // Cosmos internals (PlatformBus, XhciState).
+        //   Rpi4SerialPatch ivt <out dir> <assembly.dll>...
+        if (args.Length >= 3 && args[0] == "ivt")
+        {
+            Directory.CreateDirectory(args[1]);
+            for (int i = 2; i < args.Length; i++)
+            {
+                string dst = Path.Combine(args[1], Path.GetFileName(args[i]));
+                File.Copy(args[i], dst, true);
+                if (!AddInternalsVisibleTo(dst, Path.GetDirectoryName(Path.GetFullPath(args[i])))) return 1;
+            }
+            return 0;
+        }
+
         if (args.Length != 2 || !File.Exists(args[0]) || !File.Exists(args[1]))
         {
             Console.Error.WriteLine("usage: Rpi4SerialPatch <cosmos/ref/Cosmos.Kernel.Core.dll> <ZonderqOS.Rpi4Uart.dll>");
@@ -65,6 +81,9 @@ static class Program
 
         int rc = PatchIrqTrace(Path.Combine(refDir, "Cosmos.Kernel.Core.ARM64.dll"), helperDst, refDir);
         if (rc != 0) return rc;
+        rc = PatchDmaBuffer(Path.Combine(refDir, "Cosmos.Kernel.HAL.dll"), helperDst, refDir);
+        if (rc != 0) return rc;
+        if (!AddInternalsVisibleTo(Path.Combine(refDir, "Cosmos.Kernel.Drivers.dll"), refDir)) return 1;
         Console.WriteLine("[RPI4-SERIAL] Serial.ComInit/ComWrite -> ZonderqOS.Rpi4.Rpi4Uart (Device-mapped PL011 at 0xFE201000): " + core);
         return 0;
     }
@@ -107,6 +126,75 @@ static class Program
         File.Delete(temp);
         Console.WriteLine("[RPI4-SERIAL] IRQ trace hooked into ARM64InterruptController.Dispatch: " + path);
         return 0;
+    }
+
+    // DmaBuffer(ulong address, ulong physicalAddress, int length, MemoryBlock pages):
+    //   address = Rpi4Uart.DmaAlias(address, physicalAddress, length)  at entry.
+    // The HAL copy also gets InternalsVisibleTo("ZonderqOS").
+    static int PatchDmaBuffer(string path, string helperPath, string refDir)
+    {
+        string temp = path + ".rpi4.tmp";
+        var resolver = new DefaultAssemblyResolver();
+        resolver.AddSearchDirectory(refDir);
+        using (var helper = AssemblyDefinition.ReadAssembly(helperPath))
+        using (var asm = AssemblyDefinition.ReadAssembly(path, new ReaderParameters { AssemblyResolver = resolver }))
+        {
+            var dma = asm.MainModule.GetType("Cosmos.Kernel.HAL.DriverKit.Resources.DmaBuffer");
+            var ctor = dma?.Methods.SingleOrDefault(m => m.IsConstructor && !m.IsStatic && m.Parameters.Count == 4
+                && m.Parameters[0].ParameterType.FullName == "System.UInt64"
+                && m.Parameters[1].ParameterType.FullName == "System.UInt64"
+                && m.Parameters[2].ParameterType.FullName == "System.Int32");
+            if (ctor == null) { Console.Error.WriteLine("[RPI4-SERIAL] DmaBuffer(ulong, ulong, int, MemoryBlock) not found"); return 1; }
+            var alias = asm.MainModule.ImportReference(helper.MainModule.GetType("ZonderqOS.Rpi4.Rpi4Uart").Methods.Single(m => m.Name == "DmaAlias"));
+            var il = ctor.Body.GetILProcessor();
+            var first = ctor.Body.Instructions[0];
+            il.InsertBefore(first, il.Create(OpCodes.Ldarg_1));
+            il.InsertBefore(first, il.Create(OpCodes.Ldarg_2));
+            il.InsertBefore(first, il.Create(OpCodes.Ldarg_3));
+            il.InsertBefore(first, il.Create(OpCodes.Call, alias));
+            il.InsertBefore(first, il.Create(OpCodes.Starg_S, ctor.Parameters[0]));
+            AddIvtAttribute(asm.MainModule);
+            asm.Write(temp);
+        }
+        File.Copy(temp, path, true);
+        File.Delete(temp);
+        Console.WriteLine("[RPI4-SERIAL] DmaBuffer -> non-cacheable DMA alias; InternalsVisibleTo(ZonderqOS): " + path);
+        return 0;
+    }
+
+    static bool AddInternalsVisibleTo(string path, string searchDir)
+    {
+        string temp = path + ".ivt.tmp";
+        var resolver = new DefaultAssemblyResolver();
+        resolver.AddSearchDirectory(searchDir);
+        using (var asm = AssemblyDefinition.ReadAssembly(path, new ReaderParameters { AssemblyResolver = resolver }))
+        {
+            if (!AddIvtAttribute(asm.MainModule)) { Console.Error.WriteLine("[RPI4-SERIAL] no corlib reference in " + path); return false; }
+            asm.Write(temp);
+        }
+        File.Copy(temp, path, true);
+        File.Delete(temp);
+        Console.WriteLine("[RPI4-SERIAL] InternalsVisibleTo(ZonderqOS): " + path);
+        return true;
+    }
+
+    /// <summary>Adds [assembly: InternalsVisibleTo("ZonderqOS")], typed against the corlib the module already references.</summary>
+    static bool AddIvtAttribute(ModuleDefinition module)
+    {
+        const string Ivt = "System.Runtime.CompilerServices.InternalsVisibleToAttribute";
+        if (module.Assembly.CustomAttributes.Any(a => a.AttributeType.FullName == Ivt
+            && a.ConstructorArguments.Count == 1 && (string)a.ConstructorArguments[0].Value == "ZonderqOS"))
+            return true;
+        var corlib = module.AssemblyReferences.FirstOrDefault(r => r.Name == "System.Runtime")
+                  ?? module.AssemblyReferences.FirstOrDefault(r => r.Name == "System.Private.CoreLib");
+        if (corlib == null) return false;
+        var attrType = new TypeReference("System.Runtime.CompilerServices", "InternalsVisibleToAttribute", module, corlib);
+        var ctor = new MethodReference(".ctor", module.TypeSystem.Void, attrType) { HasThis = true };
+        ctor.Parameters.Add(new ParameterDefinition(module.TypeSystem.String));
+        var attr = new CustomAttribute(ctor);
+        attr.ConstructorArguments.Add(new CustomAttributeArgument(module.TypeSystem.String, "ZonderqOS"));
+        module.Assembly.CustomAttributes.Add(attr);
+        return true;
     }
 
     static void Replace(MethodDefinition m, Action<ILProcessor> emit)

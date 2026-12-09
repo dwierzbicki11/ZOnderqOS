@@ -26,6 +26,10 @@ namespace ZonderqOS
             try
             {
                 BootTelemetry.Initialize();
+#if ZONDERQ_RPI4
+                // Raspberry Pi 4: hand the VL805 USB controller to the driver kit.
+                ZonderqOS.Platform.Rpi4.Rpi4XhciDriver.Publish();
+#endif
                 ZonderqOS.Storage.LimineBootMediaDetector.Initialize();
                 Console.Clear();
 #if ZONDERQ_READONLY_HARDWARE_PROBE

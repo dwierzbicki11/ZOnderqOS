@@ -10,6 +10,7 @@
     <!-- Main defaults to the full disk-backed GUI. The kernel refuses to mount
          an unapproved FAT32 volume or Kali ESP. Enable probe explicitly in CI. -->
     <ZonderqInputDiagnosticBoot Condition="'$(ZonderqInputDiagnosticBoot)' == ''">false</ZonderqInputDiagnosticBoot>
+    <DefineConstants Condition="'$(ZonderqRpi4Serial)' == 'true'">$(DefineConstants);ZONDERQ_RPI4</DefineConstants>
     <DefineConstants Condition="'$(ZonderqInputDiagnosticBoot)' == 'true'">$(DefineConstants);ZONDERQ_INPUT_DIAGNOSTIC_BOOT</DefineConstants>
     <!-- Optional non-mutating hardware probe; always explicit when building
          the diagnostics ISO, NEVER silently applied to the normal GUI ISO. -->
@@ -87,6 +88,7 @@
   <ItemGroup>
     <Compile Remove="tests/**/*.cs" />
     <Compile Remove="tools/**/*.cs" />
+    <Compile Remove="source/Platform/Rpi4/**/*.cs" Condition="'$(ZonderqRpi4Serial)' != 'true'" />
     <Compile Remove="source/Core/CosmosGen3DiagnosticsCompat.cs" />
     <Compile Remove="**/CosmosGen3DiagnosticsCompat.cs" />
   </ItemGroup>
@@ -221,6 +223,26 @@
     <ItemGroup>
       <AsmSearchPath Remove="@(_ZqRpi4CpuAsmDir)" />
       <AsmSearchPath Include="$(_ZqRpi4CpuDst)" />
+    </ItemGroup>
+  </Target>
+
+  <!-- Raspberry Pi 4 builds only: compile ZonderqOS against copies of
+       Cosmos.Kernel.HAL / Cosmos.Kernel.Drivers that carry
+       InternalsVisibleTo("ZonderqOS") (the ILC inputs get the same attribute in
+       ZonderqRpi4PatchSerial), so source/Platform/Rpi4 can reuse Cosmos' xHCI. -->
+  <Target Name="ZonderqRpi4InternalsRefs" AfterTargets="FindReferenceAssembliesForReferences" BeforeTargets="CoreCompile"
+          Condition="'$(ZonderqRpi4Serial)' == 'true'">
+    <ItemGroup>
+      <_ZqRpi4IvtRef Include="@(ReferencePathWithRefAssemblies)" Condition="'%(Filename)' == 'Cosmos.Kernel.HAL' or '%(Filename)' == 'Cosmos.Kernel.Drivers'" />
+    </ItemGroup>
+    <Error Condition="@(_ZqRpi4IvtRef->Count()) != 2" Text="Expected Cosmos.Kernel.HAL and Cosmos.Kernel.Drivers among the compile references, found: @(_ZqRpi4IvtRef)" />
+    <PropertyGroup>
+      <_ZqRpi4IvtDir>$([System.IO.Path]::GetFullPath('$(IntermediateOutputPath)rpi4ivt/'))</_ZqRpi4IvtDir>
+    </PropertyGroup>
+    <Exec Command="dotnet run --project &quot;$(MSBuildProjectDirectory)/tools/rpi4-serial-patch/Rpi4SerialPatch.csproj&quot; -c Release -- ivt &quot;$(_ZqRpi4IvtDir)&quot; @(_ZqRpi4IvtRef->'&quot;%(FullPath)&quot;', ' ')" StandardOutputImportance="high" />
+    <ItemGroup>
+      <ReferencePathWithRefAssemblies Remove="@(_ZqRpi4IvtRef)" />
+      <ReferencePathWithRefAssemblies Include="@(_ZqRpi4IvtRef->'$(_ZqRpi4IvtDir)%(Filename)%(Extension)')" />
     </ItemGroup>
   </Target>
 

@@ -78,6 +78,19 @@ if n != 1:
     sys.exit("[RPI4-VECTORS] _native_arm64_init_exception_vectors not found")
 
 DUMP = r"""
+// ---- Raspberry Pi 4: MAIR_EL1 writer (adds Normal Non-Cacheable for DMA) ----
+.global _zonderq_rpi4_write_mair
+.section .text
+.balign 4
+_zonderq_rpi4_write_mair:
+    dsb     sy
+    msr     mair_el1, x0
+    isb
+    tlbi    vmalle1is
+    dsb     sy
+    isb
+    ret
+
 // ---- Raspberry Pi 4 diagnostic: dump the first synchronous exception ----
 .section .text
 .balign 4
