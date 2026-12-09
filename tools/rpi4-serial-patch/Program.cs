@@ -35,9 +35,11 @@ static class Program
             return 0;
         }
 
-        if (args.Length != 2 || !File.Exists(args[0]) || !File.Exists(args[1]))
+        // Optional third argument "trace": hook the interrupt trace into Dispatch.
+        bool trace = args.Length == 3 && args[2] == "trace";
+        if ((args.Length != 2 && !trace) || !File.Exists(args[0]) || !File.Exists(args[1]))
         {
-            Console.Error.WriteLine("usage: Rpi4SerialPatch <cosmos/ref/Cosmos.Kernel.Core.dll> <ZonderqOS.Rpi4Uart.dll>");
+            Console.Error.WriteLine("usage: Rpi4SerialPatch <cosmos/ref/Cosmos.Kernel.Core.dll> <ZonderqOS.Rpi4Uart.dll> [trace]");
             return 2;
         }
         string core = args[0];
@@ -79,7 +81,7 @@ static class Program
         File.Copy(temp, core, true);
         File.Delete(temp);
 
-        int rc = PatchIrqTrace(Path.Combine(refDir, "Cosmos.Kernel.Core.ARM64.dll"), helperDst, refDir);
+        int rc = trace ? PatchIrqTrace(Path.Combine(refDir, "Cosmos.Kernel.Core.ARM64.dll"), helperDst, refDir) : 0;
         if (rc != 0) return rc;
         rc = PatchDmaBuffer(Path.Combine(refDir, "Cosmos.Kernel.HAL.dll"), helperDst, refDir);
         if (rc != 0) return rc;

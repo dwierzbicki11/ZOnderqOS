@@ -1,0 +1,14 @@
+# ZonderqOS: do not depend on the monitor's EDID (often unreadable through
+# micro-HDMI adapters). Force both micro-HDMI ports on at 1280x720 60 Hz
+# (CEA mode 4), with HDMI signalling and a stronger output.
+hdmi_force_hotplug:0=1
+hdmi_force_hotplug:1=1
+hdmi_ignore_edid:0=0xa5000080
+hdmi_ignore_edid:1=0xa5000080
+hdmi_group:0=1
+hdmi_mode:0=4
+hdmi_group:1=1
+hdmi_mode:1=4
+hdmi_drive:0=2
+hdmi_drive:1=2
+config_hdmi_boost=7

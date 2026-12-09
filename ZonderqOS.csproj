@@ -11,6 +11,8 @@
          an unapproved FAT32 volume or Kali ESP. Enable probe explicitly in CI. -->
     <ZonderqInputDiagnosticBoot Condition="'$(ZonderqInputDiagnosticBoot)' == ''">false</ZonderqInputDiagnosticBoot>
     <DefineConstants Condition="'$(ZonderqRpi4Serial)' == 'true'">$(DefineConstants);ZONDERQ_RPI4</DefineConstants>
+    <!-- Raspberry Pi 4 interrupt/vector tracing on the serial console (diagnostic, off by default). -->
+    <_ZqRpi4TraceArg Condition="'$(ZonderqRpi4Trace)' == 'true'">trace</_ZqRpi4TraceArg>
     <DefineConstants Condition="'$(ZonderqInputDiagnosticBoot)' == 'true'">$(DefineConstants);ZONDERQ_INPUT_DIAGNOSTIC_BOOT</DefineConstants>
     <!-- Optional non-mutating hardware probe; always explicit when building
          the diagnostics ISO, NEVER silently applied to the normal GUI ISO. -->
@@ -199,7 +201,7 @@
       <ZonderqRpi4UartOut>$([System.IO.Path]::GetFullPath('$(IntermediateOutputPath)rpi4uart/'))</ZonderqRpi4UartOut>
     </PropertyGroup>
     <Exec Command="dotnet build &quot;$(MSBuildProjectDirectory)/tools/rpi4-serial-patch/Rpi4Uart/Rpi4Uart.csproj&quot; -c Release -o &quot;$(ZonderqRpi4UartOut)&quot;" />
-    <Exec Command="dotnet run --project &quot;$(MSBuildProjectDirectory)/tools/rpi4-serial-patch/Rpi4SerialPatch.csproj&quot; -c Release -- &quot;$(ZonderqRpi4CoreRef)&quot; &quot;$(ZonderqRpi4UartOut)ZonderqOS.Rpi4Uart.dll&quot;" StandardOutputImportance="high" />
+    <Exec Command="dotnet run --project &quot;$(MSBuildProjectDirectory)/tools/rpi4-serial-patch/Rpi4SerialPatch.csproj&quot; -c Release -- &quot;$(ZonderqRpi4CoreRef)&quot; &quot;$(ZonderqRpi4UartOut)ZonderqOS.Rpi4Uart.dll&quot; $(_ZqRpi4TraceArg)" StandardOutputImportance="high" />
   </Target>
 
   <!-- Raspberry Pi 4 diagnostic builds only: assemble an instrumented COPY of
@@ -219,7 +221,7 @@
       <_ZqRpi4CpuFiles Include="$(_ZqRpi4CpuSrc)/*.s" />
     </ItemGroup>
     <Copy SourceFiles="@(_ZqRpi4CpuFiles)" DestinationFolder="$(_ZqRpi4CpuDst)" />
-    <Exec Command="python3 &quot;$(MSBuildProjectDirectory)/tools/rpi4-serial-patch/patch-vectors.py&quot; &quot;$(_ZqRpi4CpuDst)Interrupts.s&quot;" StandardOutputImportance="high" />
+    <Exec Command="python3 &quot;$(MSBuildProjectDirectory)/tools/rpi4-serial-patch/patch-vectors.py&quot; &quot;$(_ZqRpi4CpuDst)Interrupts.s&quot; $(_ZqRpi4TraceArg)" StandardOutputImportance="high" />
     <ItemGroup>
       <AsmSearchPath Remove="@(_ZqRpi4CpuAsmDir)" />
       <AsmSearchPath Include="$(_ZqRpi4CpuDst)" />

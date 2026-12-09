@@ -14,7 +14,9 @@ FIX: _native_arm64_init_exception_vectors also moves the boot thread onto
 SP_EL1 (EL1h); see the comment next to that patch.
 x0/x1 are parked in CONTEXTIDR_EL1/TPIDRRO_EL0, which Cosmos does not use.
 
-usage: patch-vectors.py <Interrupts.s>   (edited in place)
+usage: patch-vectors.py <Interrupts.s> [trace]   (edited in place)
+Without "trace" only the SP_EL1 fix and the vector-recursion dump are applied;
+the per-vector character probes are diagnostic and opt-in.
 """
 import re
 import sys
@@ -45,6 +47,7 @@ RECURSION_GUARD = """    msr     contextidr_el1, x0
 CHARS = "s.feS.FE0.23wxyz"   # "." = no probe (IRQ vectors fire 100x/s)
 
 path = sys.argv[1]
+TRACE = len(sys.argv) > 2 and sys.argv[2] == "trace"
 src = open(path).read()
 if "RPI4_PROBE" in src:
     print("[RPI4-VECTORS] already instrumented")
@@ -62,7 +65,7 @@ if len(parts) != 17:
     sys.exit("[RPI4-VECTORS] expected 16 vector entries, found %d" % (len(parts) - 1))
 out = [parts[0]]
 for i, body in enumerate(parts[1:]):
-    probe = "" if CHARS[i] == "." else "    RPI4_PROBE %d\n" % ord(CHARS[i])
+    probe = "" if (CHARS[i] == "." or not TRACE) else "    RPI4_PROBE %d\n" % ord(CHARS[i])
     if i == 4:   # current EL, SPx, synchronous: a fault inside the vector table itself is unrecoverable
         probe = RECURSION_GUARD + probe
     out.append(".balign 0x80\n%s%s" % (probe, body))
@@ -177,4 +180,4 @@ __rpi4_s_end:  .asciz " (halted)\n"
 .balign 4
 """
 open(path, "w").write(MACRO + head + sep + table + sep2 + tail + DUMP)
-print("[RPI4-VECTORS] boot thread -> SP_EL1 (EL1h); fault probes + vector-recursion dump in " + path)
+print("[RPI4-VECTORS] boot thread -> SP_EL1 (EL1h); vector-recursion dump%s in %s" % (" + fault probes" if TRACE else "", path))

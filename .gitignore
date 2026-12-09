@@ -36,3 +36,6 @@ source/Core/Updates/TrustedReleaseKey.Provisioned.g.cs
 # Release private keys must never be committed
 *.key
 *private*.pem
+
+# Release packages (tools/rpi4/package-rpi4-release.sh)
+dist/

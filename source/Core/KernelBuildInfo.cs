@@ -14,7 +14,12 @@ namespace ZonderqOS.SystemCore
     {
         public const string ProductName = "ZonderqOS";
         public const string ReleaseChannel = "Alpha";
+#if ZONDERQ_RPI4
+        // Raspberry Pi 4 (ARM64) preview line, built by tools/build-rpi4-diag.sh.
+        public const string DisplayVersion = "v2.2.0-alpha-rpi4";
+#else
         public const string DisplayVersion = "v2.1.1-alpha";
+#endif
         public const string DisplayTitle = "ZonderqOS " + DisplayVersion;
 
         public const string KernelVersion = "1.0.2";
