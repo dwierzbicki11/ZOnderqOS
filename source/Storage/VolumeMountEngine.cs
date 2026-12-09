@@ -181,7 +181,7 @@ namespace ZonderqOS.Storage
                         !string.Equals(fs, "FAT16", StringComparison.OrdinalIgnoreCase) &&
                         !string.Equals(fs, "FAT12", StringComparison.OrdinalIgnoreCase))
                     {
-                        error = "Unsupported filesystem '" + fs + "': stock Cosmos 3.0.99 VFS only mounts FAT12/16/32 (EXT4/NTFS remain read-only protected).";
+                        error = "Unsupported filesystem '" + fs + "': stock Cosmos " + ZonderqOS.SystemCore.KernelBuildInfo.CosmosSdkVersion + " VFS only mounts FAT12/16/32 (EXT4/NTFS remain read-only protected).";
                         return false;
                     }
 

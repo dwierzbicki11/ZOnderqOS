@@ -2,7 +2,7 @@
 # Single verification entry point for ZonderqOS.
 #
 #   ./verify.sh            pytest (host) + every C# Smoke and *.Tests project
-#   ./verify.sh --build    ... + stock Cosmos 3.0.99 x64 ISO build
+#   ./verify.sh --build    ... + stock Cosmos x64 ISO build (version pinned in ZonderqOS.csproj)
 #   ./verify.sh --qemu     ... + QEMU boot tests (needs output-x64 ISO/ELF)
 #   ./verify.sh --all      everything above
 #   ./verify.sh --smoke NAME [NAME...]   only the named Smoke projects
@@ -62,12 +62,31 @@ else
 fi
 for name in "${smokes[@]}"; do
   proj="tests/$name/$name.csproj"
-  if [[ ! -f "$proj" ]]; then record FAIL "smoke $name: no $proj"; continue; fi
+  if [[ "$name" == BootGuardPolicySmoke ]]; then
+    # C test of the BootGuard slot policy (same command as p0-update-security.yml).
+    step "smoke $name (C)"
+    if cc -std=c11 -O2 -Wall -Wextra -Werror -pedantic -I tools/efi-bootguard \
+         tools/efi-bootguard/boot_policy.c tests/BootGuardPolicySmoke/boot_policy_test.c \
+         -o "$LOG_DIR/boot-policy-smoke" > "$LOG_DIR/$name.log" 2>&1 \
+       && "$LOG_DIR/boot-policy-smoke" >> "$LOG_DIR/$name.log" 2>&1; then
+      record PASS "smoke $name (C)"
+    else
+      record FAIL "smoke $name (log: $LOG_DIR/$name.log)"
+    fi
+    continue
+  fi
+  if [[ ! -f "$proj" ]]; then
+    # Only build leftovers (bin/obj) without a project: nothing to run.
+    if [[ -z "$(git ls-files "tests/$name")" ]]; then record SKIP "smoke $name: no project (untracked build leftovers only)"; continue; fi
+    record FAIL "smoke $name: no $proj"; continue
+  fi
   if [[ -n "${KNOWN_BROKEN[$name]:-}" && ${#ONLY_SMOKE[@]} -eq 0 ]]; then
     record SKIP "smoke $name: ${KNOWN_BROKEN[$name]}"; continue
   fi
   step "smoke $name"
-  if dotnet run --project "$proj" -c Release > "$LOG_DIR/$name.log" 2>&1; then
+  # Library projects are compile-only contracts (e.g. KeyboardApiSmoke): build them.
+  if grep -q "<OutputType>Exe</OutputType>" "$proj"; then runner=(dotnet run --project "$proj" -c Release); else runner=(dotnet build "$proj" -c Release); fi
+  if "${runner[@]}" > "$LOG_DIR/$name.log" 2>&1; then
     record PASS "smoke $name"
   else
     record FAIL "smoke $name (log: $LOG_DIR/$name.log)"
@@ -85,8 +104,8 @@ fi
 
 # 4. x64 build
 if [[ $RUN_BUILD -eq 1 ]]; then
-  step "Cosmos 3.0.99 x64 build"
-  if tools/build-cosmos-3099-x64.sh > "$LOG_DIR/build-x64.log" 2>&1; then
+  step "Cosmos x64 build"
+  if tools/build-cosmos-x64.sh > "$LOG_DIR/build-x64.log" 2>&1; then
     record PASS "build x64: $(sha256sum output-x64/ZonderqOS.iso | cut -c1-16)… output-x64/ZonderqOS.iso"
   else
     record FAIL "build x64 (log: $LOG_DIR/build-x64.log)"

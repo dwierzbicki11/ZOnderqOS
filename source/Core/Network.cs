@@ -1203,7 +1203,7 @@ namespace ZonderqOS
                 if (showAll)
                 {
                     CommandIO.WriteLine("   Bus / PCI ID  . . . . . . . . . . : " + d.PciAddress + " [" + d.VendorDeviceId + "]");
-                    CommandIO.WriteLine("   Driver Supported  . . . . . . . . : " + (d.DriverSupported ? "Yes (Bound)" : "No (Unsupported by Cosmos 3.0.99 SDK)"));
+                    CommandIO.WriteLine("   Driver Supported  . . . . . . . . : " + (d.DriverSupported ? "Yes (Bound)" : "No (Unsupported by Cosmos " + ZonderqOS.SystemCore.KernelBuildInfo.CosmosSdkVersion + " SDK)"));
                     CommandIO.WriteLine("   Physical Address (MAC)  . . . . . : " + d.MacAddress);
                     CommandIO.WriteLine("   DHCP Enabled  . . . . . . . . . . : " + (d.DriverSupported ? (d.DhcpEnabled ? "Yes" : "No") : "N/A"));
                 }
@@ -1775,7 +1775,7 @@ namespace ZonderqOS
                 ? "https://raw.githubusercontent.com/dwierzbicki11/ZOnderqOS/main/global.json"
                 : testHttpsUrl.Trim();
 
-            CommandIO.WriteLine("=== ZonderqOS Cosmos 3.0.99 Network & RAM Stability Self-Test ===");
+            CommandIO.WriteLine("=== ZonderqOS Cosmos " + ZonderqOS.SystemCore.KernelBuildInfo.CosmosSdkVersion + " Network & RAM Stability Self-Test ===");
 
             // Stage 1: PCI + USB Hardware Inventory (including ASUS X540LA RTL810xE / RTL8723BE check)
             CommandIO.WriteLine("[1/9] Hardware & PCI/USB Inventory:");

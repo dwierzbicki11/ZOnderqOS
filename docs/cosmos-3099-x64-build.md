@@ -1,5 +1,10 @@
 # Cosmos 3.0.99 x64 build
 
+> Since the move to Cosmos 3.0.100 (2026-12-09) the script is
+> `tools/build-cosmos-x64.sh`; it reads the Cosmos version from
+> `ZonderqOS.csproj`. `tools/build-cosmos-3099-x64.sh` remains as an alias.
+> The root cause below still applies to every version.
+
 ## Root cause
 
 `Cosmos.Kernel.Native.X64` version 3.0.99 is present on NuGet and contains the

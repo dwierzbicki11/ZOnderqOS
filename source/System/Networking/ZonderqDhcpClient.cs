@@ -12,7 +12,7 @@ using CosmosAddress4 = Cosmos.Kernel.System.Network.Address4;
 namespace ZonderqOS.SystemCore.Networking
 {
     /// <summary>
-    /// RFC 2131-compliant DHCPv4 client for ZonderqOS over stock Cosmos 3.0.99 NetworkManager.
+    /// RFC 2131-compliant DHCPv4 client for ZonderqOS over stock Cosmos 3.0.100 NetworkManager.
     /// Fixes real-hardware Android USB Tethering & router timeouts by:
     /// - Sending BOOTP Broadcast flag (0x8000), Option 54 (Server Identifier), Option 61, 300B BOOTP.
     /// - Receiving via BOTH non-blocking UdpClient(68).ReceivePacket(0) AND direct Layer-2 raw frame

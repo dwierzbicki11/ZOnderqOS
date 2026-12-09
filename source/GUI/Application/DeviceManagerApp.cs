@@ -101,7 +101,7 @@ namespace ZonderqOS.GUI.Apps
                         names[itemCount] = device.Name + " (" + device.HardwareModel + ")";
                         descriptions[itemCount] = device.DriverSupported
                             ? ("MAC " + device.MacAddress + " | IP " + device.IpAddress + " | " + global::ZonderqOS.Network.GetTrafficCountersSummary())
-                            : ("PCI " + device.PciAddress + " [" + device.VendorDeviceId + "] | No Cosmos 3.0.99 driver bound");
+                            : ("PCI " + device.PciAddress + " [" + device.VendorDeviceId + "] | No Cosmos " + ZonderqOS.SystemCore.KernelBuildInfo.CosmosSdkVersion + " driver bound");
                         bool active = device == global::ZonderqOS.Network.ActiveDevice;
                         values[itemCount] = !device.DriverSupported ? "NO DRIVER"
                             : (active ? "ACTIVE" : device.LinkUp ? "LINK UP" : device.Ready ? "READY" : "OFFLINE");

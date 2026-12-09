@@ -41,7 +41,7 @@ namespace ZonderqOS.Storage
         public string Model { get; set; } = "Unknown";
         public string InterfaceType { get; set; } = "Unknown";
         public bool IsUsbStorage { get; set; }
-        public string SmartStatus { get; set; } = "Unavailable (No ATA/NVMe SMART passthrough in stock Cosmos 3.0.99)";
+        public string SmartStatus { get; set; } = "Unavailable (No ATA/NVMe SMART passthrough in stock Cosmos " + ZonderqOS.SystemCore.KernelBuildInfo.CosmosSdkVersion + ")";
         public ulong BlockCount { get; set; }
         public ulong BlockSize { get; set; }
         public ulong TotalBytes { get; set; }
@@ -137,7 +137,7 @@ namespace ZonderqOS.Storage
             entry.Model = model;
             entry.InterfaceType = interfaceType;
             entry.IsUsbStorage = interfaceType.IndexOf("USB", StringComparison.OrdinalIgnoreCase) >= 0;
-            entry.SmartStatus = "Unavailable (No ATA/NVMe SMART passthrough in stock Cosmos 3.0.99)";
+            entry.SmartStatus = "Unavailable (No ATA/NVMe SMART passthrough in stock Cosmos " + ZonderqOS.SystemCore.KernelBuildInfo.CosmosSdkVersion + ")";
 
 #pragma warning disable COSMOS0003
             if (device is IRemovableMedia removable && removable.IsReadOnly)

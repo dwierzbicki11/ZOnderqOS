@@ -11,7 +11,7 @@ Remote branches today: `main`, `feat/storage-gen3`, `fix/alpha-integrity-account
 | `verify.yml` (new) | push/PR to `main` | `./verify.sh`: host pytest + every `tests/*Smoke` and `tests/*.Tests` project |
 | `compile.yml` (to create) | PR to `main` | x64 + ARM64 `-t:Compile` (merges the 10 identical path-filtered compile gates) |
 | `bootguard-efi.yml` | PR touching `tools/bootguard/**`, `source/Core/Updates/**` | BootGuard C policy tests + OVMF chainload |
-| `qemu.yml` (to create) | nightly + `workflow_dispatch` | x64 ISO build on 3.0.99 + `./verify.sh --qemu` |
+| `qemu.yml` (to create) | nightly + `workflow_dispatch` | x64 ISO build on the pinned Cosmos version + `./verify.sh --qemu` |
 | `release.yml` (later) | `workflow_dispatch` | `tools/release.sh --check` only; signing stays on the maintainer's machine |
 | `passvault-security.yml` | PR touching security paths | kept: fast, focused security signal |
 
@@ -45,13 +45,13 @@ longer exist.
 ### C. QEMU / OVMF — pinned to Cosmos 3.0.95/3.0.97, migrate before removal
 | File | Runs | Migration note |
 |---|---|---|
-| `gui-800-qemu.yml`, `gui-hd-qemu.yml` | `build-cosmos-3095-local.sh` + `tools/qmp-gui-*.py` | port the QMP scripts to `output-x64` from `build-cosmos-3099-x64.sh` |
+| `gui-800-qemu.yml`, `gui-hd-qemu.yml` | `build-cosmos-3095-local.sh` + `tools/qmp-gui-*.py` | port the QMP scripts to `output-x64` from `build-cosmos-x64.sh` |
 | `services-qemu.yml` | `smoke-services-qemu.sh` | same |
 | `gui-responsive-3095.yml` | GUI Smokes on 3.0.95 | Smokes already in `verify.yml` |
 | `alpha-usb-candidate.yml` | `cosmos build` 3.0.97 + GUI Smokes | superseded by `tools/release.sh` |
 | `alpha-p0-release-gate.yml` | BootGuard OVMF + Smokes | keep BootGuard part in `bootguard-efi.yml` |
 | `alpha1-release-gates.yml` | includes `qemu-ram-soak-60min.sh` | RAM soak is out of policy; drop that step |
-| `cosmos-3095-migration.yml`, `cosmos-version-guard.yml` | 3.0.95 migration checks | replace with a 3.0.99 assets-graph check (already inside `build-cosmos-3099-x64.sh`) |
+| `cosmos-3095-migration.yml`, `cosmos-version-guard.yml` | 3.0.95 migration checks | replace with the assets-graph check already inside `build-cosmos-x64.sh` (it follows the version pinned in ZonderqOS.csproj) |
 | `bootguard-efi.yml` | BootGuard C tests + OVMF | **keep** |
 
 ### D. Repository housekeeping
@@ -64,6 +64,6 @@ switch them to `workflow_dispatch` only.
 1. Merge `verify.yml`; keep everything else running for one or two PRs.
 2. Add `compile.yml`; delete group B.
 3. Delete group A once `verify.yml` has covered the same projects on `main`.
-4. Port group C QMP scripts to 3.0.99 inside `qemu.yml`; then delete the 3.0.95/3.0.97 files.
+4. Port group C QMP scripts to the current Cosmos inside `qemu.yml`; then delete the 3.0.95/3.0.97 files.
 5. Group D: `workflow_dispatch` only.
 Each step is its own PR so a lost check is visible in review.

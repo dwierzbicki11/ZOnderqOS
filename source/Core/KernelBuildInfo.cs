@@ -29,7 +29,9 @@ namespace ZonderqOS.SystemCore
 #else
         public const string Architecture = "x86_64";
 #endif
-        public const string CosmosVersion = "Cosmos 3.0.99 Native Core";
+        /// <summary>The stock Cosmos SDK release this kernel is built on (must match ZonderqOS.csproj).</summary>
+        public const string CosmosSdkVersion = "3.0.100";
+        public const string CosmosVersion = "Cosmos " + CosmosSdkVersion + " Native Core";
 #if ZONDERQ_BUILD_STAMP
         // Generated at build time by ZonderqOS.csproj (ZonderqGenerateBuildStamp).
         public const string GitCommit = KernelBuildStamp.GitCommit;

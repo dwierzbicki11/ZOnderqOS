@@ -34,7 +34,8 @@ for tool in git openssl python3 sha256sum; do
   command -v "$tool" >/dev/null 2>&1 || fail "Missing required tool: $tool"
 done
 
-field() { sed -n "s/.*$1 = \"\{0,1\}\([^\";]*\)\"\{0,1\};.*/\1/p" "$INFO" | head -1; }
+# The x86_64 values: lines inside "#if ZONDERQ_RPI4 ... #else" (the Raspberry Pi 4 line) are skipped.
+field() { awk '/^#if ZONDERQ_RPI4/{skip=1;next} skip&&/^#(else|endif)/{skip=0;next} !skip' "$INFO" | sed -n "s/.*$1 = \"\{0,1\}\([^\";]*\)\"\{0,1\};.*/\1/p" | head -1; }
 DISPLAY_VERSION="$(field 'const string DisplayVersion')"
 KERNEL_VERSION="$(field 'const string KernelVersion')"
 KERNEL_BUILD="$(field 'const int KernelBuild')"
@@ -75,7 +76,7 @@ if [[ $CHECK_ONLY -eq 1 ]]; then
 fi
 
 # 4. Build with the key required.
-"$ROOT/tools/build-cosmos-3099-x64.sh" -p:ZonderqRequireReleaseKey=true
+"$ROOT/tools/build-cosmos-x64.sh" -p:ZonderqRequireReleaseKey=true
 
 ISO="$ROOT/output-x64/ZonderqOS.iso"
 ELF="$ROOT/output-x64/ZonderqOS.elf"

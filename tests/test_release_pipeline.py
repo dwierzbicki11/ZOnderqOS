@@ -5,6 +5,7 @@ tools/release-keygen.sh and the preflight of tools/release.sh are executed for
 real against temporary directories / a throwaway git repository. The full
 build path of release.sh is exercised by a real release, not here.
 """
+import re
 from pathlib import Path
 import os
 import shutil
@@ -119,8 +120,10 @@ class ReleasePreflightTests(unittest.TestCase):
         self.assertIn("mode 600", result.stderr)
 
     def test_existing_tag_on_other_commit_is_never_moved(self):
-        version = sh(["sed", "-n", 's/.*DisplayVersion = "\\(.*\\)";/\\1/p',
-                      "source/Core/KernelBuildInfo.cs"], cwd=self.repo).stdout.strip()
+        # The x86_64 DisplayVersion (the Raspberry Pi 4 one sits under #if ZONDERQ_RPI4).
+        info = (self.repo / "source/Core/KernelBuildInfo.cs").read_text()
+        versions = re.findall(r'DisplayVersion = "([^"]+)";', info)
+        version = [v for v in versions if not v.endswith("-rpi4")][0]
         subprocess.run(["git", "tag", version], cwd=self.repo, check=True)
         (self.repo / "README").write_text("next\n")
         for cmd in (["git", "add", "README"],

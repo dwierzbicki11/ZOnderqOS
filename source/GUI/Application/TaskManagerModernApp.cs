@@ -2812,7 +2812,7 @@ namespace ZonderqOS.GUI.Apps
             int kpiW = (width - gap * 2) / 3;
             UiComponents.DrawMetricCardNum(canvas, x, y, kpiW, 56, "LOADED DRIVERS", (ulong)app.Telemetry.DriverCount, "", "Cosmos DriverKit", Accent);
             UiComponents.DrawMetricCardNum(canvas, x + kpiW + gap, y, kpiW, 56, "RUNNING", (ulong)runningCount, "", "Active kernel drivers", Good);
-            UiComponents.DrawMetricCard(canvas, x + (kpiW + gap) * 2, y, kpiW, 56, "KERNEL SDK", "3.0.99", "Stock Cosmos Gen3", SystemTheme.ChartMemory);
+            UiComponents.DrawMetricCard(canvas, x + (kpiW + gap) * 2, y, kpiW, 56, "KERNEL SDK", ZonderqOS.SystemCore.KernelBuildInfo.CosmosSdkVersion, "Stock Cosmos Gen3", SystemTheme.ChartMemory);
 
             int tableY = y + 64;
             int tableH = Math.Max(100, (Y + Height - FooterHeight - 8) - tableY);

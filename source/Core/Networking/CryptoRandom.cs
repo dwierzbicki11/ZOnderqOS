@@ -15,7 +15,7 @@ namespace ZonderqOS.SystemCore.Networking
     /// Fail-closed, hardware-attested cryptographic random number generator (CSPRNG)
     /// for ZonderqOS TLS 1.2/1.3 handshakes and cryptographic operations.
     ///
-    /// Proven Entropy Origin in Cosmos Kernel Gen3 3.0.99:
+    /// Proven Entropy Origin in Cosmos Kernel Gen3 3.0.100:
     ///   - System.Security.Cryptography.RandomNumberGenerator.Fill(Span&lt;byte&gt;)
     ///     invokes Cosmos.Kernel.Core.Security.KernelRandom.Fill, which seeds a
     ///     Blake2s + ChaCha20 FastKeyErasure CSPRNG from Cosmos.Kernel.Core.Security.HardwareRandom

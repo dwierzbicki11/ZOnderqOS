@@ -1388,7 +1388,7 @@ namespace ZonderqOS.GUI.Apps
             // Same product version as About/desktop badge; cached string, no per-frame concatenation.
             SmallTextRenderer.Draw(canvas, "Operating System:  ", boxX + 20, infoY + 38, TextColor);
             SmallTextRenderer.Draw(canvas, KernelBuildInfo.GetBuildBadge(), boxX + 20 + SmallTextRenderer.Width("Operating System:  "), infoY + 38, TextColor);
-            SmallTextRenderer.Draw(canvas, "Kernel Engine:     Cosmos Kernel Gen3 3.0.99 NativeAOT (" + cpuArchText + ")", boxX + 20, infoY + 60, TextColor);
+            SmallTextRenderer.Draw(canvas, "Kernel Engine:     Cosmos Kernel Gen3 " + ZonderqOS.SystemCore.KernelBuildInfo.CosmosSdkVersion + " NativeAOT (" + cpuArchText + ")", boxX + 20, infoY + 60, TextColor);
             SmallTextRenderer.Draw(canvas, "Boot Architecture: Limine v10 UEFI/BIOS + ZonderqOS EFI BootGuard (A/B Slot A & B)", boxX + 20, infoY + 82, TextColor);
 
             // Two main buttons: Install ZonderqOS / Try ZonderqOS without installing

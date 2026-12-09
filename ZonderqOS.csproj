@@ -1,11 +1,11 @@
-<Project Sdk="Cosmos.Sdk/3.0.99" TreatAsLocalProperty="DefineConstants">
+<Project Sdk="Cosmos.Sdk/3.0.100" TreatAsLocalProperty="DefineConstants">
 
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <TargetFramework>net10.0</TargetFramework>
     <RuntimeIdentifiers>linux-x64;linux-arm64</RuntimeIdentifiers>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-    <!-- Stock Cosmos 3.0.99 input API; NO private SMP/SMT runtime overlays. -->
+    <!-- Stock Cosmos 3.0.100 input API; NO private SMP/SMT runtime overlays. -->
     <ZonderqCosmosKeyboardApi>Input</ZonderqCosmosKeyboardApi>
     <!-- Main defaults to the full disk-backed GUI. The kernel refuses to mount
          an unapproved FAT32 volume or Kali ESP. Enable probe explicitly in CI. -->
@@ -40,6 +40,10 @@
     <CosmosEnableKeyboard>true</CosmosEnableKeyboard>
     <CosmosEnableGraphics>true</CosmosEnableGraphics>
     <CosmosEnableScheduler>true</CosmosEnableScheduler>
+    <!-- Cosmos 3.0.100: do not echo the serial boot log onto the screen (the
+         firmware framebuffer) before the GUI starts. The log still goes to the
+         serial port. Diagnose early boot on screen with -p:CosmosEnableBootConsole=true. -->
+    <CosmosEnableBootConsole>false</CosmosEnableBootConsole>
 
     <!-- Define ZONDERQ_NETWORK_DISABLED only when explicitly opted out at build time. -->
     <DefineConstants Condition="'$(CosmosEnableNetwork)' != 'true'">$(DefineConstants);ZONDERQ_NETWORK_DISABLED</DefineConstants>
@@ -69,10 +73,10 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <!-- Exactly matched stock upstream Cosmos v3.0.99 packages. No custom
+    <!-- Exactly matched stock upstream Cosmos v3.0.100 packages. No custom
          AP bootstrap, OrionGC patches or managed SMP scheduler. -->
-    <PackageReference Include="Cosmos.Kernel" Version="3.0.99" />
-    <PackageReference Include="Cosmos.Kernel.System" Version="3.0.99" />
+    <PackageReference Include="Cosmos.Kernel" Version="3.0.100" />
+    <PackageReference Include="Cosmos.Kernel.System" Version="3.0.100" />
     <!-- Portable managed Ed25519 verification, no platform crypto native calls. -->
     <PackageReference Include="BouncyCastle.Cryptography" Version="2.7.0" />
   </ItemGroup>

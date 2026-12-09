@@ -592,7 +592,7 @@ namespace ZonderqOS.GUI
                 int pillY = Y + 21;
                 UiPainter.RoundedPanel(canvas, pillX, pillY, badgeW, 24, 12,
                     SystemTheme.AccentSoft, SystemTheme.AccentBorder);
-                ModernFontAtlas.DrawTextCentered(canvas, "Gen3 | 3.0.99", pillX + 4, pillY + 5,
+                ModernFontAtlas.DrawTextCentered(canvas, "Gen3 | " + ZonderqOS.SystemCore.KernelBuildInfo.CosmosSdkVersion, pillX + 4, pillY + 5,
                     badgeW - 8, ModernFontSize.Small, SystemTheme.Accent, SystemTheme.AccentSoft);
             }
 

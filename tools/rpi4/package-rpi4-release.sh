@@ -5,7 +5,7 @@
 #   tools/rpi4/package-rpi4-release.sh <version> [kernel.elf]
 #
 # Contents: the ZonderqOS kernel (default: output-rpi4-diag/ZonderqOS.elf from
-# tools/build-rpi4-diag.sh), Limine BOOTAA64.EFI from the Cosmos 3.0.99 build
+# tools/build-rpi4-diag.sh), Limine BOOTAA64.EFI from the Cosmos build
 # tools, the pftf RPi4 UEFI firmware v1.53 (downloaded, sha256-pinned) with the
 # ZonderqOS HDMI settings appended to config.txt, limine.conf, make-rpi4-sd.sh.
 # Refuses a dirty work tree so the package matches a commit.
@@ -15,7 +15,8 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 KERNEL="${2:-$ROOT/output-rpi4-diag/ZonderqOS.elf}"
 FW_URL="https://github.com/pftf/RPi4/releases/download/v1.53/RPi4_UEFI_Firmware_v1.53.zip"
 FW_SHA="ca9973e2a7a546b3df871cfb7382e656829114b6dfa424f40dc67cc90a217d88"
-LIMINE="$HOME/.nuget/packages/cosmos.build.common/3.0.99/tools/Limine/BOOTAA64.EFI"
+COSMOS_VERSION="$(sed -n 's/.*Sdk="Cosmos\.Sdk\/\([0-9.]*\)".*/\1/p' "$ROOT/ZonderqOS.csproj" | head -1)"
+LIMINE="$HOME/.nuget/packages/cosmos.build.common/$COSMOS_VERSION/tools/Limine/BOOTAA64.EFI"
 die() { echo "[RPI4-PKG][ERROR] $*" >&2; exit 1; }
 
 cd "$ROOT"

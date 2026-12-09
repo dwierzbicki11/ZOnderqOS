@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Raspberry Pi 4 DIAGNOSTIC ARM64 build (experimental, not a release).
-# Same stock Cosmos 3.0.99 build as ARM64, plus ZonderqRpi4Serial=true so the
+# Same stock Cosmos build as ARM64, plus ZonderqRpi4Serial=true so the
 # kernel's serial log goes to the Pi 4 UART on GPIO 14/15 (see
 # tools/rpi4-serial-patch). The ARM64 intermediate directory is wiped before
 # and after, so the patched library copy can never leak into a normal build.

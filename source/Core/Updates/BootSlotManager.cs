@@ -697,7 +697,7 @@ namespace ZonderqOS.SystemCore.Updates
                     }
                 }
 
-                // Cosmos 3.0.99 AOT does not plug System.IO.DriveInfo (SystemNative_GetSpaceInfoForMountPoint).
+                // Cosmos 3.0.100 AOT does not plug System.IO.DriveInfo (SystemNative_GetSpaceInfoForMountPoint).
                 // Perform a bounded 4 KiB write/flush/delete probe to fail fast on read-only or completely full volumes.
                 if (!string.IsNullOrEmpty(directoryPath) && Directory.Exists(directoryPath))
                 {

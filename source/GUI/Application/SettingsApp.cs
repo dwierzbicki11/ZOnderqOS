@@ -62,7 +62,7 @@ namespace ZonderqOS.GUI.Apps
             "Physical memory, OrionGC, disks, partitions and VFS mounts",
             "Active session, local accounts, audit log and security controls",
             "Performance profile, hardware tools, power actions and defaults",
-            "ZonderqOS Gen3 build, Cosmos SDK 3.0.99, CPU and kernel internals"
+            "ZonderqOS Gen3 build, Cosmos SDK " + ZonderqOS.SystemCore.KernelBuildInfo.CosmosSdkVersion + ", CPU and kernel internals"
         };
 
         private static readonly IconType[] PageIcons =
@@ -573,9 +573,9 @@ namespace ZonderqOS.GUI.Apps
             UiControls.DrawZonderqEmblem(canvas, x + 16, y0 + (heroH - 46) / 2, 46, true);
             UiTypography.DisplayHeading(canvas, "ZOnderqOS Gen3", x + 76, y0 + 14,
                 Math.Max(100, width - 220), Text, SystemTheme.SurfaceSelected);
-            ModernFontAtlas.DrawTextClipped(canvas, "Desktop Redesign V3  |  Cosmos Kernel SDK 3.0.99",
+            ModernFontAtlas.DrawTextClipped(canvas, "Desktop Redesign V3  |  Cosmos Kernel SDK " + ZonderqOS.SystemCore.KernelBuildInfo.CosmosSdkVersion,
                 x + 76, y0 + 44, Math.Max(100, width - 220), ModernFontSize.Small, Muted, SystemTheme.SurfaceSelected);
-            UiControls.DrawStatusPill(canvas, x + width - 134, y0 + (heroH - 28) / 2, 118, 28, "3.0.99", Good);
+            UiControls.DrawStatusPill(canvas, x + width - 134, y0 + (heroH - 28) / 2, 118, 28, ZonderqOS.SystemCore.KernelBuildInfo.CosmosSdkVersion, Good);
 
             DrawStatusRow(canvas, contentX, contentWidth, 1, IconType.Settings,
                 "ARCHITECTURE", "CPU instruction set detected via CPUID", cpuInfo.Architecture, Accent);

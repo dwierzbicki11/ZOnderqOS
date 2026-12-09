@@ -11,7 +11,7 @@ using ZonderqOS.SystemCore.Networking;
 namespace ZonderqOS.GUI.Apps
 {
     /// <summary>
-    /// Full ZonderqOS Network Manager GUI operating directly on real Cosmos Gen3 3.0.99
+    /// Full ZonderqOS Network Manager GUI operating directly on real Cosmos Gen3 3.0.100
     /// network stack & PCI hardware inventory (never fabricated/demo data).
     /// Supports interface selection, DHCP / Static IPv4 editing & persistence,
     /// Connect / Disconnect / Renew DHCP, Ping & DNS Lookup diagnostics, and live TX/RX counters.
@@ -240,7 +240,7 @@ namespace ZonderqOS.GUI.Apps
                     }
                     else if (!picked.DriverSupported)
                     {
-                        SetStatus("Hardware " + picked.VendorDeviceId + " detected via PCI, but no Cosmos 3.0.99 driver is bound.", Warn);
+                        SetStatus("Hardware " + picked.VendorDeviceId + " detected via PCI, but no Cosmos " + ZonderqOS.SystemCore.KernelBuildInfo.CosmosSdkVersion + " driver is bound.", Warn);
                     }
                     else
                     {

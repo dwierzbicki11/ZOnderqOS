@@ -56,6 +56,7 @@ namespace ZonderqOS.SystemCore
     public static class KernelBuildInfo
     {
         public static string ProductName => "ZonderqOS";
+        public const string CosmosSdkVersion = "3.0.100";
         public static string GetBuildBadge() => "v2.0.0-alfa (Build 3120)";
     }
 }
