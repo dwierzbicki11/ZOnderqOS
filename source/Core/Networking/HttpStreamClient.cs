@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.Collections.Generic;
 using System.IO;
 using System.Net;
@@ -19,6 +20,27 @@ namespace ZonderqOS.SystemCore.Networking
         public Func<string, string> DnsResolver { get; set; } = null;
         public X509Certificate ExtraTrustedRoot { get; set; } = null;
         public string UserAgent { get; set; } = "ZonderqOS-OTA/1.0";
+        /// <summary>
+        /// When set, the first request is a POST with this already URL-encoded body
+        /// (application/x-www-form-urlencoded). A 301/302/303 redirect continues with
+        /// GET, as browsers do; 307/308 repeat the POST.
+        /// </summary>
+        public string PostBody { get; set; } = null;
+        /// <summary>SHA-256 of the body into HttpDownloadResult.Sha256Hex (OTA needs it; a browser does not).</summary>
+        public bool ComputeSha256 { get; set; } = true;
+        /// <summary>When set, the time spent in each phase is added to it (over all redirect hops).</summary>
+        public HttpTimings Timings { get; set; } = null;
+    }
+
+    /// <summary>Milliseconds spent per phase of a download, summed over redirect hops.</summary>
+    public sealed class HttpTimings
+    {
+        public long DnsMs;
+        public long ConnectMs;      // TCP connect
+        public long TlsMs;          // TLS handshake
+        public long WaitMs;         // request sent until the response headers are read
+        public long BodyMs;         // reading the body
+        public int Hops;
     }
 
     public sealed class HttpDownloadResult
@@ -29,6 +51,8 @@ namespace ZonderqOS.SystemCore.Networking
         public string Sha256Hex { get; set; } = string.Empty;
         public string FinalUrl { get; set; } = string.Empty;
         public string Error { get; set; } = string.Empty;
+        /// <summary>The Content-Type header of the final response ("" when absent).</summary>
+        public string ContentType { get; set; } = string.Empty;
     }
 
     /// <summary>
@@ -149,11 +173,14 @@ namespace ZonderqOS.SystemCore.Networking
             }
 
             int maxHops = Math.Max(0, Math.Min(opts.MaxRedirects, 10));
+            string postBody = opts.PostBody;
 
             for (int hop = 0; hop <= maxHops; hop++)
             {
                 // Reset sink between redirect hops in case anything wrote (redirects never write body).
-                HttpDownloadResult hopResult = ExecuteSingleHop(current, opts, maxBytes, sink, onProgress, out string redirectLocation);
+                HttpDownloadResult hopResult = ExecuteSingleHop(current, opts, postBody, maxBytes, sink, onProgress, out string redirectLocation);
+                if (hopResult.StatusCode != 307 && hopResult.StatusCode != 308)
+                    postBody = null;
                 hopResult.FinalUrl = current.ToString();
 
                 if (redirectLocation != null)
@@ -183,10 +210,21 @@ namespace ZonderqOS.SystemCore.Networking
             return new HttpDownloadResult { Success = false, Error = "Redirect loop terminated." };
         }
 
+        private static long Lap(ref long t)
+        {
+            long now = Stopwatch.GetTimestamp();
+            long ms = (now - t) * 1000 / Stopwatch.Frequency;
+            t = now;
+            return ms;
+        }
+
         private static HttpDownloadResult ExecuteSingleHop(ParsedOtaUrl target, HttpDownloadOptions opts,
-            long maxBytes, Stream sink, Action<long, long> onProgress, out string redirectLocation)
+            string postBody, long maxBytes, Stream sink, Action<long, long> onProgress, out string redirectLocation)
         {
             redirectLocation = null;
+            HttpTimings tm = opts.Timings;
+            long t0 = Stopwatch.GetTimestamp();
+            if (tm != null) tm.Hops++;
 
             string ipText = ResolveHost(target.Host, opts.DnsResolver, out string dnsError);
             if (string.IsNullOrEmpty(ipText))
@@ -200,6 +238,7 @@ namespace ZonderqOS.SystemCore.Networking
             }
 
             int timeoutMs = Math.Max(1000, Math.Min(opts.TimeoutMs, 60000));
+            if (tm != null) tm.DnsMs += Lap(ref t0);
 
             TcpClient tcp = null;
             NetworkStream netStream = null;
@@ -211,21 +250,27 @@ namespace ZonderqOS.SystemCore.Networking
             {
                 tcp = ConnectWithRetry(remoteIp, target.Port, timeoutMs);
                 netStream = tcp.GetStream();
+                if (tm != null) tm.ConnectMs += Lap(ref t0);
 
                 Stream ioStream = netStream;
                 if (target.IsHttps)
                 {
                     tls = ManagedTlsConnection.Connect(netStream, target.Host, opts.ExtraTrustedRoot);
                     ioStream = tls.Stream;
+                    if (tm != null) tm.TlsMs += Lap(ref t0);
                 }
 
+                bool post = postBody != null;
                 string requestText =
-                    "GET " + target.PathAndQuery + " HTTP/1.1\r\n" +
+                    (post ? "POST " : "GET ") + target.PathAndQuery + " HTTP/1.1\r\n" +
                     "Host: " + target.HostHeader + "\r\n" +
                     "User-Agent: " + (string.IsNullOrEmpty(opts.UserAgent) ? "ZonderqOS-OTA/1.0" : opts.UserAgent) + "\r\n" +
                     "Accept: */*\r\n" +
                     "Accept-Encoding: identity\r\n" +
-                    "Connection: close\r\n\r\n";
+                    (post ? "Content-Type: application/x-www-form-urlencoded\r\nContent-Length: " +
+                            Encoding.ASCII.GetByteCount(postBody) + "\r\n" : string.Empty) +
+                    "Connection: close\r\n\r\n" +
+                    (post ? postBody : string.Empty);
 
                 byte[] requestBytes = Encoding.ASCII.GetBytes(requestText);
                 ioStream.Write(requestBytes, 0, requestBytes.Length);
@@ -236,6 +281,7 @@ namespace ZonderqOS.SystemCore.Networking
                 {
                     return new HttpDownloadResult { Success = false, Error = hdrErr };
                 }
+                if (tm != null) tm.WaitMs += Lap(ref t0);
 
                 if (statusCode == 301 || statusCode == 302 || statusCode == 303 ||
                     statusCode == 307 || statusCode == 308)
@@ -289,7 +335,7 @@ namespace ZonderqOS.SystemCore.Networking
                     }
                 }
 
-                var sha = new Sha256Digest();
+                Sha256Digest sha = opts.ComputeSha256 ? new Sha256Digest() : null;
                 buf = RentTransferBuffer();
                 long totalReceived = 0;
 
@@ -324,7 +370,7 @@ namespace ZonderqOS.SystemCore.Networking
                             };
                         }
                         sink.Write(buf, 0, read);
-                        sha.BlockUpdate(buf, 0, read);
+                        sha?.BlockUpdate(buf, 0, read);
                         totalReceived += read;
                         remaining -= read;
                         onProgress?.Invoke(totalReceived, contentLength);
@@ -348,21 +394,28 @@ namespace ZonderqOS.SystemCore.Networking
                             };
                         }
                         sink.Write(buf, 0, read);
-                        sha.BlockUpdate(buf, 0, read);
+                        sha?.BlockUpdate(buf, 0, read);
                         totalReceived += read;
                         onProgress?.Invoke(totalReceived, -1);
                     }
                 }
 
-                byte[] digest = new byte[sha.GetDigestSize()];
-                sha.DoFinal(digest, 0);
+                string shaHex = string.Empty;
+                if (sha != null)
+                {
+                    byte[] digest = new byte[sha.GetDigestSize()];
+                    sha.DoFinal(digest, 0);
+                    shaHex = ToLowerHex(digest);
+                }
+                if (tm != null) tm.BodyMs += Lap(ref t0);
 
                 return new HttpDownloadResult
                 {
                     Success = true,
                     StatusCode = statusCode,
                     BytesReceived = totalReceived,
-                    Sha256Hex = ToLowerHex(digest)
+                    Sha256Hex = shaHex,
+                    ContentType = headers.TryGetValue("content-type", out string ct) ? ct : string.Empty
                 };
             }
             catch (Exception ex)
@@ -571,7 +624,7 @@ namespace ZonderqOS.SystemCore.Networking
                         return false;
                     }
                     sink.Write(buf, 0, read);
-                    sha.BlockUpdate(buf, 0, read);
+                    sha?.BlockUpdate(buf, 0, read);
                     totalReceived += read;
                     remaining -= read;
                     onProgress?.Invoke(totalReceived, -1);

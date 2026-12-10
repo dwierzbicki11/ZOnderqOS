@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- The browser engine has no Cosmos dependency: it is tested on the host. -->
+    <Compile Include="../../source/Web/HtmlDocument.cs" Link="Web/HtmlDocument.cs" />
+    <Compile Include="../../source/Web/WebText.cs" Link="Web/WebText.cs" />
+    <Compile Include="../../source/Web/WebUrl.cs" Link="Web/WebUrl.cs" />
+    <Compile Include="../../source/Web/WebLayout.cs" Link="Web/WebLayout.cs" />
+    <Compile Include="../../source/Web/WebPage.cs" Link="Web/WebPage.cs" />
+    <Compile Include="../../source/Web/WebForms.cs" Link="Web/WebForms.cs" />
+    <Compile Include="Program.cs" />
+  </ItemGroup>
+</Project>

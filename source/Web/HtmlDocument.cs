@@ -1,0 +1,448 @@
+#nullable disable
+using System;
+using System.Collections.Generic;
+using System.Text;
+
+namespace ZonderqOS.Web
+{
+    /// <summary>A node of the parsed page: an element (Tag set) or a text node (Text set).</summary>
+    public sealed class HtmlNode
+    {
+        public string Tag;                       // lower-case element name; null for text
+        public string Text;                      // decoded text; null for elements
+        public List<HtmlNode> Children;
+        public HtmlNode Parent;
+        private List<KeyValuePair<string, string>> _attributes;
+
+        public bool IsText => Tag == null;
+
+        public static HtmlNode Element(string tag) => new HtmlNode { Tag = tag, Children = new List<HtmlNode>() };
+
+        public static HtmlNode TextNode(string text) => new HtmlNode { Text = text };
+
+        public void Append(HtmlNode child)
+        {
+            child.Parent = this;
+            Children.Add(child);
+        }
+
+        public void SetAttribute(string name, string value)
+        {
+            _attributes ??= new List<KeyValuePair<string, string>>(2);
+            for (int i = 0; i < _attributes.Count; i++)
+            {
+                if (_attributes[i].Key == name)
+                    return; // the first occurrence wins, as in browsers
+            }
+            _attributes.Add(new KeyValuePair<string, string>(name, value));
+        }
+
+        public string GetAttribute(string name)
+        {
+            if (_attributes == null)
+                return null;
+            for (int i = 0; i < _attributes.Count; i++)
+            {
+                if (_attributes[i].Key == name)
+                    return _attributes[i].Value;
+            }
+            return null;
+        }
+
+        /// <summary>The first descendant element with this tag, depth first.</summary>
+        public HtmlNode Find(string tag)
+        {
+            if (Children == null)
+                return null;
+            for (int i = 0; i < Children.Count; i++)
+            {
+                HtmlNode c = Children[i];
+                if (c.Tag == tag)
+                    return c;
+                HtmlNode inner = c.Find(tag);
+                if (inner != null)
+                    return inner;
+            }
+            return null;
+        }
+
+        /// <summary>All text below this node, whitespace collapsed.</summary>
+        public string InnerText()
+        {
+            var sb = new StringBuilder();
+            AppendText(this, sb);
+            return WebText.CollapseWhitespace(sb.ToString());
+        }
+
+        private static void AppendText(HtmlNode n, StringBuilder sb)
+        {
+            if (n.IsText)
+            {
+                sb.Append(n.Text);
+                return;
+            }
+            for (int i = 0; i < n.Children.Count; i++)
+                AppendText(n.Children[i], sb);
+        }
+    }
+
+    public sealed class HtmlDocument
+    {
+        public HtmlNode Root { get; }
+        public string Title { get; }
+
+        /// <summary>The charset named by a meta tag, if any (lower case).</summary>
+        public string MetaCharset { get; }
+
+        public HtmlDocument(HtmlNode root, string metaCharset)
+        {
+            Root = root;
+            MetaCharset = metaCharset;
+            HtmlNode title = root.Find("title");
+            Title = title != null ? title.InnerText() : string.Empty;
+        }
+    }
+
+    /// <summary>
+    /// A forgiving HTML parser: tags, attributes, comments, doctype, raw text
+    /// (script/style/template are dropped, textarea/title kept), character references,
+    /// void elements and the common implied end tags (p, li, dt/dd, tr/td/th,
+    /// option). It never throws on bad markup.
+    /// </summary>
+    public static class HtmlParser
+    {
+        private static readonly HashSet<string> VoidElements = new HashSet<string>
+        {
+            "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta",
+            "param", "source", "track", "wbr"
+        };
+
+        /// <summary>Elements that close an open &lt;p&gt;.</summary>
+        private static readonly HashSet<string> ClosesParagraph = new HashSet<string>
+        {
+            "address", "article", "aside", "blockquote", "div", "dl", "fieldset", "footer", "form",
+            "h1", "h2", "h3", "h4", "h5", "h6", "header", "hr", "main", "nav", "ol", "p", "pre",
+            "section", "table", "ul", "figure", "details", "menu"
+        };
+
+        public const int MaxDepth = 160;
+        public const int MaxNodes = 200_000;
+
+        public static HtmlDocument Parse(string html)
+        {
+            html ??= string.Empty;
+            HtmlNode root = HtmlNode.Element("#document");
+            var stack = new List<HtmlNode> { root };
+            string metaCharset = null;
+            int nodes = 0;
+            int i = 0;
+            int n = html.Length;
+            var text = new StringBuilder();
+
+            while (i < n && nodes < MaxNodes)
+            {
+                char c = html[i];
+                if (c != '<')
+                {
+                    int end = html.IndexOf('<', i);
+                    if (end < 0) end = n;
+                    text.Append(html, i, end - i);
+                    i = end;
+                    continue;
+                }
+
+                // Comment, doctype, processing instruction, CDATA
+                if (i + 3 < n && html[i + 1] == '!' && html[i + 2] == '-' && html[i + 3] == '-')
+                {
+                    int end = html.IndexOf("-->", i + 4, StringComparison.Ordinal);
+                    i = end < 0 ? n : end + 3;
+                    continue;
+                }
+                if (i + 1 < n && (html[i + 1] == '!' || html[i + 1] == '?'))
+                {
+                    int end = html.IndexOf('>', i + 2);
+                    i = end < 0 ? n : end + 1;
+                    continue;
+                }
+
+                bool closing = i + 1 < n && html[i + 1] == '/';
+                int nameStart = i + (closing ? 2 : 1);
+                if (nameStart >= n || !IsAsciiLetter(html[nameStart]))
+                {
+                    // A lone '<' is text.
+                    text.Append('<');
+                    i++;
+                    continue;
+                }
+
+                FlushText(text, stack, ref nodes);
+
+                int p = nameStart;
+                while (p < n && !IsSpace(html[p]) && html[p] != '>' && html[p] != '/')
+                    p++;
+                string tag = Name(html, nameStart, p - nameStart, CommonTags);
+
+                if (closing)
+                {
+                    int end = html.IndexOf('>', p);
+                    i = end < 0 ? n : end + 1;
+                    CloseElement(stack, tag);
+                    continue;
+                }
+
+                HtmlNode element = HtmlNode.Element(tag);
+                bool selfClosed = ParseAttributes(html, ref p, element);
+                i = p;
+                nodes++;
+
+                ImplyEndTags(stack, tag);
+                HtmlNode parent = stack[stack.Count - 1];
+
+                if (tag == "meta" && metaCharset == null)
+                    metaCharset = CharsetFromMeta(element);
+
+                // noscript is rendered: this browser runs no JavaScript.
+                if (tag == "script" || tag == "style" || tag == "template")
+                {
+                    // Raw text we do not render: skip to the end tag.
+                    i = SkipRawText(html, i, tag);
+                    continue;
+                }
+
+                parent.Append(element);
+
+                if (tag == "title" || tag == "textarea")
+                {
+                    int bodyEnd = FindEndTag(html, i, tag, out int after);
+                    element.Append(HtmlNode.TextNode(HtmlEntities.Decode(html.Substring(i, bodyEnd - i))));
+                    i = after;
+                    continue;
+                }
+
+                if (!selfClosed && !VoidElements.Contains(tag) && stack.Count < MaxDepth)
+                    stack.Add(element);
+            }
+
+            FlushText(text, stack, ref nodes);
+            return new HtmlDocument(root, metaCharset);
+        }
+
+        private static void FlushText(StringBuilder text, List<HtmlNode> stack, ref int nodes)
+        {
+            if (text.Length == 0)
+                return;
+            // Whitespace between tags is most text nodes of a page: share one string.
+            bool blank = true;
+            for (int k = 0; k < text.Length && blank; k++)
+                blank = IsSpace(text[k]);
+            string t = blank ? " " : HtmlEntities.Decode(text.ToString());
+            stack[stack.Count - 1].Append(HtmlNode.TextNode(t));
+            text.Clear();
+            nodes++;
+        }
+
+        private static void ImplyEndTags(List<HtmlNode> stack, string tag)
+        {
+            string top = stack[stack.Count - 1].Tag;
+            if (top == "p" && ClosesParagraph.Contains(tag))
+            {
+                stack.RemoveAt(stack.Count - 1);
+                top = stack[stack.Count - 1].Tag;
+            }
+
+            switch (tag)
+            {
+                case "li":
+                    CloseUpTo(stack, "li", "ul", "ol", "menu");
+                    break;
+                case "dt":
+                case "dd":
+                    CloseUpTo(stack, "dt", "dl", null, null);
+                    CloseUpTo(stack, "dd", "dl", null, null);
+                    break;
+                case "tr":
+                    CloseUpTo(stack, "tr", "table", null, null);
+                    break;
+                case "td":
+                case "th":
+                    CloseUpTo(stack, "td", "tr", "table", null);
+                    CloseUpTo(stack, "th", "tr", "table", null);
+                    break;
+                case "option":
+                    if (top == "option") stack.RemoveAt(stack.Count - 1);
+                    break;
+                case "optgroup":
+                    if (top == "option") stack.RemoveAt(stack.Count - 1);
+                    CloseUpTo(stack, "optgroup", "select", null, null);
+                    break;
+            }
+        }
+
+        /// <summary>Closes an open <paramref name="tag"/> unless a boundary element is reached first.</summary>
+        private static void CloseUpTo(List<HtmlNode> stack, string tag, string b1, string b2, string b3)
+        {
+            for (int k = stack.Count - 1; k > 0; k--)
+            {
+                string t = stack[k].Tag;
+                if (t == tag)
+                {
+                    stack.RemoveRange(k, stack.Count - k);
+                    return;
+                }
+                if (t == b1 || t == b2 || t == b3)
+                    return;
+            }
+        }
+
+        private static void CloseElement(List<HtmlNode> stack, string tag)
+        {
+            for (int k = stack.Count - 1; k > 0; k--)
+            {
+                if (stack[k].Tag == tag)
+                {
+                    stack.RemoveRange(k, stack.Count - k);
+                    return;
+                }
+            }
+            // A stray end tag is ignored.
+        }
+
+        /// <summary>Parses attributes up to and including '&gt;'. Returns true for "/&gt;".</summary>
+        private static bool ParseAttributes(string html, ref int p, HtmlNode element)
+        {
+            int n = html.Length;
+            bool selfClosed = false;
+            while (p < n)
+            {
+                while (p < n && IsSpace(html[p])) p++;
+                if (p >= n) break;
+                char c = html[p];
+                if (c == '>') { p++; break; }
+                if (c == '/') { selfClosed = true; p++; continue; }
+
+                int nameStart = p;
+                while (p < n && !IsSpace(html[p]) && html[p] != '=' && html[p] != '>' && html[p] != '/')
+                    p++;
+                // Only the attributes the browser reads are kept: pages carry many
+                // more (class, title, data-*), and copying them costs time and memory.
+                string name = Known(html, nameStart, p - nameStart, KeptAttributes);
+                bool hasName = p > nameStart;
+                while (p < n && IsSpace(html[p])) p++;
+
+                string value = string.Empty;
+                if (p < n && html[p] == '=')
+                {
+                    p++;
+                    while (p < n && IsSpace(html[p])) p++;
+                    int vs, ve;
+                    if (p < n && (html[p] == '"' || html[p] == '\''))
+                    {
+                        char q = html[p++];
+                        int end = html.IndexOf(q, p);
+                        if (end < 0) end = n;
+                        vs = p; ve = end;
+                        p = Math.Min(n, end + 1);
+                    }
+                    else
+                    {
+                        vs = p;
+                        while (p < n && !IsSpace(html[p]) && html[p] != '>')
+                            p++;
+                        ve = p;
+                    }
+                    if (name != null)
+                        value = HtmlEntities.Decode(html.Substring(vs, ve - vs));
+                }
+                if (hasName)
+                    selfClosed = false;
+                if (name != null)
+                    element.SetAttribute(name, value);
+            }
+            return selfClosed;
+        }
+
+        private static int SkipRawText(string html, int from, string tag)
+        {
+            FindEndTag(html, from, tag, out int after);
+            return after;
+        }
+
+        /// <summary>Index where &lt;/tag starts (or the end), and the index just after its '&gt;'.</summary>
+        private static int FindEndTag(string html, int from, string tag, out int after)
+        {
+            int n = html.Length;
+            int p = from;
+            while (p < n)
+            {
+                int lt = html.IndexOf("</", p, StringComparison.Ordinal);
+                if (lt < 0) break;
+                if (lt + 2 + tag.Length <= n &&
+                    string.Compare(html, lt + 2, tag, 0, tag.Length, StringComparison.OrdinalIgnoreCase) == 0)
+                {
+                    int gt = html.IndexOf('>', lt);
+                    after = gt < 0 ? n : gt + 1;
+                    return lt;
+                }
+                p = lt + 2;
+            }
+            after = n;
+            return n;
+        }
+
+        private static string CharsetFromMeta(HtmlNode meta)
+        {
+            string cs = meta.GetAttribute("charset");
+            if (!string.IsNullOrEmpty(cs))
+                return cs.Trim().ToLowerInvariant();
+            string equiv = meta.GetAttribute("http-equiv");
+            if (equiv != null && equiv.Equals("content-type", StringComparison.OrdinalIgnoreCase))
+                return WebTextDecoder.CharsetFromContentType(meta.GetAttribute("content"));
+            return null;
+        }
+
+        /// <summary>Attributes read by the layout, forms and charset detection.</summary>
+        private static readonly string[] KeptAttributes =
+        {
+            "href", "id", "name", "type", "value", "alt", "style", "hidden", "aria-hidden", "action", "method",
+            "checked", "selected", "disabled", "placeholder", "size", "start", "charset", "http-equiv", "content"
+        };
+
+        private static readonly string[] CommonTags =
+        {
+            "a", "div", "span", "li", "p", "td", "tr", "ul", "b", "i", "img", "br", "th", "table", "tbody", "sup",
+            "h1", "h2", "h3", "h4", "ol", "input", "label", "small", "code", "em", "strong", "cite", "abbr", "link",
+            "meta", "script", "style", "nav", "main", "header", "footer", "section", "form", "button", "option",
+            "select", "dl", "dt", "dd", "pre", "blockquote", "hr", "figure", "figcaption", "caption", "thead"
+        };
+
+        /// <summary>The table's string for html[start..start+len] (ASCII case-insensitive), or null.</summary>
+        private static string Known(string html, int start, int len, string[] table)
+        {
+            for (int k = 0; k < table.Length; k++)
+            {
+                string t = table[k];
+                if (t.Length != len)
+                    continue;
+                int j = 0;
+                while (j < len)
+                {
+                    char c = html[start + j];
+                    if (c >= 'A' && c <= 'Z') c = (char)(c + 32);
+                    if (c != t[j]) break;
+                    j++;
+                }
+                if (j == len)
+                    return t;
+            }
+            return null;
+        }
+
+        /// <summary>A lower-case element name, shared for common tags instead of a new string each time.</summary>
+        private static string Name(string html, int start, int len, string[] common)
+            => Known(html, start, len, common) ?? html.Substring(start, len).ToLowerInvariant();
+
+        private static bool IsSpace(char c) => c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f';
+
+        private static bool IsAsciiLetter(char c) => (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+    }
+}

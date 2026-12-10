@@ -60,6 +60,7 @@ namespace ZonderqOS.GUI.Apps
         public const string Battleship = "battleship";
         public const string Welcome = "welcome";
         public const string Installer = "zonderq-installer";
+        public const string WebBrowser = "web-browser";
     }
 
     public sealed class AppDescriptor

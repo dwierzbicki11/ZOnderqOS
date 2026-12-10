@@ -87,6 +87,16 @@ namespace ZonderqOS
 
         private static readonly BoundedDnsCache DnsCache = new BoundedDnsCache();
 
+        // DNS server health. Networks often hand out a dead first nameserver over
+        // DHCP; asking it first on every lookup costs the full timeout each time.
+        // The server that last answered is asked first, and one that timed out is
+        // asked last for a while.
+        private const int DnsFastTimeoutMs = 1200;
+        private const long DnsPenaltyMs = 5 * 60 * 1000;
+        private static readonly object DnsHealthLock = new object();
+        private static readonly Dictionary<string, long> DnsPenaltyUntil = new Dictionary<string, long>(StringComparer.Ordinal);
+        private static string preferredDns;
+
         public static long TotalRxPackets => Interlocked.Read(ref totalRxPackets);
         public static long TotalTxPackets => Interlocked.Read(ref totalTxPackets);
         public static long TotalRxBytes => Interlocked.Read(ref totalRxBytes);
@@ -928,33 +938,27 @@ namespace ZonderqOS
             int clampedTimeout = Math.Max(500, Math.Min(timeoutMs, 15000));
             Interlocked.Increment(ref dnsQueries);
 
-            List<CosmosAddress> servers = GetCandidateDnsServers();
-            for (int i = 0; i < servers.Count; i++)
+            List<CosmosAddress> servers = OrderDnsServersByHealth(GetCandidateDnsServers());
+            // Pass 1: every server with a short timeout (a working DNS server answers
+            // in well under a second). Pass 2, only if all failed: the full timeout,
+            // for slow links.
+            int fast = Math.Min(clampedTimeout, DnsFastTimeoutMs);
+            for (int pass = 0; pass < 2; pass++)
             {
-                CosmosAddress server = servers[i];
-                if (server == null || server.IsZero)
-                    continue;
-                try
+                int wait = pass == 0 ? fast : clampedTimeout;
+                if (pass == 1 && wait <= fast)
+                    break;
+                for (int i = 0; i < servers.Count; i++)
                 {
-                    using (var client = new DnsClient())
+                    CosmosAddress server = servers[i];
+                    if (server == null || server.IsZero)
+                        continue;
+                    string ip = QueryDnsServer(server, trimmed, wait);
+                    if (ip != null)
                     {
-                        client.Connect(server);
-                        client.SendQuery(trimmed);
-                        RecordTx(60 + trimmed.Length, true);
-                        CosmosAddress answer = client.Receive(clampedTimeout);
-                        if (answer != null && answer.IsIpv4 && !answer.IsZero)
-                        {
-                            string ip = answer.ToString();
-                            RecordRx(76 + trimmed.Length, true);
-                            DnsCache.Store(trimmed, ip, BoundedDnsCache.DefaultTtlSeconds);
-                            return ip;
-                        }
+                        DnsCache.Store(trimmed, ip, BoundedDnsCache.DefaultTtlSeconds);
+                        return ip;
                     }
-                }
-                catch (Exception ex)
-                {
-                    RecordRx(0, false);
-                    try { SystemLogger.LogBuffered(SystemLogLevel.Warning, "NET-DNS", "DNS query to " + server + " failed: " + ex.Message); } catch { }
                 }
             }
 
@@ -2280,6 +2284,76 @@ namespace ZonderqOS
             catch { }
             return string.IsNullOrEmpty(activeDns) ? "0.0.0.0" : activeDns;
         }
+
+        /// <summary>One query to one server: the IPv4 answer, or null. Records the server's health.</summary>
+        private static string QueryDnsServer(CosmosAddress server, string host, int timeoutMs)
+        {
+            string key = server.ToString();
+            long started = NowMs();
+            try
+            {
+                using (var client = new DnsClient())
+                {
+                    client.Connect(server);
+                    client.SendQuery(host);
+                    RecordTx(60 + host.Length, true);
+                    CosmosAddress answer = client.Receive(timeoutMs);
+                    if (answer != null && answer.IsIpv4 && !answer.IsZero)
+                    {
+                        RecordRx(76 + host.Length, true);
+                        lock (DnsHealthLock)
+                        {
+                            preferredDns = key;
+                            DnsPenaltyUntil.Remove(key);
+                        }
+                        return answer.ToString();
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                RecordRx(0, false);
+                try { SystemLogger.LogBuffered(SystemLogLevel.Warning, "NET-DNS", "DNS query to " + key + " failed: " + ex.Message); } catch { }
+            }
+
+            // Only a server that stayed silent for (nearly) the whole timeout is
+            // treated as dead; a quick "no such name" is a healthy server.
+            if (NowMs() - started < timeoutMs * 9L / 10)
+                return null;
+            lock (DnsHealthLock)
+            {
+                DnsPenaltyUntil[key] = NowMs() + DnsPenaltyMs;
+                if (preferredDns == key)
+                    preferredDns = null;
+            }
+            return null;
+        }
+
+        /// <summary>The server that last answered first, servers that recently failed last, the rest in configured order.</summary>
+        private static List<CosmosAddress> OrderDnsServersByHealth(List<CosmosAddress> servers)
+        {
+            var good = new List<CosmosAddress>(servers.Count);
+            var bad = new List<CosmosAddress>();
+            long now = NowMs();
+            lock (DnsHealthLock)
+            {
+                for (int i = 0; i < servers.Count; i++)
+                {
+                    CosmosAddress s = servers[i];
+                    string key = s.ToString();
+                    if (DnsPenaltyUntil.TryGetValue(key, out long until) && until > now)
+                        bad.Add(s);
+                    else if (key == preferredDns)
+                        good.Insert(0, s);
+                    else
+                        good.Add(s);
+                }
+            }
+            good.AddRange(bad);
+            return good;
+        }
+
+        private static long NowMs() => System.Diagnostics.Stopwatch.GetTimestamp() * 1000 / System.Diagnostics.Stopwatch.Frequency;
 
         private static List<CosmosAddress> GetCandidateDnsServers()
         {

@@ -1059,6 +1059,12 @@ namespace ZonderqOS.GUI
                 AppCategory.System, IconType.About, () => LaunchWelcome(120, 35),
                 StartMenuPlacement.Tool, 29, 15, true));
 
+            appRegistry.Register(new AppDescriptor(
+                AppIds.WebBrowser, "Web Browser", "Web Browser", "Web",
+                "Text web browser: HTTP and HTTPS pages, links and history",
+                AppCategory.Tools, IconType.Network, () => LaunchWebBrowser(90, 40),
+                StartMenuPlacement.Tool, 31, 17, true));
+
             if (global::ZonderqOS.Disk.IsLiveSession)
             {
                 appRegistry.Register(new AppDescriptor(
@@ -1721,6 +1727,11 @@ namespace ZonderqOS.GUI
         private void LaunchSystemUpdater(int x, int y)
         {
             applicationManager.Launch(new SystemUpdaterApp(x, y, null));
+        }
+
+        private void LaunchWebBrowser(int x, int y)
+        {
+            applicationManager.Launch(new WebBrowserApp(x, y, null));
         }
 
         private void LaunchQuickNotes(int x, int y)
