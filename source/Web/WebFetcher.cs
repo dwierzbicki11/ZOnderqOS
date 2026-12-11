@@ -17,6 +17,35 @@ namespace ZonderqOS.Web
         public const string UserAgent = "Mozilla/5.0 (compatible; ZonderqOS-Web/0.1; text browser)";
 
         /// <summary>Loads <paramref name="url"/>; with <paramref name="postBody"/> it is a form POST.</summary>
+        public enum RequestKind { Page, StyleSheet, Image }
+
+        /// <summary>
+        /// The one place the browser's HTTP options are made (page, style sheets, images).
+        /// <paramref name="pageUrl"/> is the page itself for a navigation, else the page the
+        /// subresource belongs to (its host is the "site for cookies").
+        /// </summary>
+        internal static HttpDownloadOptions NewOptions(RequestKind kind, WebUrl pageUrl, long maxBytes, HttpCancellation cancel)
+        {
+            var options = new HttpDownloadOptions
+            {
+                ComputeSha256 = false,  // only OTA updates need the body's digest
+                Cancellation = cancel,
+                AllowInsecureHttp = true,
+                MaxBytes = maxBytes,
+                MaxRedirects = kind == RequestKind.Page ? 8 : 4,
+                TimeoutMs = kind == RequestKind.Page ? 20000 : 15000,
+                UserAgent = UserAgent,
+                // The system DNS client (cache + DHCP-provided server); the .NET
+                // Dns fallback in HttpStreamClient does not resolve on Cosmos.
+                DnsResolver = global::ZonderqOS.Network.ResolveDns,
+                IsTopLevelNavigation = kind == RequestKind.Page,
+                SiteForCookies = kind == RequestKind.Page ? null : pageUrl?.Host
+            };
+            if (kind == RequestKind.Image)
+                options.Accept = "image/webp,image/png,image/jpeg,image/gif;q=0.9,*/*;q=0.5";
+            return options;
+        }
+
         public static WebPage Load(WebUrl url, string postBody = null, HttpCancellation cancel = null)
         {
             if (url == null)
@@ -26,21 +55,9 @@ namespace ZonderqOS.Web
 
             long start = Stopwatch.GetTimestamp();
             var timings = new HttpTimings();
-            var options = new HttpDownloadOptions
-            {
-                ComputeSha256 = false,  // only OTA updates need the body's digest
-                Timings = timings,
-                Cancellation = cancel,
-                AllowInsecureHttp = true,
-                MaxBytes = MaxPageBytes,
-                MaxRedirects = 8,
-                TimeoutMs = 20000,
-                UserAgent = UserAgent,
-                PostBody = postBody,
-                // The system DNS client (cache + DHCP-provided server); the .NET
-                // Dns fallback in HttpStreamClient does not resolve on Cosmos.
-                DnsResolver = global::ZonderqOS.Network.ResolveDns
-            };
+            HttpDownloadOptions options = NewOptions(RequestKind.Page, url, MaxPageBytes, cancel);
+            options.Timings = timings;
+            options.PostBody = postBody;
 
             HttpDownloadResult result;
             byte[] data;
@@ -109,6 +126,32 @@ namespace ZonderqOS.Web
                 return p;
             }
 
+            // An image opened by its own address: a page holding just that image, from the
+            // bytes already downloaded (a data: URI, so it is not fetched twice).
+            WebImageFormat imageFormat = WebImageCodec.Sniff(data);
+            if (data.Length <= MaxImageBytes && imageFormat != WebImageFormat.Unknown &&
+                imageFormat != WebImageFormat.Svg && imageFormat != WebImageFormat.Bmp)
+            {
+                string mime = imageFormat == WebImageFormat.Jpeg ? "image/jpeg" : imageFormat == WebImageFormat.Png ? "image/png" :
+                              imageFormat == WebImageFormat.Gif ? "image/gif" : "image/webp";
+                string name = finalUrl.Path ?? string.Empty;
+                int slash = name.LastIndexOf('/');
+                if (slash >= 0) name = name.Substring(slash + 1);
+                if (name.Length == 0) name = finalUrl.Host;
+                WebImageCodec.ReadSize(data, out int iw, out int ih);
+                string title = WebPage.Escape(name) + (iw > 0 ? " (" + iw + " x " + ih + ")" : string.Empty);
+                string imageHtml = "<!DOCTYPE html><html><head><title>" + title + "</title></head><body>" +
+                                   "<img src=\"data:" + mime + ";base64," + Convert.ToBase64String(data) + "\" alt=\"" +
+                                   WebPage.Escape(name) + "\"></body></html>";
+                data = null;
+                WebPage imagePage = WebPage.FromHtml(finalUrl, imageHtml, "utf-8", imageHtml.Length);
+                imagePage.LoadMs = Ms(start);
+                imagePage.LoadTiming = "DNS " + Sec(timings.DnsMs) + ", connect " + Sec(timings.ConnectMs) +
+                    (timings.TlsMs > 0 ? ", TLS " + Sec(timings.TlsMs) : string.Empty) +
+                    ", download " + Sec(timings.BodyMs) + ", image " + mime;
+                return imagePage;
+            }
+
             return WebPage.Error(finalUrl, "Cannot show this file",
                 "The server sent " + (contentType.Length > 0 ? contentType : "an unknown type") + " (" + data.Length +
                 " bytes). The browser shows HTML and text pages.");
@@ -139,17 +182,7 @@ namespace ZonderqOS.Web
                 string error = null;
                 if (data == null)
                 {
-                    var options = new HttpDownloadOptions
-                    {
-                        ComputeSha256 = false,
-                        Cancellation = cancel,
-                        AllowInsecureHttp = true,
-                        MaxBytes = MaxImageBytes,
-                        MaxRedirects = 4,
-                        TimeoutMs = 15000,
-                        UserAgent = UserAgent,
-                        DnsResolver = global::ZonderqOS.Network.ResolveDns
-                    };
+                    HttpDownloadOptions options = NewOptions(RequestKind.Image, page.Url, MaxImageBytes, cancel);
                     try
                     {
                         HttpDownloadResult r = HttpStreamClient.DownloadBytes(img.Url.DocumentUrl, options, out data);
@@ -234,17 +267,7 @@ namespace ZonderqOS.Web
                     sheets.Add(sheet);
                     continue;
                 }
-                var options = new HttpDownloadOptions
-                {
-                    ComputeSha256 = false,
-                    Cancellation = cancel,
-                    AllowInsecureHttp = true,
-                    MaxBytes = MaxSheetBytes,
-                    MaxRedirects = 4,
-                    TimeoutMs = 15000,
-                    UserAgent = UserAgent,
-                    DnsResolver = global::ZonderqOS.Network.ResolveDns
-                };
+                HttpDownloadOptions options = NewOptions(RequestKind.StyleSheet, page.Url, MaxSheetBytes, cancel);
                 HttpDownloadResult r;
                 byte[] data;
                 try

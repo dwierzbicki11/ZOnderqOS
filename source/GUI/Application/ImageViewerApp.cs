@@ -482,7 +482,8 @@ namespace ZonderqOS.GUI.Apps
                 // Cosmos decoders allocate their full pixel arrays internally.
                 // Reject oversized or malformed dimensions before decoding so
                 // a crafted FAT32 image cannot exhaust the desktop heap.
-                if (IsImagePath(path) &&
+                bool photo = global::ZonderqOS.GUI.PngLoader.IsPhotoPath(path);
+                if (IsImagePath(path) && !photo &&
                     !ImageHeaderGuard.IsSafeToDecode(path,
                         path.EndsWith(".png", StringComparison.OrdinalIgnoreCase)))
                 {
@@ -496,10 +497,11 @@ namespace ZonderqOS.GUI.Apps
 
                 if (path.EndsWith(".png", StringComparison.OrdinalIgnoreCase))
                 {
-                    Png image = new Png(path);
-                    width = image.Width;
-                    height = image.Height;
-                    pixels = image.RawData;
+                    if (!global::ZonderqOS.GUI.PngLoader.TryLoad(path, out width, out height, out pixels))
+                    {
+                        status = "Invalid PNG image";
+                        return;
+                    }
                 }
                 else if (path.EndsWith(".bmp", StringComparison.OrdinalIgnoreCase))
                 {
@@ -508,9 +510,17 @@ namespace ZonderqOS.GUI.Apps
                     height = image.Height;
                     pixels = image.RawData;
                 }
+                else if (photo)
+                {
+                    if (!global::ZonderqOS.GUI.PngLoader.TryLoadPhoto(path, out width, out height, out pixels, out string photoError))
+                    {
+                        status = photoError ?? "Invalid image";
+                        return;
+                    }
+                }
                 else
                 {
-                    status = "Supported formats: PNG and BMP";
+                    status = "Supported formats: PNG, JPEG, GIF, WebP and BMP";
                     return;
                 }
 
@@ -649,7 +659,8 @@ namespace ZonderqOS.GUI.Apps
         {
             return !string.IsNullOrEmpty(path) &&
                    (path.EndsWith(".png", StringComparison.OrdinalIgnoreCase) ||
-                    path.EndsWith(".bmp", StringComparison.OrdinalIgnoreCase));
+                    path.EndsWith(".bmp", StringComparison.OrdinalIgnoreCase) ||
+                    global::ZonderqOS.GUI.PngLoader.IsPhotoPath(path));
         }
 
         private void PreparePreview(int areaWidth, int areaHeight)

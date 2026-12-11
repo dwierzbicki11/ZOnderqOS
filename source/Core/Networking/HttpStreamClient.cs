@@ -20,6 +20,8 @@ namespace ZonderqOS.SystemCore.Networking
         public Func<string, string> DnsResolver { get; set; } = null;
         public X509Certificate ExtraTrustedRoot { get; set; } = null;
         public string UserAgent { get; set; } = "ZonderqOS-OTA/1.0";
+        /// <summary>The Accept header (image requests name the formats they decode, e.g. WebP).</summary>
+        public string Accept { get; set; } = "*/*";
         /// <summary>
         /// When set, the first request is a POST with this already URL-encoded body
         /// (application/x-www-form-urlencoded). A 301/302/303 redirect continues with
@@ -37,6 +39,12 @@ namespace ZonderqOS.SystemCore.Networking
         /// data ends at the next data or at the timeout.
         /// </summary>
         public HttpCancellation Cancellation { get; set; } = null;
+        /// <summary>Cookie store consulted on every hop (null: no cookies are sent or kept, as for OTA).</summary>
+        public IHttpCookieStore Cookies { get; set; } = null;
+        /// <summary>Host of the top-level page a subresource is loaded for; null for a top-level navigation.</summary>
+        public string SiteForCookies { get; set; } = null;
+        /// <summary>True when this download is the page itself (navigation), false for style sheets, images...</summary>
+        public bool IsTopLevelNavigation { get; set; } = false;
     }
 
     /// <summary>A cancel flag one thread sets and a download checks.</summary>
@@ -218,7 +226,7 @@ namespace ZonderqOS.SystemCore.Networking
                 if (cancel != null && cancel.IsCancelled)
                     return new HttpDownloadResult { Success = false, Error = HttpCancellation.CancelledError };
                 // Reset sink between redirect hops in case anything wrote (redirects never write body).
-                HttpDownloadResult hopResult = ExecuteSingleHop(current, opts, postBody, maxBytes, sink, onProgress, out string redirectLocation);
+                HttpDownloadResult hopResult = ExecuteSingleHop(current, opts, postBody, maxBytes, sink, onProgress, hop, out string redirectLocation);
                 if (hopResult.StatusCode != 307 && hopResult.StatusCode != 308)
                     postBody = null;
                 hopResult.FinalUrl = current.ToString();
@@ -258,8 +266,46 @@ namespace ZonderqOS.SystemCore.Networking
             return ms;
         }
 
+        /// <summary>The cookie store's view of one hop (null when no store is set).</summary>
+        private static HttpRequestInfo DescribeForCookies(ParsedOtaUrl target, HttpDownloadOptions opts, bool post, int hop)
+        {
+            if (opts.Cookies == null)
+                return null;
+            string path = target.PathAndQuery ?? "/";
+            int q = path.IndexOf('?');
+            if (q >= 0) path = path.Substring(0, q);
+            int h = path.IndexOf('#');
+            if (h >= 0) path = path.Substring(0, h);
+            if (path.Length == 0 || path[0] != '/') path = "/" + path;
+            string host = (target.Host ?? string.Empty).ToLowerInvariant();
+            return new HttpRequestInfo
+            {
+                Scheme = target.IsHttps ? "https" : "http",
+                Host = host,
+                Port = target.Port,
+                Path = path,
+                Method = post ? "POST" : "GET",
+                IsSecure = target.IsHttps,
+                SiteForCookies = string.IsNullOrEmpty(opts.SiteForCookies) ? host : opts.SiteForCookies.ToLowerInvariant(),
+                IsTopLevelNavigation = opts.IsTopLevelNavigation,
+                RedirectHop = hop
+            };
+        }
+
+        private static string CookieHeaderLine(HttpRequestInfo info, HttpDownloadOptions opts)
+        {
+            if (info == null)
+                return string.Empty;
+            string value;
+            try { value = opts.Cookies.GetCookieHeader(info); }
+            catch { value = null; }
+            if (string.IsNullOrEmpty(value) || value.IndexOf('\r') >= 0 || value.IndexOf('\n') >= 0)
+                return string.Empty;
+            return "Cookie: " + value + "\r\n";
+        }
+
         private static HttpDownloadResult ExecuteSingleHop(ParsedOtaUrl target, HttpDownloadOptions opts,
-            string postBody, long maxBytes, Stream sink, Action<long, long> onProgress, out string redirectLocation)
+            string postBody, long maxBytes, Stream sink, Action<long, long> onProgress, int hop, out string redirectLocation)
         {
             redirectLocation = null;
             HttpTimings tm = opts.Timings;
@@ -305,12 +351,14 @@ namespace ZonderqOS.SystemCore.Networking
                 }
 
                 bool post = postBody != null;
+                HttpRequestInfo cookieInfo = DescribeForCookies(target, opts, post, hop);
                 string requestText =
                     (post ? "POST " : "GET ") + target.PathAndQuery + " HTTP/1.1\r\n" +
                     "Host: " + target.HostHeader + "\r\n" +
                     "User-Agent: " + (string.IsNullOrEmpty(opts.UserAgent) ? "ZonderqOS-OTA/1.0" : opts.UserAgent) + "\r\n" +
-                    "Accept: */*\r\n" +
+                    "Accept: " + (string.IsNullOrEmpty(opts.Accept) ? "*/*" : opts.Accept) + "\r\n" +
                     "Accept-Encoding: identity\r\n" +
+                    CookieHeaderLine(cookieInfo, opts) +
                     (post ? "Content-Type: application/x-www-form-urlencoded\r\nContent-Length: " +
                             Encoding.ASCII.GetByteCount(postBody) + "\r\n" : string.Empty) +
                     "Connection: close\r\n\r\n" +
@@ -321,9 +369,15 @@ namespace ZonderqOS.SystemCore.Networking
                 ioStream.Flush();
 
                 reader = new BufferedHttpReader(ioStream, RentReaderBuffer());
-                if (!TryReadResponseHeaders(reader, out int statusCode, out Dictionary<string, string> headers, out string hdrErr))
+                if (!TryReadResponseHeaders(reader, out int statusCode, out Dictionary<string, string> headers,
+                        out List<string> setCookies, out string hdrErr))
                 {
                     return new HttpDownloadResult { Success = false, Error = hdrErr };
+                }
+                if (cookieInfo != null && setCookies != null && setCookies.Count > 0)
+                {
+                    try { opts.Cookies.StoreResponseCookies(cookieInfo, setCookies); }
+                    catch { }
                 }
                 if (tm != null) tm.WaitMs += Lap(ref t0);
                 opts.Cancellation?.ThrowIfCancelled();
@@ -556,10 +610,14 @@ namespace ZonderqOS.SystemCore.Networking
             return null;
         }
 
+        /// <summary>Maximum Set-Cookie headers kept from one response (the rest are dropped).</summary>
+        private const int MaxSetCookieHeaders = 64;
+
         private static bool TryReadResponseHeaders(BufferedHttpReader reader, out int statusCode,
-            out Dictionary<string, string> headers, out string error)
+            out Dictionary<string, string> headers, out List<string> setCookies, out string error)
         {
             statusCode = 0;
+            setCookies = null;
             headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             error = string.Empty;
 
@@ -611,6 +669,13 @@ namespace ZonderqOS.SystemCore.Networking
                     continue;
                 string name = line.Substring(0, colon).Trim().ToLowerInvariant();
                 string val = line.Substring(colon + 1).Trim();
+                if (name == "set-cookie")
+                {
+                    // Never comma-joined: an Expires date contains a comma.
+                    if (setCookies == null) setCookies = new List<string>(4);
+                    if (setCookies.Count < MaxSetCookieHeaders) setCookies.Add(val);
+                    continue;
+                }
                 if (!headers.ContainsKey(name))
                     headers[name] = val;
                 else

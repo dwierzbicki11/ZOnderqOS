@@ -18,6 +18,8 @@
     <Compile Include="../../source/Web/WebHistory.cs" Link="Web/WebHistory.cs" />
     <Compile Include="../../source/Web/WebCss.cs" Link="Web/WebCss.cs" />
     <Compile Include="../../source/Web/WebImageDecoders.cs" Link="Web/WebImageDecoders.cs" />
+    <Compile Include="../../source/Web/WebWebP.cs" Link="Web/WebWebP.cs" />
+    <Compile Include="../../source/Web/WebWebPTables.cs" Link="Web/WebWebPTables.cs" />
     <Compile Include="../../source/Web/WebImages.cs" Link="Web/WebImages.cs" />
     <Compile Include="Program.cs" />
   </ItemGroup>

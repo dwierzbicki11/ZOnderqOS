@@ -3235,6 +3235,8 @@ namespace ZonderqOS.GUI.Apps
                 case ".bmp": return "BMP Image";
                 case ".jpg":
                 case ".jpeg": return "JPEG Image";
+                case ".gif": return "GIF Image";
+                case ".webp": return "WebP Image";
                 case ".zpkg":
                 case ".zip": return "Package";
                 default: return string.IsNullOrEmpty(ext) ? "File" : (ext.Substring(1).ToUpperInvariant() + " File");
@@ -3933,6 +3935,8 @@ namespace ZonderqOS.GUI.Apps
                 case ".bmp":
                 case ".jpg":
                 case ".jpeg":
+                case ".gif":
+                case ".webp":
                     return Color.FromArgb(196, 128, 255);
                 case ".sh":
                 case ".cs":

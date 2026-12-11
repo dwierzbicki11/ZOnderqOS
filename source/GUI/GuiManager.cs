@@ -1485,7 +1485,8 @@ namespace ZonderqOS.GUI
         {
             return !string.IsNullOrEmpty(path) &&
                    (path.EndsWith(".png", StringComparison.OrdinalIgnoreCase) ||
-                    path.EndsWith(".bmp", StringComparison.OrdinalIgnoreCase));
+                    path.EndsWith(".bmp", StringComparison.OrdinalIgnoreCase) ||
+                    global::ZonderqOS.GUI.PngLoader.IsPhotoPath(path));
         }
 
         private void LaunchImageViewer(int x, int y, string path)
@@ -1966,7 +1967,9 @@ namespace ZonderqOS.GUI
                 Canvas nextCanvas = new Canvas(width, height);
                 nextCanvas.Clear(Color.FromArgb(12, 18, 27));
 
-                Png wallpaper = new Png(WallpaperCachePath);
+                Image wallpaper = global::ZonderqOS.GUI.PngLoader.LoadImage(WallpaperCachePath);
+                if (wallpaper == null)
+                    throw new InvalidDataException("wallpaper PNG could not be decoded");
                 nextCanvas.DrawImage(wallpaper, 0, 0, width, height);
 
                 sharedWallpaperCanvas = nextCanvas;

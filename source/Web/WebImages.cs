@@ -49,7 +49,7 @@ namespace ZonderqOS.Web
     public sealed class WebImageSet
     {
         public const int MaxImages = 80;
-        public const int MaxInlineBytes = 256 * 1024;
+        public const int MaxInlineBytes = 2 * 1024 * 1024;   // as WebFetcher.MaxImageBytes (an image opened by its address)
 
         private readonly object _lock = new object();
         private readonly List<WebImage> _list = new List<WebImage>();
@@ -178,7 +178,7 @@ namespace ZonderqOS.Web
             WebImageFormat format = WebImageCodec.Sniff(data);
             string reason = null;
             WebBitmap bmp = null;
-            if (format == WebImageFormat.Svg || format == WebImageFormat.WebP || format == WebImageFormat.Unknown || format == WebImageFormat.Bmp)
+            if (format == WebImageFormat.Svg || format == WebImageFormat.Unknown || format == WebImageFormat.Bmp)
                 reason = format == WebImageFormat.Unknown ? "unknown format" : format + " is not supported";
             else if (!WebImageCodec.ReadSize(data, out int nw, out int nh))
                 reason = "broken header";

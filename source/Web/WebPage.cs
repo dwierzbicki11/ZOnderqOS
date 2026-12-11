@@ -203,10 +203,11 @@ namespace ZonderqOS.Web
             "<li>CSS: colours, backgrounds, font sizes and weight, hidden elements, alignment, " +
             "margins and column widths, from &lt;style&gt;, linked style sheets and style attributes " +
             "(F7 switches to the reader view)</li>" +
-            "<li>Images: JPEG, PNG and GIF</li>" +
+            "<li>Images: JPEG, PNG, GIF and WebP (also opened by their own address)</li>" +
+            "<li>Side-by-side boxes: floats (infoboxes, thumbnails) and one-line menus</li>" +
             "<li>UTF-8, ISO-8859-2 and Windows-1250 pages (Polish letters)</li></ul>" +
             "<h2>Not yet</h2>" +
-            "<ul><li>WebP and SVG images, side-by-side columns (float, flexbox, grid) and web fonts</li>" +
+            "<ul><li>SVG images, full flexbox and grid layouts, web fonts</li>" +
             "<li>JavaScript (not planned)</li><li>Downloads and cookies</li></ul>" +
             "<p><a href=\"about:home\">Back to the start page</a></p>" +
             "</body></html>";

@@ -75,6 +75,7 @@ def main():
     ap.add_argument("--out", default=None, help="directory for screenshots (default: a temp dir)")
     ap.add_argument("--url", action="append", default=None)
     ap.add_argument("--resolution", default="1280x800")
+    ap.add_argument("--nic", default="e1000e", help="QEMU NIC model, e.g. rtl8139 for the Realtek C+ driver")
     ap.add_argument("--search", default="raspberry pi 4", help="typed into the start page's search form ('' to skip)")
     ap.add_argument("--page-wait", type=float, default=110.0, help="seconds to wait per page (TLS under TCG is slow)")
     ap.add_argument("--stress", type=int, default=0,
@@ -106,7 +107,7 @@ def main():
         "-device", "ich9-ahci,id=ahci0",
         "-drive", f"file={disk},if=none,id=ahcidisk0,format=raw,cache=directsync",
         "-device", "ide-hd,drive=ahcidisk0,bus=ahci0.0",
-        "-netdev", "user,id=n0", "-device", "e1000e,netdev=n0",
+        "-netdev", "user,id=n0", "-device", f"{args.nic},netdev=n0",
         "-display", "none", "-monitor", "none",
         "-serial", f"file:{serial}",
         "-qmp", f"unix:{qmp},server=on,wait=off",

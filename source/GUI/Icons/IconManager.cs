@@ -354,18 +354,10 @@ namespace ZonderqOS.GUI.Icons
                 if (data == null || data.Length == 0)
                     return false;
 
-                // Path-based PNG decoding is the proven Cosmos Gen3 path used by the
-                // original GUI. Embedded bytes are written once; normal rendering does
-                // not perform file IO or decode/scale allocations.
-                Directory.CreateDirectory(CacheDirectory);
-                string path = Path.Combine(CacheDirectory, GetFileName(type));
-                if (!File.Exists(path))
-                    File.WriteAllBytes(path, data);
-
-                Png decoded = new Png(path);
-                int width = (int)decoded.Width;
-                int height = (int)decoded.Height;
-                int[] pixels = decoded.RawData;
+                // Decoded once from the embedded bytes (PngLoader: ZonderqOS's own PNG
+                // decoder); normal rendering does no file IO or decode/scale allocations.
+                if (!global::ZonderqOS.GUI.PngLoader.TryDecode(data, out int width, out int height, out int[] pixels))
+                    return false;
 
                 if (width <= 0 || height <= 0 || pixels == null || pixels.Length < width * height)
                     return false;

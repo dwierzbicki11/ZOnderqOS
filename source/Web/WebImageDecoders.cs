@@ -1,6 +1,6 @@
-// ZonderqOS Web - image decoding: JPEG (baseline and progressive) and GIF (first frame)
-// and PNG (all colour types and bit depths, Adam7, with its own inflate) in plain
-// managed code, format sniffing, header sizes and scaling.
+// ZonderqOS Web - image decoding: JPEG (baseline and progressive), GIF (first frame),
+// PNG (all colour types and bit depths, Adam7, with its own inflate) and WebP (in
+// WebWebP.cs) in plain managed code, format sniffing, header sizes and scaling.
 using System;
 
 namespace ZonderqOS.Web
@@ -56,26 +56,32 @@ namespace ZonderqOS.Web
                     width = d[6] | (d[7] << 8);
                     height = d[8] | (d[9] << 8);
                     return width > 0 && height > 0;
+                case WebImageFormat.WebP:
+                    return WebWebP.ReadSize(d, out width, out height);
                 default:
                     return false;
             }
         }
 
         /// <summary>
-        /// Decodes a JPEG, PNG or GIF. Null when the format is not supported, the image is
+        /// Decodes a JPEG, PNG, GIF or WebP. Null when the format is not supported, the image is
         /// larger than MaxDecodePixels, or the data is broken beyond use.
         /// </summary>
-        public static WebBitmap Decode(byte[] data)
+        public static WebBitmap Decode(byte[] data) => Decode(data, MaxDecodePixels);
+
+        /// <param name="maxPixels">Larger images are refused: pages use MaxDecodePixels, the desktop allows more.</param>
+        public static WebBitmap Decode(byte[] data, long maxPixels)
         {
-            if (!ReadSize(data, out int w, out int h) || (long)w * h > MaxDecodePixels)
+            if (!ReadSize(data, out int w, out int h) || (long)w * h > maxPixels)
                 return null;
             try
             {
                 switch (Sniff(data))
                 {
-                    case WebImageFormat.Jpeg: return WebJpeg.Decode(data);
-                    case WebImageFormat.Gif: return WebGif.Decode(data);
-                    case WebImageFormat.Png: return WebPng.Decode(data);
+                    case WebImageFormat.Jpeg: return WebJpeg.Decode(data, maxPixels);
+                    case WebImageFormat.Gif: return WebGif.Decode(data, maxPixels);
+                    case WebImageFormat.Png: return WebPng.Decode(data, maxPixels);
+                    case WebImageFormat.WebP: return WebWebP.Decode(data, maxPixels);
                     default: return null;
                 }
             }
@@ -178,7 +184,8 @@ namespace ZonderqOS.Web
             return false;
         }
 
-        public static WebBitmap Decode(byte[] data) => new Decoder(data).Run();
+        public static WebBitmap Decode(byte[] data) => new Decoder(data, WebImageCodec.MaxDecodePixels).Run();
+        public static WebBitmap Decode(byte[] data, long maxPixels) => new Decoder(data, maxPixels).Run();
 
         private sealed class Huffman
         {
@@ -214,7 +221,8 @@ namespace ZonderqOS.Web
             // Scan state.
             private int _ss, _se, _ah, _al, _eobrun, _acState, _acNext;
 
-            public Decoder(byte[] d) { _d = d; }
+            private readonly long _maxPixels;
+            public Decoder(byte[] d, long maxPixels) { _d = d; _maxPixels = maxPixels; }
 
             private int U16(int p) => (_d[p] << 8) | _d[p + 1];
 
@@ -319,7 +327,7 @@ namespace ZonderqOS.Web
                 _height = U16(q + 1);
                 _width = U16(q + 3);
                 int n = _d[q + 5];
-                if (_width <= 0 || _height <= 0 || (long)_width * _height > WebImageCodec.MaxDecodePixels) return false;
+                if (_width <= 0 || _height <= 0 || (long)_width * _height > _maxPixels) return false;
                 if (n != 1 && n != 3 && n != 4) return false;
                 _progressive = progressive;
                 _comps = new Component[n];
@@ -739,11 +747,13 @@ namespace ZonderqOS.Web
     /// <summary>GIF decoder: the first frame, with transparency.</summary>
     public static class WebGif
     {
-        public static WebBitmap Decode(byte[] d)
+        public static WebBitmap Decode(byte[] d) => Decode(d, WebImageCodec.MaxDecodePixels);
+
+        public static WebBitmap Decode(byte[] d, long maxPixels)
         {
             if (d.Length < 13) return null;
             int w = d[6] | (d[7] << 8), h = d[8] | (d[9] << 8);
-            if (w <= 0 || h <= 0 || (long)w * h > WebImageCodec.MaxDecodePixels) return null;
+            if (w <= 0 || h <= 0 || (long)w * h > maxPixels) return null;
             int flags = d[10];
             int p = 13;
             int[] global = null;
@@ -923,9 +933,12 @@ namespace ZonderqOS.Web
     /// <summary>PNG decoder: every colour type and bit depth, palettes with tRNS, Adam7 interlacing.</summary>
     public static class WebPng
     {
-        public static WebBitmap Decode(byte[] d)
+        public static WebBitmap Decode(byte[] d) => Decode(d, WebImageCodec.MaxDecodePixels);
+
+        /// <param name="maxPixels">Larger images are refused (the desktop allows more than web pages).</param>
+        public static WebBitmap Decode(byte[] d, long maxPixels)
         {
-            if (d.Length < 33) return null;
+            if (d == null || d.Length < 33) return null;
             int p = 8;
             int width = 0, height = 0, depth = 0, color = 0, interlace = 0;
             int[] palette = null;
@@ -962,7 +975,7 @@ namespace ZonderqOS.Web
                 if (type == "IEND") break;
                 p += 12 + len;
             }
-            if (width <= 0 || height <= 0 || (long)width * height > WebImageCodec.MaxDecodePixels) return null;
+            if (width <= 0 || height <= 0 || (long)width * height > maxPixels) return null;
             int channels;
             switch (color)
             {

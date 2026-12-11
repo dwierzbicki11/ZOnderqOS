@@ -752,6 +752,25 @@ internal static class Program
     // 10x3 PNG, 2-bit palette: white, crimson, blue, transparent black.
     private const string PngB64 = "iVBORw0KGgoAAAANSUhEUgAAAAoAAAADAgMAAADXU3bmAAAADFBMVEX////cFDwAAP8AAABDiEZmAAAABHRSTlP///8AQCqp9AAAABRJREFUeJxjlGb4ymLF8JvxCcMfABQnBCyFBwctAAAAAElFTkSuQmCC";
     // 4x2 GIF: red, green, blue(transparent), red / blue, green, red, blue.
+    // WebP made by libwebp (Pillow): 16x12 lossy with an ALPH plane, 12x8 lossless; hashes of
+    // libwebp's own decode (FNV-1a over RGBA, colour zeroed under full transparency).
+    private const string WebpLossyAlphaB64 = "UklGRrgAAABXRUJQVlA4WAoAAAAQAAAADwAACwAAQUxQSBkAAAABD/Ct/4iIQBZg8u6cQiqxBR9CRP9bkFkuAFZQOCB4AAAAMAIAnQEqEAAMAAKAQiWwAnQwUAGHqqO/IUAA/uI6vFwPzehGzM6hA4qH+Gc12SDZ/VE3wvEUDzpZUWcRwB0WP/xd/nn6a3GPv+SaiC2SPwM+4P+6dlmVGrLa/Rmr/+JgjhHt4/kOcNbPvHmJ+74abf3UaPm4AAAA";
+    private const uint WebpLossyAlphaHash = 0x33afcd06;
+    private const string WebpLosslessB64 = "UklGRoIAAABXRUJQVlA4THYAAAAvC8ABELkyRPQ/dhHR/wCSSLay6vdPxWBRdMChKPD4GZRGkhR11SWAxr5hEiensCSAVhpJUhxuNzHweNLB4SDItqnn+M75Dyi8Lcs0VBSEfPNwkTiSdhkhhKLn2+iQiQ4ZaDBQiz4MhB/9sMTBRdFJIfFQdMIG";
+    private const uint WebpLosslessHash = 0x267f615e;
+
+    private static uint RgbaHash(WebBitmap b)
+    {
+        uint h = 0x811C9DC5;
+        foreach (int px in b.Pixels)
+        {
+            uint p = (uint)px, a = p >> 24;
+            uint[] v = a != 0 ? new[] { (p >> 16) & 0xFF, (p >> 8) & 0xFF, p & 0xFF, a } : new uint[] { 0, 0, 0, 0 };
+            foreach (uint x in v) { h ^= x; h *= 0x01000193; }
+        }
+        return h;
+    }
+
     private const string GifB64 = "R0lGODlhBAACAIEAAP8AAAD/AAAA/wAAACH5BAEAAAIALAAAAAAEAAIAAAgLAAEEEABAQICCAQEAOw==";
 
     private static bool Near(int argb, int r, int g, int b, int tolerance = 12) =>
@@ -798,6 +817,42 @@ internal static class Program
         Check(g != null && g.Width == 4 && g.Height == 2, "GIF decodes");
         Check(Near(g.Pixels[0], 255, 0, 0, 0) && Near(g.Pixels[1], 0, 255, 0, 0) && ((uint)g.Pixels[2] >> 24) == 0 && Near(g.Pixels[5], 0, 255, 0, 0),
             "GIF palette and transparency");
+        // WebP: lossy with alpha, and lossless, bit-exact with libwebp.
+        foreach (var (b64, w0, h0, hash, what) in new[] {
+            (WebpLossyAlphaB64, 16, 12, WebpLossyAlphaHash, "lossy WebP with alpha"),
+            (WebpLosslessB64, 12, 8, WebpLosslessHash, "lossless WebP") })
+        {
+            byte[] data = Convert.FromBase64String(b64);
+            Equal(WebImageFormat.WebP, WebImageCodec.Sniff(data), what + " is recognised");
+            Check(WebImageCodec.ReadSize(data, out int ww, out int wh) && ww == w0 && wh == h0, what + " size from the header");
+            WebBitmap wb = WebImageCodec.Decode(data);
+            Check(wb != null && wb.Width == w0 && wb.Height == h0, what + " decodes");
+            Check(wb != null && RgbaHash(wb) == hash, what + " matches libwebp pixel for pixel (hash " + (wb == null ? "-" : RgbaHash(wb).ToString("x8")) + ")");
+            for (int cut = 12; cut < data.Length; cut += 5)
+            {
+                byte[] part = new byte[cut];
+                Array.Copy(data, part, cut);
+                WebImageCodec.Decode(part);
+            }
+            var wr = new Random(11);
+            for (int i = 0; i < 300; i++)
+            {
+                byte[] bad = (byte[])data.Clone();
+                for (int k = 0; k < 3; k++) bad[20 + wr.Next(bad.Length - 20)] = (byte)wr.Next(256);
+                WebImageCodec.Decode(bad);
+            }
+        }
+        Check(true, "truncated and corrupted WebP files decode without exceptions");
+        {
+            // A WebP on a page (here as a data: URI, as for an image opened by its address) is shown.
+            WebUrl.TryParse("https://example.org/a.webp", out WebUrl pageUrl);
+            WebPage wp = WebPage.FromHtml(pageUrl, "<html><body><img src=\"data:image/webp;base64," + WebpLosslessB64 + "\"></body></html>", "utf-8", 200);
+            wp.GetLayout(400, M);
+            WebImage wi = wp.Images.NextPending();
+            Check(wi != null && WebImageLoader.Finish(wp.Images, wi, wi.InlineData, 0xFFFFFFFF) && wi.State == WebImageState.Ready,
+                "a WebP image on a page is loaded (" + (wi == null ? "none pending" : wi.State + " " + wi.FailReason) + ")");
+        }
+
         // PNG: a 2-bit palette 10 pixels wide (rows end mid-byte) with a transparent entry.
         byte[] png = Convert.FromBase64String(PngB64);
         WebBitmap pb = WebImageCodec.Decode(png);
