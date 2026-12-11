@@ -91,6 +91,26 @@ namespace ZonderqOS.GUI.Apps
             EnsureOpenSelectionVisible();
         }
 
+        private int scrollRemainder;
+
+        /// <summary>Mouse wheel: scrolls the open-file list or the text (3 lines per notch).</summary>
+        public override void HandleScroll(int mouseX, int mouseY, int delta)
+        {
+            int steps = ScrollInput.ToSteps(delta, 3, ref scrollRemainder);
+            if (steps == 0)
+                return;
+            if (dialogMode == 1)
+            {
+                SetOpenScrollIndex(openScrollIndex + steps);
+                return;
+            }
+            if (dialogMode != 0)
+                return;
+            int rows = Math.Max(1, view.VisibleRows);
+            int maxScroll = Math.Max(0, lines.Count - rows);
+            scrollY = Math.Max(0, Math.Min(maxScroll, scrollY + steps));
+        }
+
         public override void HandleMouse(int mouseX, int mouseY, bool left, bool oldLeft)
         {
             Window.HandleMouse(mouseX, mouseY, left, oldLeft);

@@ -1320,6 +1320,17 @@ namespace ZonderqOS.GUI.Apps
             scrollIndex = Math.Max(0, Math.Min(scrollIndex, max));
         }
 
+        private int wheelRemainder;
+
+        public override void HandleScroll(int mouseX, int mouseY, int delta)
+        {
+            if (activePage == PagePerformance)
+                return;
+            int rows = ZonderqOS.GUI.ScrollInput.ToSteps(delta, 3, ref wheelRemainder);
+            if (rows != 0)
+                SetScrollIndex(scrollIndex + rows);
+        }
+
         internal void SetScrollIndex(int value)
         {
             int max = Math.Max(0, visibleRows.Count - Math.Max(1, view.VisibleRows));

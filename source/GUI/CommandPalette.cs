@@ -332,6 +332,21 @@ namespace ZonderqOS.GUI
             ModernFontAtlas.DrawUInt(canvas, (ulong)resultCount, "", X + Width - 34, y + 9, ModernFontSize.Small, Text, Surface);
         }
 
+        /// <summary>The palette is modal: the wheel moves the selection (one row per notch), clamped.</summary>
+        public bool HandleScroll(int mouseX, int mouseY, int delta)
+        {
+            if (!Visible || resultCount <= 0)
+                return true;
+            int steps = ScrollInput.ToSteps(delta, 1);
+            int next = System.Math.Max(0, System.Math.Min(resultCount - 1, selectedIndex + steps));
+            if (next != selectedIndex)
+            {
+                selectedIndex = next;
+                KeepSelectionVisible();
+            }
+            return true;
+        }
+
         private void MoveSelection(int delta)
         {
             if (resultCount <= 0)

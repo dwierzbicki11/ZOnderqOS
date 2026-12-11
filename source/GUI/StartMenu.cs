@@ -857,6 +857,23 @@ namespace ZonderqOS.GUI
         /// Handles Start-menu search only while the menu is visible. String changes
         /// happen only on actual key presses, never during idle frames.
         /// </summary>
+        /// <summary>Wheel over the menu scrolls the tools grid by whole rows (one row per notch).</summary>
+        public bool HandleScroll(int mouseX, int mouseY, int delta)
+        {
+            if (!Visible || mouseX < X || mouseX >= X + Width || mouseY < Y || mouseY >= Y + Height)
+                return false;
+            if (TinyLayout || toolTotalRows <= toolVisibleRows)
+                return true;
+            int next = Math.Max(0, Math.Min(toolTotalRows - toolVisibleRows,
+                toolScrollRow + ScrollInput.ToSteps(delta, 1)));
+            if (next != toolScrollRow)
+            {
+                toolScrollRow = next;
+                UpdateLayout();
+            }
+            return true;
+        }
+
         public bool HandleKeyboard(KeyEvent key)
         {
             if (!Visible || key == null)

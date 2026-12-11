@@ -499,6 +499,20 @@ namespace ZonderqOS.GUI.Apps
             }
         }
 
+        private int wheelRemainder;
+
+        // Wheel scrolls the disk list or the partition table (one row per notch).
+        public override void HandleScroll(int mouseX, int mouseY, int delta)
+        {
+            int steps = ZonderqOS.GUI.ScrollInput.ToSteps(delta, 1, ref wheelRemainder);
+            if (steps == 0)
+                return;
+            if (currentScreen == ScreenSelectDisk && disks != null)
+                diskScrollOffset = Math.Max(0, Math.Min(Math.Max(0, disks.Length - MaxVisibleDisks), diskScrollOffset + steps));
+            else if (currentScreen == ScreenInstallType && currentLayoutMap != null)
+                regionScrollOffset = Math.Max(0, Math.Min(Math.Max(0, currentLayoutMap.Regions.Count - 5), regionScrollOffset + steps));
+        }
+
         private void HandleSelectDiskMouse(int mx, int my, int cx, int cy, int cw, int ch)
         {
             int listX = cx + 16;

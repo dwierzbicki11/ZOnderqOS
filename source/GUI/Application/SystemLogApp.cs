@@ -72,6 +72,7 @@ namespace ZonderqOS.GUI.Apps
             }
 
             int visible = System.Math.Max(1, (height - 54) / 14);
+            lastVisibleRows = visible;
             int start = scrollOffset;
             if (start < 0) start = 0;
             int maxStart = System.Math.Max(0, lineCount - visible);
@@ -157,6 +158,15 @@ namespace ZonderqOS.GUI.Apps
                 RefreshData();
                 SetStatus(accessDenied ? "NO LOG ACCESS" : "LOG REFRESHED", accessDenied ? Danger : Good);
             }
+        }
+
+        private int lastVisibleRows = 20;
+
+        protected override void OnScroll(int steps)
+        {
+            int maxStart = System.Math.Max(0, lineCount - lastVisibleRows);
+            int start = System.Math.Min(scrollOffset, maxStart);
+            scrollOffset = System.Math.Max(0, System.Math.Min(maxStart, start + steps));
         }
 
         protected override void OnKeyboard(KeyEvent key)
