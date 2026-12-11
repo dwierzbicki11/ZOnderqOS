@@ -56,4 +56,34 @@ Test korzysta z syntetycznego dysku, uruchamia ZOnderqOS w trybie konsoli, wykon
 | Test rejestratora z 100 000 zdarzeń po rozgrzaniu | 350,03 ms, pojemność 96, 0 B przyrostu licznika alokacji bieżącego wątku |
 | Publikacja migawki awarii | 0 B w zmierzonej, rozgrzanej ścieżce hosta |
 | Istniejące testy kontraktowe logowania, paniki i GUI | 34 testy i 100 subtestów przeszły |
-| Cosmos SDK 3.0.99 x64 | Release NativeAOT, ELF i ISO opublikowane w worktree |
+| Cosmos SDK 3.0.99 x64 | Release NativeAOT, ELF i ISO opublikowane w worktree. Bramka `zq build compile-x64` bez flagi testowej przeszła |
+
+## Stan testu runtime QEMU
+
+Przebieg zgłoszono przez `zqemu`. Po informacji koordynacyjnej o zajęciu kolejki do około 03:00 wycofano własne zgłoszenie, zanim otrzymało blokadę. Obraz x64 z włączonym testem został zbudowany. Walidacja w gościu, 30 cykli Event Viewer, pomiary RAM w gościu, weryfikacja eksportu i 15-minutowy test bezczynności czekają na przebieg QEMU. Powyższe liczby dotyczą hosta.
+
+SHA-256 testowego ISO `33a11a8cdcc8fc0ba6a6c7da82564affcfff6fa834b7319db61ee1e65fb7060b`.
+
+## Zmienione pliki
+
+- `Kernel.cs`
+- `ZonderqOS.csproj`
+- `docs/system-diagnostics.md`
+- `source/Core/CrashReportStore.cs`
+- `source/Core/DiagnosticReportBuilder.cs`
+- `source/Core/KernelPanic.cs`
+- `source/Core/MemoryGuardian.cs`
+- `source/Core/RecoveryMode.cs`
+- `source/Core/SystemLogger.cs`
+- `source/GUI/Application/AppRegistry.cs`
+- `source/GUI/Application/SystemLogApp.cs`
+- `source/GUI/GuiManager.cs`
+- `source/Shell/Command.cs`
+- `source/Shell/Commands/CmdCrashInfo.cs`
+- `source/Shell/Commands/CmdDmesg.cs`
+- `source/Shell/Commands/CmdSysInfo.cs`
+- `source/Shell/Commands/CmdSysReport.cs`
+- `source/SystemCore/Diagnostics/DiagnosticsSelfTest.cs`
+- `tests/SystemDiagnosticsSmoke/Program.cs`
+- `tests/SystemDiagnosticsSmoke/SystemDiagnosticsSmoke.csproj`
+- `tests/test_system_diagnostics_qemu.py`
