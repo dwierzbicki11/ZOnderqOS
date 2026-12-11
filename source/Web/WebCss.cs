@@ -864,6 +864,8 @@ namespace ZonderqOS.Web
         public CssFloat Float;
         public bool Flex;               // display:flex or inline-flex
         public bool FlexColumn;         // flex-direction: column
+        public bool Grid;               // display:grid (inline-grid is laid out inline)
+        public CssFlexData Fx;          // flex/grid container and item properties (null: all defaults)
         public bool Clear;              // clear: left, right or both: start below floats
 
         public CssComputed InheritFrom()
@@ -1310,6 +1312,7 @@ namespace ZonderqOS.Web
                         default: s.Display = CssDisplay.Default; break;
                     }
                     s.Flex = lv == "flex" || lv == "inline-flex";
+                    s.Grid = lv == "grid";
                     break;
                 case "visibility": s.Invisible = lv == "hidden" || lv == "collapse"; break;
                 case "float":
@@ -1318,6 +1321,7 @@ namespace ZonderqOS.Web
                 case "flex-direction":
                 case "flex-flow":
                     s.FlexColumn = lv.StartsWith("column", StringComparison.Ordinal);
+                    (box ??= _box)[prop] = lv;
                     break;
                 case "clear": s.Clear = lv == "both" || lv == "left" || lv == "right" || lv == "inline-start" || lv == "inline-end"; break;
                 case "opacity": if (CssValues.Number(lv, out float op) && op <= 0.01f) s.Invisible = true; break;
@@ -1452,6 +1456,8 @@ namespace ZonderqOS.Web
         {
             if (p == null)
                 return;
+            if (s.Flex || s.Grid || parent.Flex || parent.Grid || CssFlexData.HasFlexKey(p))
+                s.Fx = CssFlexData.Parse(p, s);
             float fp = s.FontPx;
             int top = -1, bottom = -1, left = 0, padLeft = 0, padTop = 0, padBottom = 0;
             bool autoLeft = false, autoRight = false;

@@ -1,0 +1,759 @@
+#nullable disable
+using System;
+using System.Collections.Generic;
+
+namespace ZonderqOS.Web
+{
+    /// <summary>
+    /// Flexbox and basic grid. A container is laid out in two steps: sizes along the main axis
+    /// (or the grid columns) are resolved first, then each item is laid out once as a block at its
+    /// final position and shifted vertically for its alignment. Lines are emitted in document
+    /// order and sorted by top at the end (as for floats).
+    /// </summary>
+    public sealed partial class WebLayoutEngine
+    {
+        private const int MaxFlexDepth = 6;        // nested flex/grid containers laid out as such
+        private const int MaxFlexItems = 300;      // more children than this: plain block flow
+        private const int MinContainerWidth = 40;
+        private const int MeasureUnknown = 1200;   // max-content of a subtree too big to measure
+        private const int MaxGridTracks = 64;
+
+        private int _flexDepth;
+        private HtmlNode _flexItem;                // the item being laid out: the container fixed its width
+        private int _itemPadL, _itemPadR;
+        private WebBox _itemBox;                   // the background box the item itself created
+        private HtmlNode _preNode;                 // an element whose style was computed already
+        private CssComputed _preCs;
+        private int _measureBudget = 120000;       // node visits left for measuring (per page layout)
+
+        private sealed class FlexItem
+        {
+            public HtmlNode Node;
+            public CssComputed Cs;
+            public CssFlexData Fx;
+            public bool IsText;
+            public int Index, Order;
+            public int MarginL, MarginR, MarginT, MarginB, PadL, PadR;
+            public bool AutoL, AutoR;
+            public int Basis, Hyp, Min, Max, Main;
+            public float Grow, Shrink;
+            public bool Frozen;
+            // Placement (px) and the lines/boxes the item produced, to shift them afterwards.
+            public int X, Top, W, Outer;
+            public int LineS, LineE, BoxS, BoxE;
+            public WebBox OwnBox;
+            // Grid cell
+            public int Col, Row, ColSpan = 1, RowSpan = 1;
+            public int GridX, GridW;
+            public int Extra;
+        }
+
+        /// <summary>True when the element is laid out as a flex or grid container (and does it).</summary>
+        private bool TryFlexGrid(HtmlNode n, CssComputed cs)
+        {
+            if ((!cs.Flex && !cs.Grid) || cs.Display != CssDisplay.Block || _cell > 0 || _pre > 0 || _css == null ||
+                _flexDepth >= MaxFlexDepth || _layout.Truncated || IsTablePart(n.Tag) || n.Children == null ||
+                n.Children.Count > MaxFlexItems || ReferenceEquals(n, _skip))
+                return false;
+            CssFlexData fx = cs.Fx ?? CssFlexData.Default;
+            FinishLine();
+            int top = _y + _pendingMargin;
+            int l = Left, r = Right - fx.PadR;
+            if (IsListTag(n.Tag) && !cs.ListNone) l += ListIndent;
+            if (r - l < MinContainerWidth)
+                return false;
+
+            var items = new List<FlexItem>(n.Children.Count);
+            var abs = new List<HtmlNode>();
+            CollectItems(n, cs, items, abs);
+
+            _floatsUsed = true;
+            _y = top;
+            _pendingMargin = 0;
+            _flexDepth++;
+            int savedIndent = _indent, savedRight = _right;
+            try
+            {
+                if (items.Count > 0)
+                {
+                    if (cs.Grid) LayoutGrid(cs, fx, items, l, r, top);
+                    else LayoutFlex(cs, fx, items, l, r, top);
+                }
+                int minH = ContainerHeight(cs, fx);
+                if (minH > 0 && _y < top + minH) _y = top + minH;
+            }
+            finally
+            {
+                _flexDepth--;
+                _indent = savedIndent;
+                _right = savedRight;
+            }
+            _pendingMargin = 0;
+            _line = null;
+            // Absolutely positioned children are shown after the container, in the flow.
+            foreach (HtmlNode a in abs)
+                Element(a);
+            return true;
+        }
+
+        private static bool IsListTag(string tag) => tag == "ul" || tag == "ol" || tag == "menu" || tag == "dir";
+
+        private int ContainerHeight(CssComputed cs, CssFlexData fx)
+        {
+            int h = CssLen.Px(fx.Height, cs.FontPx, -1, 0);
+            int m = CssLen.Px(fx.MinHeight, cs.FontPx, -1, 0);
+            return Math.Max(0, Math.Min(Math.Max(h, m), 4000));
+        }
+
+        private static bool SkipTag(string tag)
+        {
+            switch (tag)
+            {
+                case "script": case "style": case "template": case "link": case "meta": case "head": case "title": case "base":
+                case "br": case "wbr": case "datalist": case "option": case "optgroup": case "param": case "source": case "track":
+                case "map": case "svg-hidden":
+                    return true;
+            }
+            return false;
+        }
+
+        private void CollectItems(HtmlNode n, CssComputed cs, List<FlexItem> items, List<HtmlNode> abs)
+        {
+            for (int i = 0; i < n.Children.Count; i++)
+            {
+                HtmlNode c = n.Children[i];
+                if (c.IsText)
+                {
+                    if (string.IsNullOrWhiteSpace(c.Text)) continue;
+                    items.Add(new FlexItem { Node = c, IsText = true, Fx = CssFlexData.Default, Index = items.Count, Grow = 0, Shrink = 1 });
+                    continue;
+                }
+                if (SkipTag(c.Tag) || c.GetAttribute("hidden") != null || c.GetAttribute("aria-hidden") == "true")
+                    continue;
+                if (c.Tag == "input" && string.Equals(c.GetAttribute("type"), "hidden", StringComparison.OrdinalIgnoreCase))
+                    continue;
+                CssComputed ccs = _css.Compute(c, cs, false);
+                if (ccs.Display == CssDisplay.None || ccs.Invisible || ccs.OffScreen)
+                    continue;
+                if (ReferenceEquals(c, _skip) || (_form == 0 && IsCssToggleMenu(c)))
+                    continue;
+                CssFlexData fx = ccs.Fx ?? CssFlexData.Default;
+                if (fx.AbsPos)
+                {
+                    abs.Add(c);
+                    continue;
+                }
+                // Items are blocks; a float or clear on an item has no effect.
+                if (!IsTablePart(c.Tag)) ccs.Display = CssDisplay.Block;
+                ccs.Float = CssFloat.None;
+                ccs.Clear = false;
+                var it = new FlexItem
+                {
+                    Node = c, Cs = ccs, Fx = fx, Index = items.Count, Order = fx.Order, Grow = fx.Grow, Shrink = fx.Shrink,
+                    PadL = fx.PadL, PadR = fx.PadR, MarginL = fx.MarginL, MarginR = fx.MarginR, AutoL = fx.AutoL, AutoR = fx.AutoR,
+                    MarginT = Math.Max(0, ccs.MarginTop), MarginB = Math.Max(0, ccs.MarginBottom)
+                };
+                if (it.AutoL) it.MarginL = 0;
+                if (it.AutoR) it.MarginR = 0;
+                items.Add(it);
+            }
+            // Stable sort by order (insertion sort: the lists are short and nearly sorted).
+            for (int i = 1; i < items.Count; i++)
+            {
+                FlexItem x = items[i];
+                int j = i - 1;
+                while (j >= 0 && items[j].Order > x.Order) { items[j + 1] = items[j]; j--; }
+                items[j + 1] = x;
+            }
+        }
+
+        // ---- laying out one item -------------------------------------------------
+
+        /// <summary>
+        /// Lays an item out as a block of border-box width <paramref name="w"/> whose left edge is
+        /// <paramref name="x"/> and whose margin box starts at <paramref name="top"/>.
+        /// </summary>
+        private void PlaceItem(FlexItem it, int x, int top, int w)
+        {
+            FinishLine();
+            int sY = _y, sPend = _pendingMargin, sIndent = _indent, sRight = _right;
+            bool sSpace = _pendingSpace;
+            int sGap = _pendingGap;
+            HtmlNode sItem = _flexItem;
+            int sPL = _itemPadL, sPR = _itemPadR;
+            WebBox sBox = _itemBox;
+            int ls = _layout.Lines.Count, bs = _layout.Boxes.Count;
+
+            _y = top;
+            _pendingMargin = 0;
+            _indent = x;
+            _right = x + Math.Max(8, w);
+            _floatDepth++;
+            _flexItem = it.Node;
+            _itemPadL = it.PadL;
+            _itemPadR = it.PadR;
+            _itemBox = null;
+            if (!it.IsText)
+            {
+                _preNode = it.Node;
+                _preCs = it.Cs;
+            }
+            Element(it.Node);
+            FinishLine();
+            _preNode = null;
+            _preCs = null;
+            it.OwnBox = _itemBox;
+            int bottom = _y + _pendingMargin;
+
+            _floatDepth--;
+            _flexItem = sItem;
+            _itemPadL = sPL;
+            _itemPadR = sPR;
+            _itemBox = sBox;
+            _y = sY;
+            _pendingMargin = sPend;
+            _indent = sIndent;
+            _right = sRight;
+            _pendingSpace = sSpace;
+            _pendingGap = sGap;
+            _breakPending = false;
+
+            it.X = x;
+            it.W = w;
+            it.Top = top;
+            it.Outer = Math.Max(0, bottom - top);
+            it.LineS = ls;
+            it.LineE = _layout.Lines.Count;
+            it.BoxS = bs;
+            it.BoxE = _layout.Boxes.Count;
+        }
+
+        private void ShiftItem(FlexItem it, int dy)
+        {
+            if (dy == 0) return;
+            List<WebLine> lines = _layout.Lines;
+            for (int i = it.LineS; i < it.LineE && i < lines.Count; i++) lines[i].Y += dy;
+            List<WebBox> boxes = _layout.Boxes;
+            for (int i = it.BoxS; i < it.BoxE && i < boxes.Count; i++) boxes[i].Y += dy;
+            it.Top += dy;
+        }
+
+        /// <summary>Gives the item an outer height (stretch, an explicit height) and grows its own background to match.</summary>
+        private void SetOuter(FlexItem it, int outer)
+        {
+            it.Outer = outer;
+            if (it.OwnBox != null)
+            {
+                int bottom = it.Top + outer - it.MarginB;
+                if (bottom - it.OwnBox.Y > it.OwnBox.Height) it.OwnBox.Height = bottom - it.OwnBox.Y;
+            }
+        }
+
+        /// <summary>The cross size an item wants: its height/min-height on top of the natural outer height.</summary>
+        private void ApplyItemHeight(FlexItem it, out bool explicitH)
+        {
+            explicitH = false;
+            if (it.IsText) return;
+            float fp = it.Cs.FontPx;
+            int mv = it.MarginT + it.MarginB;
+            int h = CssLen.Px(it.Fx.Height, fp, -1, -1);
+            if (h >= 0)
+            {
+                explicitH = true;
+                h = Math.Min(h, 4000);
+                if (!it.Fx.BorderBox) h += Math.Max(0, it.Cs.PadTop) + Math.Max(0, it.Cs.PadBottom);
+                SetOuter(it, Math.Max(h + mv, 0));
+                return;
+            }
+            int mh = CssLen.Px(it.Fx.MinHeight, fp, -1, 0);
+            if (mh > 0)
+            {
+                mh = Math.Min(mh, 4000);
+                if (!it.Fx.BorderBox) mh += Math.Max(0, it.Cs.PadTop) + Math.Max(0, it.Cs.PadBottom);
+                if (it.Outer < mh + mv) SetOuter(it, mh + mv);
+            }
+        }
+
+        /// <summary>The start offset and the gap between items for a justify/align-content value.</summary>
+        private static void Distribute(int kind, int free, int count, out int start, out int between)
+        {
+            start = 0;
+            between = 0;
+            if (free <= 0 || count <= 0) return;
+            switch (kind)
+            {
+                case 1: start = free; break;
+                case 2: start = free / 2; break;
+                case 3: if (count > 1) between = free / (count - 1); break;
+                case 4: between = free / count; start = between / 2; break;
+                case 5: between = free / (count + 1); start = between; break;
+            }
+        }
+
+        // ---- sizes -----------------------------------------------------------------
+
+        /// <summary>The outer max-content width of an item: its content, padding, and no margins.</summary>
+        private int ItemContentWidth(FlexItem it)
+        {
+            if (it.IsText)
+                return _m.Width(WebText.CollapseWhitespace(it.Node.Text).Trim(), MapFont(_style != null ? _style.FontPx : 16));
+            _css.Push(it.Node);
+            int w;
+            try { w = MeasureContent(it.Node, it.Cs, 0); }
+            finally { _css.Pop(); }
+            return w + it.PadL + it.PadR;
+        }
+
+        private int ParseWidth(string v, FlexItem it, int basis)
+        {
+            if (v == null || v == "auto" || v == "none" || v == "content" || v == "min-content" || v == "max-content" || v == "fit-content") return -1;
+            if (!CssLen.TryPx(v, it.IsText ? 16 : it.Cs.FontPx, basis, out int px)) return -1;
+            px = Math.Max(0, Math.Min(px, 20000));
+            return it.Fx.BorderBox ? px : px + it.PadL + it.PadR;
+        }
+
+        // ---- max-content measuring ----------------------------------------------------
+
+        private int MeasureContent(HtmlNode n, CssComputed cs, int depth)
+        {
+            if (depth > 10 || _measureBudget <= 0 || n.Children == null)
+                return MeasureUnknown;
+            CssFlexData fx = cs.Fx ?? CssFlexData.Default;
+            bool rowFlex = cs.Flex && fx.Dir < 2, grid = cs.Grid, tr = n.Tag == "tr";
+            bool side = rowFlex || tr || grid;
+            int gap = rowFlex || grid ? fx.ColGap : tr ? CellGap : 0;
+            int gridCols = grid ? Math.Max(1, CountTracks(fx.Columns)) : 0;
+            WebFont font = MapFont(cs.FontPx);
+            int space = _spaceWidth[(int)font];
+            int best = 0, cur = 0, count = 0;
+            bool pendSpace = false;
+            _css.Push(n);
+            for (int i = 0; i < n.Children.Count; i++)
+            {
+                if (--_measureBudget <= 0) { best = Math.Max(best, MeasureUnknown); break; }
+                HtmlNode c = n.Children[i];
+                if (c.IsText)
+                {
+                    string t = c.Text;
+                    if (string.IsNullOrWhiteSpace(t)) { pendSpace = cur > 0; continue; }
+                    bool lead = WebText.IsCollapsibleSpace(t[0]), trail = WebText.IsCollapsibleSpace(t[t.Length - 1]);
+                    int tw = _m.Width(WebText.CollapseWhitespace(t).Trim(), font);
+                    if (side) { cur += (count > 0 && !grid ? gap : 0) + tw; count++; continue; }
+                    if (cur > 0 && (pendSpace || lead)) cur += space;
+                    cur += tw;
+                    pendSpace = trail;
+                    continue;
+                }
+                if (c.Tag == "br") { best = Math.Max(best, cur); cur = 0; pendSpace = false; continue; }
+                if (SkipTag(c.Tag) || c.GetAttribute("hidden") != null || c.GetAttribute("aria-hidden") == "true") continue;
+                CssComputed ccs = _css.Compute(c, cs, false);
+                if (ccs.Display == CssDisplay.None || ccs.Invisible || ccs.OffScreen) continue;
+                CssFlexData cfx = ccs.Fx ?? CssFlexData.Default;
+                if (cfx.AbsPos) continue;
+                int cw = MeasureChild(c, ccs, cfx, depth);
+                cw += cfx.MarginL + cfx.MarginR;
+                if (side)
+                {
+                    if (grid)
+                    {
+                        cur += (count % gridCols > 0 ? gap : 0) + cw;
+                        count++;
+                        if (count % gridCols == 0) { best = Math.Max(best, cur); cur = 0; }
+                    }
+                    else
+                    {
+                        cur += (count > 0 ? gap : 0) + cw;
+                        count++;
+                    }
+                    continue;
+                }
+                bool block = ccs.Display == CssDisplay.Block || (ccs.Display == CssDisplay.Default && IsBlockTag(c.Tag) && ccs.Float == CssFloat.None) ||
+                             (ccs.Display == CssDisplay.Inline && false);
+                if (c.Tag == "td" || c.Tag == "th") block = false;
+                if (block)
+                {
+                    best = Math.Max(best, cur);
+                    cur = 0;
+                    best = Math.Max(best, cw);
+                    pendSpace = false;
+                }
+                else
+                {
+                    if (cur > 0 && pendSpace) cur += space;
+                    cur += cw + (c.Tag == "td" || c.Tag == "th" ? CellGap : 0);
+                    pendSpace = true;
+                }
+            }
+            _css.Pop();
+            return Math.Max(best, cur);
+        }
+
+        /// <summary>The outer max-content width of one child element (padding included).</summary>
+        private int MeasureChild(HtmlNode c, CssComputed ccs, CssFlexData cfx, int depth)
+        {
+            int pad = cfx.PadL + cfx.PadR;
+            int w;
+            switch (c.Tag)
+            {
+                case "img":
+                    return ImageWidthEstimate(c, cfx, ccs) + pad;
+                case "input": case "button": case "select": case "textarea":
+                    return ControlWidthEstimate(c);
+            }
+            int explicitW = CssLen.Px(cfx.Width, ccs.FontPx, -1, -1);
+            if (explicitW >= 0)
+                return cfx.BorderBox ? explicitW : explicitW + pad;
+            w = MeasureContent(c, ccs, depth + 1) + pad;
+            int maxW = CssLen.Px(cfx.MaxWidth, ccs.FontPx, -1, -1);
+            if (maxW >= 0)
+                w = Math.Min(w, cfx.BorderBox ? maxW : maxW + pad);
+            int minW = CssLen.Px(cfx.MinWidth, ccs.FontPx, -1, -1);
+            if (minW >= 0)
+                w = Math.Max(w, cfx.BorderBox ? minW : minW + pad);
+            return w;
+        }
+
+        private int ImageWidthEstimate(HtmlNode c, CssFlexData cfx, CssComputed ccs)
+        {
+            int aw = PixelAttribute(c, "width");
+            if (aw <= 0) aw = CssLen.Px(cfx.Width, ccs.FontPx, -1, -1);
+            if (aw <= 0 && _images != null)
+            {
+                string src = c.GetAttribute("data-src");
+                if (string.IsNullOrWhiteSpace(src)) src = c.GetAttribute("src");
+                WebImage img = _images.Get(_base, src);
+                if (img != null && img.State == WebImageState.Ready)
+                {
+                    int ah = PixelAttribute(c, "height");
+                    aw = ah > 0 && img.NaturalHeight > 0 ? (int)((long)ah * img.NaturalWidth / img.NaturalHeight) : img.NaturalWidth;
+                }
+            }
+            if (aw > 0 && aw <= 2) return 0;
+            if (aw > 0) return Math.Min(aw, 4000);
+            string alt = c.GetAttribute("alt");
+            return string.IsNullOrWhiteSpace(alt) ? 16 : Math.Min(_m.Width("[" + WebText.CollapseWhitespace(alt) + "]", WebFont.Body), 300);
+        }
+
+        private int ControlWidthEstimate(HtmlNode c)
+        {
+            WebControl ctl = _forms?.ForNode(c);
+            if (ctl == null || ctl.Type == WebControlType.Hidden) return 0;
+            switch (ctl.Type)
+            {
+                case WebControlType.Checkbox: case WebControlType.Radio: return 16;
+                case WebControlType.Submit: case WebControlType.Inert: return _m.Width(ctl.Label ?? "Submit", WebFont.Body) + 24;
+                case WebControlType.Select:
+                {
+                    int widest = 20;
+                    foreach (string o in ctl.OptionLabels) widest = Math.Max(widest, _m.Width(o, WebFont.Body));
+                    return widest + 30;
+                }
+                default:
+                {
+                    int w = _m.Width(new string('n', Math.Max(4, ctl.Size)), WebFont.Body) + 12;
+                    return ctl.Type == WebControlType.TextArea ? Math.Max(w, 320) : w;
+                }
+            }
+        }
+
+        // ---- flexbox -----------------------------------------------------------------
+
+        private sealed class FlexLine
+        {
+            public int First, Count;     // a range of the item list
+            public int Cross, Top;
+        }
+
+        private void LayoutFlex(CssComputed cs, CssFlexData fx, List<FlexItem> items, int l, int r, int top)
+        {
+            bool column = fx.Dir >= 2;
+            bool reverse = fx.Dir == 1 || fx.Dir == 3;
+            if (column) LayoutFlexColumn(cs, fx, items, l, r, top, reverse);
+            else LayoutFlexRow(cs, fx, items, l, r, top, reverse);
+        }
+
+        private void LayoutFlexRow(CssComputed cs, CssFlexData fx, List<FlexItem> items, int l, int r, int top, bool reverse)
+        {
+            int W = r - l;
+            int gap = fx.ColGap;
+            foreach (FlexItem it in items)
+            {
+                int wspec = ParseWidth(it.Fx.Width, it, W);
+                string b = it.Fx.Basis;
+                int basis;
+                if (b == null || b == "auto") basis = wspec;
+                else if (b == "content") basis = -1;
+                else basis = ParseWidth(b, it, W);
+                if (basis < 0) basis = ItemContentWidth(it);
+                it.Min = Math.Max(0, ParseWidth(it.Fx.MinWidth, it, W));
+                if (it.Min < it.PadL + it.PadR && it.Fx.MinWidth == null) it.Min = 0;
+                int mx = ParseWidth(it.Fx.MaxWidth, it, W);
+                it.Max = mx < 0 ? int.MaxValue : mx;
+                it.Basis = basis;
+                it.Hyp = Math.Max(it.Min, Math.Min(it.Max, basis));
+            }
+
+            // Lines.
+            var lines = new List<FlexLine>();
+            var line = new FlexLine { First = 0 };
+            int sum = 0;
+            for (int i = 0; i < items.Count; i++)
+            {
+                FlexItem it = items[i];
+                int outer = it.Hyp + it.MarginL + it.MarginR;
+                if (fx.Wrap != 0 && line.Count > 0 && sum + gap + outer > W)
+                {
+                    lines.Add(line);
+                    line = new FlexLine { First = i };
+                    sum = 0;
+                }
+                sum += (line.Count > 0 ? gap : 0) + outer;
+                line.Count++;
+            }
+            lines.Add(line);
+            if (fx.Wrap == 2) lines.Reverse();
+
+            int containerH = ContainerHeight(cs, fx);
+            int y = top;
+            var lineTops = new int[lines.Count];
+            int lineIdx = 0;
+            foreach (FlexLine fl in lines)
+            {
+                if (_layout.Truncated) break;
+                ResolveLine(items, fl, W, gap, fx, out int free);
+
+                // Auto margins take the free space first, then justify-content.
+                int autos = 0;
+                for (int i = 0; i < fl.Count; i++)
+                {
+                    FlexItem it = items[fl.First + i];
+                    if (it.AutoL) autos++;
+                    if (it.AutoR) autos++;
+                }
+                int start = 0, between = 0, autoShare = 0;
+                if (autos > 0 && free > 0) { autoShare = free / autos; free = 0; }
+                else
+                {
+                    int jk = fx.Justify;
+                    if (reverse && (jk == 0 || jk == 1)) jk = 1 - jk;
+                    Distribute(jk, free, fl.Count, out start, out between);
+                }
+
+                // Place in visual order, left to right.
+                int x = l + start;
+                var order = new FlexItem[fl.Count];
+                for (int i = 0; i < fl.Count; i++) order[reverse ? fl.Count - 1 - i : i] = items[fl.First + i];
+                foreach (FlexItem it in order)
+                {
+                    if (it.AutoL) x += autoShare;
+                    x += it.MarginL;
+                    PlaceItem(it, x, y, it.Main);
+                    x += it.Main + it.MarginR;
+                    if (it.AutoR) x += autoShare;
+                    x += gap + between;
+                    if (_layout.Truncated) break;
+                }
+
+                // Cross size of the line, then alignment.
+                int cross = 0;
+                foreach (FlexItem it in order)
+                {
+                    ApplyItemHeight(it, out _);
+                    cross = Math.Max(cross, it.Outer);
+                }
+                if (lines.Count == 1 && containerH > 0) cross = Math.Max(cross, containerH);
+                fl.Cross = cross;
+                fl.Top = y;
+                lineTops[lineIdx++] = y;
+                foreach (FlexItem it in order)
+                    AlignInLine(it, fx.AlignItems, cross, y);
+                y += cross + fx.RowGap;
+            }
+            y -= fx.RowGap;
+
+            // align-content: spread several lines over a taller container.
+            int total = y - top;
+            if (lines.Count > 1 && containerH > total)
+            {
+                int kind = fx.AlignContent;
+                int free = containerH - total;
+                if (kind == 6)
+                {
+                    int per = free / lines.Count;
+                    int shift = 0;
+                    foreach (FlexLine fl in lines)
+                    {
+                        for (int i = 0; i < fl.Count; i++)
+                        {
+                            FlexItem it = items[fl.First + i];
+                            ShiftItem(it, shift);
+                            if (it.Fx.AlignSelf == 255 ? fx.AlignItems == 0 : it.Fx.AlignSelf == 0) SetOuter(it, it.Outer + per);
+                        }
+                        shift += per;
+                    }
+                    y = top + containerH;
+                }
+                else
+                {
+                    Distribute(kind, free, lines.Count, out int start, out int between);
+                    int shift = start;
+                    foreach (FlexLine fl in lines)
+                    {
+                        for (int i = 0; i < fl.Count; i++) ShiftItem(items[fl.First + i], shift);
+                        shift += between;
+                    }
+                    y = top + containerH;
+                }
+            }
+            _y = Math.Max(_y, y);
+        }
+
+        private void AlignInLine(FlexItem it, int containerAlign, int cross, int lineTop)
+        {
+            int align = it.Fx.AlignSelf == 255 ? containerAlign : it.Fx.AlignSelf;
+            if (it.Fx.AutoT && it.Fx.AutoB) align = 3;
+            else if (it.Fx.AutoT) align = 2;
+            else if (it.Fx.AutoB) align = 1;
+            int free = cross - it.Outer;
+            bool hasHeight = !it.IsText && CssLen.TryPx(it.Fx.Height, it.Cs.FontPx, -1, out _);
+            switch (align)
+            {
+                case 0:
+                    if (free > 0 && !hasHeight) SetOuter(it, cross);
+                    break;
+                case 2: ShiftItem(it, Math.Max(0, free)); break;
+                case 3: ShiftItem(it, Math.Max(0, free / 2)); break;
+            }
+        }
+
+        /// <summary>Resolves the flexible lengths of one line; <paramref name="free"/> is the space left after it.</summary>
+        private void ResolveLine(List<FlexItem> items, FlexLine fl, int W, int gap, CssFlexData fx, out int free)
+        {
+            int count = fl.Count;
+            int fixedSpace = gap * Math.Max(0, count - 1);
+            long hypSum = 0;
+            for (int i = 0; i < count; i++)
+            {
+                FlexItem it = items[fl.First + i];
+                hypSum += it.Hyp;
+                fixedSpace += it.MarginL + it.MarginR;
+            }
+            bool grow = hypSum + fixedSpace < W;
+            for (int i = 0; i < count; i++)
+            {
+                FlexItem it = items[fl.First + i];
+                it.Main = it.Hyp;
+                it.Frozen = grow ? it.Grow <= 0 || it.Basis > it.Hyp : it.Shrink <= 0 || it.Basis < it.Hyp;
+            }
+            double initFree = W - fixedSpace;
+            for (int i = 0; i < count; i++) initFree -= items[fl.First + i].Basis;
+            for (int pass = 0; pass <= count; pass++)
+            {
+                double used = fixedSpace, factor = 0;
+                for (int i = 0; i < count; i++)
+                {
+                    FlexItem it = items[fl.First + i];
+                    used += it.Frozen ? it.Main : it.Basis;
+                    if (!it.Frozen) factor += grow ? it.Grow : it.Shrink * Math.Max(1, it.Basis);
+                }
+                if (factor <= 0) break;
+                double remaining = W - used;
+                if (grow && factor < 1) remaining = Math.Min(remaining, initFree * factor);
+                double violation = 0;
+                for (int i = 0; i < count; i++)
+                {
+                    FlexItem it = items[fl.First + i];
+                    if (it.Frozen) continue;
+                    double share = (grow ? it.Grow : it.Shrink * Math.Max(1, it.Basis)) / factor;
+                    double target = it.Basis + remaining * share;
+                    double clamped = Math.Max(it.Min, Math.Min(it.Max, target));
+                    clamped = Math.Max(0, clamped);
+                    violation += clamped - target;
+                    it.Main = (int)Math.Round(clamped);
+                    it.Extra = clamped > target ? 1 : clamped < target ? -1 : 0;
+                }
+                bool any = false;
+                for (int i = 0; i < count; i++)
+                {
+                    FlexItem it = items[fl.First + i];
+                    if (it.Frozen) continue;
+                    if (violation == 0 || (violation > 0 && it.Extra > 0) || (violation < 0 && it.Extra < 0))
+                    {
+                        it.Frozen = true;
+                        any = true;
+                    }
+                }
+                if (!any || violation == 0) break;
+            }
+            long total = fixedSpace;
+            for (int i = 0; i < count; i++) total += items[fl.First + i].Main;
+            free = (int)Math.Max(0, W - total);
+        }
+
+        private void LayoutFlexColumn(CssComputed cs, CssFlexData fx, List<FlexItem> items, int l, int r, int top, bool reverse)
+        {
+            int W = r - l;
+            int gap = fx.RowGap;
+            int containerH = ContainerHeight(cs, fx);
+            var order = items.ToArray();
+            if (reverse) Array.Reverse(order);
+            int y = top;
+            foreach (FlexItem it in order)
+            {
+                if (_layout.Truncated) break;
+                int avail = Math.Max(16, W - it.MarginL - it.MarginR);
+                int wspec = ParseWidth(it.Fx.Width, it, W);
+                int align = it.Fx.AlignSelf == 255 ? fx.AlignItems : it.Fx.AlignSelf;
+                int w;
+                if (wspec >= 0) w = wspec;
+                else if (align == 0 && !it.AutoL && !it.AutoR) w = avail;
+                else w = ItemContentWidth(it);
+                int mx = ParseWidth(it.Fx.MaxWidth, it, W);
+                if (mx >= 0) w = Math.Min(w, mx);
+                int mn = ParseWidth(it.Fx.MinWidth, it, W);
+                if (mn >= 0) w = Math.Max(w, mn);
+                w = Math.Min(w, avail);
+                int freeX = avail - w;
+                int x = l + it.MarginL;
+                if (it.AutoL && it.AutoR) x += freeX / 2;
+                else if (it.AutoL) x += freeX;
+                else if (align == 3) x += freeX / 2;
+                else if (align == 2) x += freeX;
+                PlaceItem(it, x, y, w);
+                ApplyItemHeight(it, out _);
+                y += it.Outer + gap;
+            }
+            y -= gap;
+
+            // Free height of a container with a height: grow, then justify-content.
+            int free = containerH - (y - top);
+            if (free > 0)
+            {
+                float growSum = 0;
+                foreach (FlexItem it in order) growSum += it.Grow;
+                int[] extra = new int[order.Length];
+                if (growSum > 0)
+                {
+                    int given = 0;
+                    for (int i = 0; i < order.Length; i++)
+                    {
+                        extra[i] = (int)(free * (order[i].Grow / Math.Max(growSum, 1f)));
+                        given += extra[i];
+                    }
+                    free -= given;
+                }
+                int jk = fx.Justify;
+                Distribute(jk, free, order.Length, out int start, out int between);
+                int shift = start;
+                for (int i = 0; i < order.Length; i++)
+                {
+                    ShiftItem(order[i], shift);
+                    if (extra[i] > 0) SetOuter(order[i], order[i].Outer + extra[i]);
+                    shift += extra[i] + between;
+                }
+                y = top + containerH;
+            }
+            _y = Math.Max(_y, y);
+        }
+    }
+}

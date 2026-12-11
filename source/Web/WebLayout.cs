@@ -164,7 +164,7 @@ namespace ZonderqOS.Web
     /// CSS is not applied, except that inline display:none and the hidden
     /// attribute hide an element.
     /// </summary>
-    public sealed class WebLayoutEngine
+    public sealed partial class WebLayoutEngine
     {
         public const int Margin = 12;
         public const int ListIndent = 24;
@@ -594,7 +594,8 @@ namespace ZonderqOS.Web
             {
                 if (n.GetAttribute("hidden") != null || n.GetAttribute("aria-hidden") == "true")
                     return;
-                cs = _css.Compute(n, _style, false);
+                cs = ReferenceEquals(n, _preNode) ? _preCs : _css.Compute(n, _style, false);
+                _preNode = null;
                 if (cs.Display == CssDisplay.None || cs.Invisible || cs.OffScreen)
                     return;
                 if (cs.Clear && _floatDepth == 0 && _cell == 0)
@@ -604,7 +605,7 @@ namespace ZonderqOS.Web
                     return;
                 // Menus and tabs: short items floated without a width, or in a flex row,
                 // sit side by side on one line.
-                if (cs.Display != CssDisplay.Inline && !IsTablePart(n.Tag) && n.Tag != "br" &&
+                if (cs.Display != CssDisplay.Inline && !IsTablePart(n.Tag) && n.Tag != "br" && !ReferenceEquals(n, _flexItem) &&
                     ((cs.Float != CssFloat.None && cs.Width <= 0) || (_style != null && _style.Flex && !_style.FlexColumn)) &&
                     !HasText(n, ShortItemChars) && !HasBlockContent(n))
                     cs.Display = CssDisplay.Inline;
@@ -657,7 +658,8 @@ namespace ZonderqOS.Web
             else
             {
                 if (asBlock) SoftBreak();
-                ElementCore(n);
+                if (cs == null || !TryFlexGrid(n, cs))
+                    ElementCore(n);
                 if (asBlock) SoftBreak();
             }
             if (cs != null)
@@ -704,7 +706,8 @@ namespace ZonderqOS.Web
                 _align = cs.Align;
                 if (cs.MarginTop > 0) Block(cs.MarginTop);
                 int avail = _right - _indent;
-                if (cs.Width >= 160 && cs.Width < avail)
+                bool flexItem = ReferenceEquals(n, _flexItem);
+                if (!flexItem && cs.Width >= 160 && cs.Width < avail)
                 {
                     if (cs.CenterBox) _indent += (avail - cs.Width) / 2;
                     _right = _indent + cs.Width;
@@ -720,8 +723,15 @@ namespace ZonderqOS.Web
                     _layout.Boxes.Add(box);
                     _textBg = box.Color;
                     _ownBg = false;
+                    if (flexItem) _itemBox = box;
                 }
-                if (cs.Indent > 0 && _right - _indent - cs.Indent >= 240)
+                if (flexItem)
+                {
+                    // The container fixed the item's border box: padding goes inside it.
+                    _indent += _itemPadL;
+                    _right = Math.Max(_indent + 8, _right - _itemPadR);
+                }
+                else if (cs.Indent > 0 && _right - _indent - cs.Indent >= 240)
                     _indent += cs.Indent;
             }
             else if (cs.Background != 0 && n.Tag == "tr" && _cell == 0)
