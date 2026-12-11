@@ -312,6 +312,7 @@ internal static class Program
         TestConcurrency();
         TestLimits();
         if (idleWait) TestIdleExpiry();
+        TestResumption();
         if (network) TestNetwork();
 
         HttpConnectionPool.CloseAll();
@@ -752,6 +753,97 @@ internal static class Program
                 Check(srv.Live == 0, "any pool operation sweeps expired connections of other hosts", "live " + srv.Live);
             }
         }
+    }
+
+
+    // ------------------------------------------------------------------ TLS 1.2 session resumption (local openssl)
+
+    private static void TestResumption()
+    {
+        Section("TLS session resumption (local openssl s_server)");
+        string dir = Path.Combine(Path.GetTempPath(), "httpsmoke-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        var procs = new List<Process>();
+        try
+        {
+            if (Run("openssl", "req -x509 -newkey rsa:2048 -nodes -keyout " + dir + "/k.pem -out " + dir + "/c.pem -subj /CN=localhost -addext subjectAltName=DNS:localhost -days 2", null) != 0)
+            { Console.WriteLine("   (openssl unavailable: skipped)"); return; }
+            var parser = new Org.BouncyCastle.X509.X509CertificateParser();
+            var root = parser.ReadCertificate(File.ReadAllBytes(PemToDer(dir + "/c.pem")));
+            foreach (string ver in new[] { "-tls1_2", "-tls1_3" })
+            {
+                int port = ver == "-tls1_2" ? 14633 : 14634;
+                var p = Process.Start(new ProcessStartInfo("openssl", "s_server -accept " + port + " -cert " + dir + "/c.pem -key " + dir + "/k.pem " + ver + " -www -quiet") { RedirectStandardOutput = true, RedirectStandardError = true });
+                procs.Add(p);
+                Thread.Sleep(700);
+                var resumed = new List<bool>();
+                for (int i = 0; i < 3; i++)
+                {
+                    using (var tcp = new TcpClient("127.0.0.1", port))
+                    using (var tls = ManagedTlsConnection.Connect(tcp.GetStream(), "localhost", root, true))
+                    {
+                        byte[] w = Encoding.ASCII.GetBytes("GET / HTTP/1.0\r\n\r\n");
+                        tls.Stream.Write(w, 0, w.Length);
+                        tls.Stream.Read(new byte[100], 0, 100);
+                        resumed.Add(tls.Resumed);
+                    }
+                }
+                Console.WriteLine("   " + ver + ": resumed per connection = " + string.Join(",", resumed));
+                if (ver == "-tls1_2")
+                    Check(!resumed[0] && resumed[1] && resumed[2], "TLS 1.2: 2nd and 3rd handshake resume the session");
+                else
+                    Check(!resumed[0] && !resumed[1], "TLS 1.3: BouncyCastle 2.7.0 offers no resumable session: always a full verified handshake");
+
+                if (ver == "-tls1_2")
+                {
+                    // Same server, other host name: the cached session must not be used and the host check must fail.
+                    bool threw = false;
+                    try
+                    {
+                        using (var tcp = new TcpClient("127.0.0.1", port))
+                        using (var tls = ManagedTlsConnection.Connect(tcp.GetStream(), "other.example", root, true)) { }
+                    }
+                    catch { threw = true; }
+                    Check(threw, "a session cached for 'localhost' is not used for another host name (full verification rejects it)");
+                    // Without the extra root the same server is untrusted, with a warm cache for that root.
+                    threw = false;
+                    try
+                    {
+                        using (var tcp = new TcpClient("127.0.0.1", port))
+                        using (var tls = ManagedTlsConnection.Connect(tcp.GetStream(), "localhost", null, true)) { }
+                    }
+                    catch { threw = true; }
+                    Check(threw, "a session cached under an extra trusted root is not used when that root is not given");
+                    Check(TlsSessionCache.Count <= TlsSessionCache.MaxEntries, "cache bounded");
+                }
+            }
+        }
+        finally
+        {
+            foreach (Process p in procs) { try { p.Kill(); } catch { } }
+            try { Directory.Delete(dir, true); } catch { }
+            TlsSessionCache.Clear();
+        }
+    }
+
+    private static string PemToDer(string pemPath)
+    {
+        string t = File.ReadAllText(pemPath);
+        int a = t.IndexOf("-----BEGIN CERTIFICATE-----") + 27, b = t.IndexOf("-----END CERTIFICATE-----");
+        string der = pemPath + ".der";
+        File.WriteAllBytes(der, Convert.FromBase64String(t.Substring(a, b - a).Replace("\n", "").Replace("\r", "")));
+        return der;
+    }
+
+    private static int Run(string exe, string args, string unused)
+    {
+        try
+        {
+            var p = Process.Start(new ProcessStartInfo(exe, args) { RedirectStandardOutput = true, RedirectStandardError = true });
+            p.WaitForExit();
+            return p.ExitCode;
+        }
+        catch { return -1; }
     }
 
     // ------------------------------------------------------------------ real HTTPS (needs the internet)
