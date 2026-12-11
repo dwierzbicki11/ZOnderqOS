@@ -7,6 +7,7 @@ using Cosmos.Kernel.System.FileSystem.Fat;
 using Cosmos.Kernel.System.Storage;
 using Org.BouncyCastle.Crypto.Digests;
 using ZonderqOS.SystemCore;
+using ZonderqOS.SystemCore.Updates;
 
 namespace ZonderqOS.Storage
 {
@@ -965,8 +966,7 @@ namespace ZonderqOS.Storage
 
             // 3. Verify Limine and A/B boot state configs
             string limineCfg = ReadTextVfs(rootPrefix + "/boot/limine/limine.conf");
-            if (string.IsNullOrEmpty(limineCfg) ||
-                limineCfg.IndexOf("fslabel(ZONDERQDATA):/boot/slot_a/ZonderqOS.elf", StringComparison.Ordinal) < 0)
+            if (!LimineConfigText.IsBootableInstallConfig(limineCfg))
             {
                 error = "Installed limine.conf is missing or invalid.";
                 return false;
@@ -1010,30 +1010,8 @@ namespace ZonderqOS.Storage
 
         public static string BuildDefaultLimineConfig(IReadOnlyList<DualBootEntry> dualBootEntries = null)
         {
-            string baseConfig =
-                "# Cosmos Gen3 / Limine v10 A/B dual-slot boot configuration.\n" +
-                "timeout: 5\n" +
-                "default_entry: 1\n" +
-                "remember_last_entry: no\n\n" +
-                "/ZonderqOS Slot A\n" +
-                "    protocol: limine\n" +
-                "    resolution: 1366x768x32\n" +
-                "    path: fslabel(ZONDERQDATA):/boot/slot_a/ZonderqOS.elf\n\n" +
-                "/ZonderqOS Slot B\n" +
-                "    protocol: limine\n" +
-                "    resolution: 1366x768x32\n" +
-                "    path: fslabel(ZONDERQDATA):/boot/slot_b/ZonderqOS.elf\n\n" +
-                "/ZonderqOS Recovery ISO\n" +
-                "    protocol: limine\n" +
-                "    resolution: 1366x768x32\n" +
-                "    path: boot():/boot/ZonderqOS.elf\n";
-
             string dualSection = DualBootManager.FormatLimineDualBootSection(dualBootEntries);
-            if (!string.IsNullOrEmpty(dualSection))
-            {
-                baseConfig += "\n" + dualSection;
-            }
-            return baseConfig;
+            return LimineConfigText.Build("A", null, dualSection);
         }
 
         public static string BuildInitialBootStateConfig(bool simulateNvramFail = false, bool simulateMissingBootOrder = false)

@@ -231,6 +231,10 @@ namespace ZonderqOS.SystemCore.Updates
                 // Recover limine.conf / dualboot_entries.cfg if a previous write crashed mid-flight.
                 RecoverBootConfigsAfterCrash();
 
+                // Installs made before the single-entry menu list one Limine entry per
+                // slot; rewrite them once so the boot menu shows just "ZonderqOS".
+                MigrateLimineMenu();
+
                 // Check pending confirmation and watchdog boot attempts
                 CheckWatchdogFailover();
 
@@ -243,7 +247,7 @@ namespace ZonderqOS.SystemCore.Updates
                 KernelBuildInfo.RunningSlotPath = runningSlot == SlotB ? SlotBPath : SlotAPath;
 
                 // EFI BootGuard selects the probation slot by rewriting
-                // default_entry in limine.conf for this one boot. Put the safe
+                // ${ZQ_SLOT} in limine.conf for this one boot. Put the safe
                 // (fallback) default back so a boot without BootGuard can
                 // never land on an unconfirmed kernel.
                 if (PrebootGuardEnabled && !string.IsNullOrEmpty(PendingSlot))
@@ -992,7 +996,7 @@ namespace ZonderqOS.SystemCore.Updates
                 SaveBootState();
 
                 SystemLogger.Log(SystemLogLevel.Info, "BOOTSLOT",
-                    $"Activated slot {targetSlot}. Limine default_entry updated. Restart required.");
+                    $"Activated slot {targetSlot}. Limine boot slot updated. Restart required.");
                 return true;
             }
             catch (Exception ex)
@@ -1130,8 +1134,9 @@ namespace ZonderqOS.SystemCore.Updates
         }
 
         /// <summary>
-        /// Writes Limine configuration files pointing default_entry to the active slot.
-        /// Slot A = entry 1, Slot B = entry 2, Fallback ISO = entry 3.
+        /// Writes the Limine menu (see LimineConfigText): one ZonderqOS entry whose
+        /// ${ZQ_SLOT} macro names the active slot, or the fallback slot during a
+        /// BootGuard probation (BootGuard flips it for that one boot).
         /// </summary>
         public static void SyncLimineConfig()
         {
@@ -1142,37 +1147,12 @@ namespace ZonderqOS.SystemCore.Updates
                 // BootGuard requests the pending slot via one-shot UEFI variable.
                 string safeSlot = (PrebootGuardEnabled && !string.IsNullOrEmpty(PendingSlot))
                     ? FallbackSlot : ActiveSlot;
-                int defaultEntry = safeSlot == SlotB ? 2 : 1;
 
-                var sb = new System.Text.StringBuilder();
-                sb.AppendLine("# Cosmos Gen3 / Limine v10 A/B dual-slot boot configuration.");
-                sb.AppendLine("timeout: 5");
-                sb.AppendLine("default_entry: " + defaultEntry);
-                sb.AppendLine("remember_last_entry: no");
-                sb.AppendLine();
-                sb.AppendLine("/ZonderqOS Slot A");
-                sb.AppendLine("    protocol: limine");
-                sb.AppendLine("    resolution: 1366x768x32");
-                sb.AppendLine("    path: fslabel(ZONDERQDATA):/boot/slot_a/ZonderqOS.elf");
-                sb.AppendLine();
-                sb.AppendLine("/ZonderqOS Slot B");
-                sb.AppendLine("    protocol: limine");
-                sb.AppendLine("    resolution: 1366x768x32");
-                sb.AppendLine("    path: fslabel(ZONDERQDATA):/boot/slot_b/ZonderqOS.elf");
-                sb.AppendLine();
-                sb.AppendLine("/ZonderqOS Recovery ISO");
-                sb.AppendLine("    protocol: limine");
-                sb.AppendLine("    resolution: 1366x768x32");
-                sb.AppendLine("    path: boot():/boot/ZonderqOS.elf");
-
+                string otherSlot = safeSlot == SlotB ? SlotA : SlotB;
+                SlotHealth otherHealth = otherSlot == SlotB ? SlotBStatus : SlotAStatus;
+                string previous = otherHealth == SlotHealth.Healthy ? otherSlot : null;
                 string dualSection = FormatPersistedDualBootSection("/boot/dualboot_entries.cfg");
-                if (!string.IsNullOrEmpty(dualSection))
-                {
-                    sb.AppendLine();
-                    sb.Append(dualSection);
-                }
-
-                string config = sb.ToString();
+                string config = LimineConfigText.Build(safeSlot, previous, dualSection);
 
                 if (!Directory.Exists("/boot"))
                     Directory.CreateDirectory("/boot");
@@ -1187,6 +1167,27 @@ namespace ZonderqOS.SystemCore.Updates
             {
                 SystemLogger.Log(SystemLogLevel.Error, "BOOTSLOT", "SyncLimineConfig error: " + ex.Message);
                 throw;
+            }
+        }
+
+        private static void MigrateLimineMenu()
+        {
+            try
+            {
+                string path = "/boot/limine/limine.conf";
+                if (!File.Exists(path))
+                    return;
+                string text = File.ReadAllText(path);
+                if (LimineConfigText.IsCurrentFormat(text) ||
+                    text.IndexOf("/ZonderqOS Slot A", StringComparison.Ordinal) < 0)
+                    return;
+                SyncLimineConfig();
+                SystemLogger.Log(SystemLogLevel.Info, "BOOTSLOT",
+                    "Limine menu migrated to a single ZonderqOS entry (slot chosen automatically).");
+            }
+            catch (Exception ex)
+            {
+                SystemLogger.Log(SystemLogLevel.Warning, "BOOTSLOT", "Limine menu migration failed: " + ex.Message);
             }
         }
 

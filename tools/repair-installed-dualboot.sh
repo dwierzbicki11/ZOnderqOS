@@ -29,7 +29,7 @@ Required:
   --data-mount <dir>       Mount point of ZONDERQDATA partition (e.g. /mnt/zonderqdata)
 
 Optional:
-  --kernel-elf <file>      New ZonderqOS.elf to deploy to active slot (/boot/slot_a/ZonderqOS.elf)
+  --kernel-elf <file>      New ZonderqOS.elf to deploy to the active slot (ACTIVE_SLOT in boot_state.cfg)
   --bootguard-efi <file>   Updated bootguard.efi to deploy to /EFI/zonderq/BOOTX64.EFI
   --limine-efi <file>      Updated LIMINE.EFI to deploy to /EFI/zonderq/LIMINE.EFI
   --overwrite-bootx64      Explicit consent to update /EFI/BOOT/BOOTX64.EFI (only after verifying BOOTX64_PREV.EFI)
@@ -110,22 +110,41 @@ add_efi_if_exists "/EFI/ubuntu/grubx64.efi" "Ubuntu Linux (GRUB UEFI)" "Chainloa
 add_efi_if_exists "/EFI/debian/grubx64.efi" "Debian GNU/Linux (GRUB UEFI)" "Chainload Debian GNU/Linux via UEFI GRUB"
 add_efi_if_exists "/EFI/BOOT/BOOTX64_PREV.EFI" "Previous UEFI OS (Fallback Bootloader)" "Chainload backed-up pre-existing /EFI/BOOT/BOOTX64_PREV.EFI"
 
-LIMINE_CONF="# Cosmos Gen3 / Limine v10 A/B dual-slot boot configuration.
+# The slot ZonderqOS boots comes from boot_state.cfg (ACTIVE_SLOT); --kernel-elf goes there.
+BOOT_STATE="${DATA_MOUNT}/boot/boot_state.cfg"
+ACTIVE_SLOT="A"
+if [[ -f "$BOOT_STATE" ]]; then
+    v="$(sed -n 's/^ACTIVE_SLOT=\([AB]\)\r\{0,1\}$/\1/p' "$BOOT_STATE" | head -n1)"
+    [[ -n "$v" ]] && ACTIVE_SLOT="$v"
+fi
+if [[ "$ACTIVE_SLOT" == "B" ]]; then SLOT_LETTER=b; OTHER_SLOT=A; OTHER_LETTER=a; else SLOT_LETTER=a; OTHER_SLOT=B; OTHER_LETTER=b; fi
+PREVIOUS_ENTRY=""
+if [[ -f "$BOOT_STATE" ]] && grep -qiE "^SLOT_${OTHER_SLOT}_STATUS=healthy" "$BOOT_STATE" \
+   && [[ -f "${DATA_MOUNT}/boot/slot_${OTHER_LETTER}/ZonderqOS.elf" ]]; then
+    PREVIOUS_ENTRY="//ZonderqOS (previous version)
+    protocol: limine
+    resolution: 1366x768x32
+    path: fslabel(ZONDERQDATA):/boot/slot_${OTHER_LETTER}/ZonderqOS.elf
+"
+fi
+
+# Same layout as source/Core/Updates/LimineConfigText.cs: one ZonderqOS entry; the slot is
+# the \${ZQ_SLOT} macro (EFI BootGuard flips it for a trial boot of a new version).
+LIMINE_CONF="# ZonderqOS boot menu. \${ZQ_SLOT} is the A/B slot ZonderqOS boots;
+# the system and EFI BootGuard set it, do not edit by hand.
+\${ZQ_SLOT}=${SLOT_LETTER}
 timeout: 5
 default_entry: 1
 remember_last_entry: no
 
-/ZonderqOS Slot A
+/ZonderqOS
     protocol: limine
     resolution: 1366x768x32
-    path: fslabel(ZONDERQDATA):/boot/slot_a/ZonderqOS.elf
+    path: fslabel(ZONDERQDATA):/boot/slot_\${ZQ_SLOT}/ZonderqOS.elf
 
-/ZonderqOS Slot B
-    protocol: limine
-    resolution: 1366x768x32
-    path: fslabel(ZONDERQDATA):/boot/slot_b/ZonderqOS.elf
-
-/ZonderqOS Recovery ISO
+/Advanced options
+    comment: Previous ZonderqOS version and recovery
+${PREVIOUS_ENTRY}//ZonderqOS Recovery
     protocol: limine
     resolution: 1366x768x32
     path: boot():/boot/ZonderqOS.elf
@@ -157,13 +176,13 @@ atomic_write "${DATA_MOUNT}/boot/limine.conf" "$LIMINE_CONF"
 atomic_write "${DATA_MOUNT}/limine.conf" "$LIMINE_CONF"
 
 if [[ -n "$KERNEL_ELF" && -f "$KERNEL_ELF" ]]; then
-    mkdir -p "${DATA_MOUNT}/boot/slot_a"
-    cp -f "$KERNEL_ELF" "${DATA_MOUNT}/boot/slot_a/ZonderqOS.elf.tmp"
-    mv -f "${DATA_MOUNT}/boot/slot_a/ZonderqOS.elf.tmp" "${DATA_MOUNT}/boot/slot_a/ZonderqOS.elf"
+    mkdir -p "${DATA_MOUNT}/boot/slot_${SLOT_LETTER}"
+    cp -f "$KERNEL_ELF" "${DATA_MOUNT}/boot/slot_${SLOT_LETTER}/ZonderqOS.elf.tmp"
+    mv -f "${DATA_MOUNT}/boot/slot_${SLOT_LETTER}/ZonderqOS.elf.tmp" "${DATA_MOUNT}/boot/slot_${SLOT_LETTER}/ZonderqOS.elf"
     cp -f "$KERNEL_ELF" "${DATA_MOUNT}/boot/ZonderqOS.elf.tmp"
     mv -f "${DATA_MOUNT}/boot/ZonderqOS.elf.tmp" "${DATA_MOUNT}/boot/ZonderqOS.elf"
-    sha256sum "$KERNEL_ELF" | awk '{print $1}' > "${DATA_MOUNT}/boot/slot_a/kernel.sha256"
-    echo "[OK] Updated ZonderqOS Slot A kernel ELF and SHA-256."
+    sha256sum "$KERNEL_ELF" | awk '{print $1}' > "${DATA_MOUNT}/boot/slot_${SLOT_LETTER}/kernel.sha256"
+    echo "[OK] Updated the ZonderqOS kernel ELF and SHA-256 in the active slot ${ACTIVE_SLOT}."
 fi
 
 if [[ -n "$BOOTGUARD_EFI" && -f "$BOOTGUARD_EFI" ]]; then

@@ -1319,11 +1319,9 @@ namespace ZonderqOS.Storage
         public static bool WriteLimineConfigsAtomically(string rootPrefix, string limineConfigText, out string error)
         {
             error = string.Empty;
-            if (string.IsNullOrWhiteSpace(limineConfigText) ||
-                limineConfigText.IndexOf("/ZonderqOS Slot A", StringComparison.Ordinal) < 0 ||
-                limineConfigText.IndexOf("fslabel(ZONDERQDATA):/boot/slot_a/ZonderqOS.elf", StringComparison.Ordinal) < 0)
+            if (!global::ZonderqOS.SystemCore.Updates.LimineConfigText.IsBootableInstallConfig(limineConfigText))
             {
-                error = "Refusing to write invalid limine.conf (missing required ZonderqOS Slot A entry).";
+                error = "Refusing to write invalid limine.conf (missing the ZonderqOS boot entry).";
                 return false;
             }
 

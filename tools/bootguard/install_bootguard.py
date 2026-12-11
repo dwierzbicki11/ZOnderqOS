@@ -81,6 +81,13 @@ def validate_limine_configuration(esp: Path, data: Path):
     if any(cfg != configs[0] for cfg in configs):
         raise ValueError("Inconsistent ZONDERQDATA Limine configuration copies")
     cfg = configs[0]
+    if re.search(r"(?m)^\$\{ZQ_SLOT\}=[ab]$", cfg):
+        # Single-entry menu (LimineConfigText.cs): BootGuard flips the ${ZQ_SLOT} letter.
+        required = ["/ZonderqOS\n", "remember_last_entry: no", "default_entry: 1",
+                    "path: fslabel(ZONDERQDATA):/boot/slot_${ZQ_SLOT}/ZonderqOS.elf"]
+        if any(tag not in cfg for tag in required):
+            raise ValueError("Limine configuration lacks the ZonderqOS ${ZQ_SLOT} entry")
+        return
     required = [
         "/ZonderqOS Slot A", "/ZonderqOS Slot B",
         "remember_last_entry: no",

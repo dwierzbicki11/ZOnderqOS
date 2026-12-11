@@ -46,8 +46,8 @@ namespace ZonderqOS.Commands
                 CommandIO.WriteLine(UpdateManager.SourceMode == UpdateSourceMode.UsbOffline
                     ? "Scanning USB devices and /updates..."
                     : UpdateManager.SourceMode == UpdateSourceMode.CloudOnly
-                        ? "Checking " + UpdateManager.CloudServerUrl + " ..."
-                        : "Scanning USB devices and /updates, then " + UpdateManager.CloudServerUrl + " ...");
+                        ? "Checking " + UpdateManager.OtaSourceDescription + " ..."
+                        : "Scanning USB devices and /updates, then " + UpdateManager.OtaSourceDescription + " ...");
 
                 UpdatePackageInfo pkg;
                 string msg;
@@ -280,6 +280,60 @@ namespace ZonderqOS.Commands
                 return;
             }
 
+            if (subcmd == "channel")
+            {
+                if (args.Length < 3)
+                {
+                    CommandIO.WriteLine("Update channel: " + UpdateManager.Channel.ToString().ToLowerInvariant());
+                    CommandIO.WriteLine("Usage: zupdate channel <stable|lts|beta|testing>  (beta and testing include pre-releases)");
+                    CommandIO.LastCommandSuccess = true;
+                    return;
+                }
+                if (!RequireRootPrivilege(subcmd, "Root permissions are required to change the update channel."))
+                    return;
+                string ch = args[2].Trim().ToLowerInvariant();
+                UpdateChannel next;
+                if (ch == "stable") next = UpdateChannel.Stable;
+                else if (ch == "lts") next = UpdateChannel.Lts;
+                else if (ch == "beta") next = UpdateChannel.Beta;
+                else if (ch == "testing") next = UpdateChannel.Testing;
+                else
+                {
+                    WriteMessage.WriteError("Unknown channel '" + args[2] + "'. Use stable, lts, beta or testing.", "UPDATE");
+                    CommandIO.LastCommandSuccess = false;
+                    return;
+                }
+                UpdateManager.SetChannel(next);
+                WriteMessage.WriteOK("Update channel set to: " + ch, "UPDATE");
+                CommandIO.LastCommandSuccess = true;
+                return;
+            }
+
+            if (subcmd == "auto")
+            {
+                // Runs the same background check the desktop starts by itself, and waits for it.
+                UpdateManager.MaybeStartOnlineCheck(true);
+                long freq = System.Diagnostics.Stopwatch.Frequency > 0 ? System.Diagnostics.Stopwatch.Frequency : 1000000;
+                long start = System.Diagnostics.Stopwatch.GetTimestamp();
+                while (UpdateManager.IsOnlineCheckRunning &&
+                       System.Diagnostics.Stopwatch.GetTimestamp() - start < 300 * freq)
+                    System.Threading.Thread.Sleep(200);
+                CommandIO.WriteLine("Automatic online check: " + UpdateManager.LastOnlineCheckResult);
+                UpdatePackageInfo found = UpdateManager.AvailablePackage;
+                if (UpdateManager.Status == UpdateStatus.Available && found != null)
+                {
+                    CommandIO.WriteLine("Update available: " + found.Version + " (build " + found.BuildNumber + ") from " +
+                                        (found.IsRemotePendingDownload ? found.RemoteBaseUrl : "USB"));
+                    CommandIO.LastCommandSuccess = true;
+                }
+                else
+                {
+                    CommandIO.WriteLine("No update offered (status " + UpdateManager.Status + ").");
+                    CommandIO.LastCommandSuccess = false;
+                }
+                return;
+            }
+
             if (subcmd == "set-url")
             {
                 if (!RequireRootPrivilege(subcmd, "Root permissions are required to change OTA server URL."))
@@ -306,7 +360,10 @@ namespace ZonderqOS.Commands
             {
                 if (!RequireRootPrivilege(subcmd, "Root permissions are required to download OTA updates."))
                     return;
-                CommandIO.WriteLine("Downloading verified OTA update from " + UpdateManager.CloudServerUrl + "...");
+                UpdatePackageInfo dlPkg = UpdateManager.AvailablePackage;
+                CommandIO.WriteLine("Downloading verified OTA update from " +
+                    (dlPkg != null && dlPkg.IsRemotePendingDownload && !string.IsNullOrEmpty(dlPkg.RemoteBaseUrl)
+                        ? dlPkg.RemoteBaseUrl : UpdateManager.OtaSourceDescription) + "...");
                 if (!UpdateManager.DownloadOnlinePackage(UpdateManager.AvailablePackage, (pct, status) =>
                 {
                     CommandIO.WriteLine(string.Format("  [{0,3}%] {1}", pct, status));
@@ -383,7 +440,7 @@ namespace ZonderqOS.Commands
             CommandIO.WriteLine("");
             CommandIO.WriteLine("  Last check:            " + UpdateManager.LastCheckTime);
             CommandIO.WriteLine("  Update source:         " + UpdateManager.SourceMode.ToString().ToUpperInvariant());
-            CommandIO.WriteLine("  OTA HTTPS URL:         " + UpdateManager.CloudServerUrl);
+            CommandIO.WriteLine("  OTA HTTPS URL:         " + UpdateManager.OtaSourceDescription);
             CommandIO.WriteLine("  Network status:        " + (OtaUpdateClient.IsNetworkReady() ? "ONLINE" : "OFFLINE"));
             CommandIO.WriteLine("  Restart required:      " + (UpdateManager.IsRebootRequired ? "YES (new kernel pending in slot " + BootSlotManager.ActiveSlot + ")" : "No"));
             CommandIO.WriteLine("  Restore point:         " + (UpdateManager.HasRollbackSnapshot() ? "Available (A/B snapshot)" : "None"));
@@ -424,6 +481,8 @@ namespace ZonderqOS.Commands
             CommandIO.WriteLine("  zupdate check [--force]        - Check USB / HTTPS OTA update packages");
             CommandIO.WriteLine("  zupdate ota-download           - Download & verify signed HTTPS OTA package");
             CommandIO.WriteLine("  zupdate source <usb|auto|cloud>- Set update source mode (root)");
+            CommandIO.WriteLine("  zupdate channel <name>         - stable|lts|beta|testing; beta/testing get pre-releases (root)");
+            CommandIO.WriteLine("  zupdate auto                   - Run the automatic online check now and wait for it");
             CommandIO.WriteLine("  zupdate set-url <https://...>  - Set HTTPS OTA release base URL (root)");
             CommandIO.WriteLine("  zupdate verify                 - Verify SHA-256 and package signature");
             CommandIO.WriteLine("  zupdate install                - Install to inactive slot safely");

@@ -301,6 +301,32 @@ static int find_default_entry_digit(const CHAR8 *data, UINTN length, UINTN *offs
     return matches == 1;
 }
 
+/*
+ * The single-entry menu (LimineConfigText.cs) boots
+ * fslabel(ZONDERQDATA):/boot/slot_${ZQ_SLOT}/ZonderqOS.elf and defines the
+ * macro on its own line, "${ZQ_SLOT}=a" or "=b". Finds that one letter.
+ */
+static int find_slot_macro_char(const CHAR8 *data, UINTN length, UINTN *offset) {
+    const char key[] = "${ZQ_SLOT}=";
+    UINTN start = 0;
+    int matches = 0;
+    while (start < length) {
+        UINTN end = start;
+        while (end < length && data[end] != '\n' && data[end] != '\r') end++;
+        UINTN k = 0;
+        while (key[k] && start + k < end && data[start + k] == (CHAR8)key[k]) k++;
+        if (key[k] == 0) {
+            UINTN v = start + k;
+            if (v + 1 != end || (data[v] != 'a' && data[v] != 'b')) return 0;
+            *offset = v;
+            matches++;
+        }
+        start = end;
+        while (start < length && (data[start] == '\n' || data[start] == '\r')) start++;
+    }
+    return matches == 1;
+}
+
 static int select_limine_default(EFI_FILE_HANDLE root, char slot) {
     static CHAR16 *configs[] = {
         L"\\boot\\limine\\limine.conf",
@@ -308,7 +334,6 @@ static int select_limine_default(EFI_FILE_HANDLE root, char slot) {
         L"\\limine.conf",
     };
     if (root == NULL || (slot != 'A' && slot != 'B')) return 0;
-    CHAR8 want = slot == 'A' ? '1' : '2';
     int updated = 0;
     for (UINTN i = 0; i < sizeof(configs) / sizeof(configs[0]); i++) {
         EFI_FILE_HANDLE file = NULL;
@@ -319,9 +344,15 @@ static int select_limine_default(EFI_FILE_HANDLE root, char slot) {
         UINTN length = sizeof(data);
         UINTN pos = 0;
         int ok = 0;
+        CHAR8 want = 0;
         status = uefi_call_wrapper(file->Read, 3, file, &length, data);
-        if (!EFI_ERROR(status) && length < STATE_LIMIT &&
-            find_default_entry_digit(data, length, &pos)) {
+        if (!EFI_ERROR(status) && length < STATE_LIMIT) {
+            if (find_slot_macro_char(data, length, &pos))
+                want = slot == 'A' ? 'a' : 'b';          /* single-entry menu */
+            else if (find_default_entry_digit(data, length, &pos))
+                want = slot == 'A' ? '1' : '2';          /* older per-slot menu */
+        }
+        if (want != 0) {
             if (data[pos] == want) {
                 ok = 1;
             } else {
@@ -480,7 +511,7 @@ EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *system_table) {
                     clear_one_shot();
                     Print(L"BootGuard: NVRAM/variable write rejected; Limine safe default\r\n");
                 } else if (!read_only && !select_limine_default(volume_root, chosen)) {
-                    Print(L"BootGuard: limine.conf default_entry not updated; Limine safe default\r\n");
+                    Print(L"BootGuard: limine.conf boot slot not updated; Limine safe default\r\n");
                 } else {
                     Print(L"BootGuard: choosing slot %c (attempts=%d)\r\n",
                           chosen, state.attempts);

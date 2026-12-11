@@ -106,6 +106,69 @@ namespace ZonderqOS.SystemCore.Updates
             };
         }
 
+        public const string GitHubReleasesApiUrl =
+            "https://api.github.com/repos/dwierzbicki11/ZOnderqOS/releases?per_page=10";
+        private const string GitHubDownloadPrefix =
+            "https://github.com/dwierzbicki11/ZOnderqOS/releases/download/";
+        private const long MaxReleaseListBytes = 1024L * 1024L;
+
+        /// <summary>
+        /// Finds the newest GitHub release, pre-releases included, that carries an
+        /// update.manifest, and returns its download folder. The API lists releases newest
+        /// first, so the first manifest link in the answer wins. What the folder holds is
+        /// still checked against the release key; this only chooses where to look.
+        /// </summary>
+        public static bool TryFindNewestGitHubRelease(HttpDownloadOptions baseOptions, out string baseUrl, out string error)
+        {
+            baseUrl = null;
+            error = string.Empty;
+            HttpDownloadOptions opts = CloneOptions(baseOptions, MaxReleaseListBytes);
+            HttpDownloadResult dl = HttpStreamClient.DownloadBytes(GitHubReleasesApiUrl, opts, out byte[] body);
+            if (!dl.Success || body == null || body.Length == 0)
+            {
+                error = "release list: " + dl.Error;
+                return false;
+            }
+            baseUrl = FindManifestFolder(Encoding.UTF8.GetString(body));
+            if (baseUrl == null)
+            {
+                error = "no release carries update.manifest";
+                return false;
+            }
+            return true;
+        }
+
+        /// <summary>The folder of the first "browser_download_url" ending in /update.manifest.</summary>
+        public static string FindManifestFolder(string json)
+        {
+            const string key = "\"browser_download_url\"";
+            const string file = "/update.manifest";
+            int at = 0;
+            while (json != null && (at = json.IndexOf(key, at, StringComparison.Ordinal)) >= 0)
+            {
+                at += key.Length;
+                int q = at;
+                while (q < json.Length && (json[q] == ' ' || json[q] == ':' || json[q] == '\t')) q++;
+                if (q >= json.Length || json[q] != '"')
+                    continue;
+                int end = json.IndexOf('"', q + 1);
+                if (end < 0)
+                    break;
+                string url = json.Substring(q + 1, end - q - 1);
+                at = end + 1;
+                if (url.EndsWith(file, StringComparison.Ordinal) &&
+                    url.StartsWith(GitHubDownloadPrefix, StringComparison.Ordinal) &&
+                    url.IndexOf('\\') < 0)
+                {
+                    string folder = url.Substring(0, url.Length - file.Length);
+                    if (folder.Length > GitHubDownloadPrefix.Length &&
+                        folder.IndexOf('/', GitHubDownloadPrefix.Length) < 0)
+                        return folder;
+                }
+            }
+            return null;
+        }
+
         public static bool CheckRemoteRelease(string baseUrl, string currentVersion, string currentBuild,
             bool forceRefresh, HttpDownloadOptions baseOptions,
             Func<byte[], byte[], bool> signatureVerifier, out OtaCheckResult result)

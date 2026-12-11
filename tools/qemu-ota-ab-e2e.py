@@ -373,7 +373,8 @@ def scenario_update(work, args):
     assert booted_slot(status) == "B", status
     assert slot_status(state2, "B") == "HEALTHY" and not state2.get("PENDING_SLOT"), state2
     limine = mread(img, DATA_START * 512, "/boot/limine/limine.conf").decode()
-    assert "default_entry: 2" in limine, "confirmed slot B is not the Limine default:\n" + limine
+    assert "${ZQ_SLOT}=b\n" in limine and "/ZonderqOS Slot" not in limine, \
+        "confirmed slot B is not what the single ZonderqOS entry boots:\n" + limine
     log("PASS update: BootGuard booted slot B, build %d confirmed HEALTHY" % args.build_b)
     return snapshot
 
@@ -500,6 +501,55 @@ def scenario_network(work, args):
     log("PASS network: update downloaded over HTTPS, installed to slot B, booted and confirmed HEALTHY")
 
 
+def scenario_github(work, args):
+    """The real path: a signed package published as a GitHub release, fetched over the internet."""
+    url = args.remote_url.rstrip("/")
+    if args.via_channel:
+        # No URL given: the automatic check must find the release itself (channel testing
+        # takes pre-releases), exactly as the desktop does in the background.
+        find = ("zupdate channel testing\n"
+                "zupdate auto > /var/log/g_auto.txt\n")
+    else:
+        find = f"zupdate set-url {url}\n"
+    script = ("net dhcp status > /var/log/g_net.txt\n" + find +
+              "zupdate check --force > /var/log/g_check.txt\n"
+              "zupdate download > /var/log/g_download.txt\n"
+              "zupdate apply > /var/log/g_apply.txt\n"
+              "zupdate status > /var/log/g_status_after.txt\n"
+              "echo DONE > /var/log/g_done.txt\n")
+    img = build_disk(work, args, args.kernel_a, None, script, dhcp=True)
+    serial = boot_and_run(work, img, "github-1", True, "g_done.txt", 2400, net=True)
+    names = ("net", "auto", "check", "download", "apply") if args.via_channel else ("net", "check", "download", "apply")
+    outputs = {n: read_log(img, f"g_{n}.txt") for n in names}
+    for n, text in outputs.items():
+        log(f"github {n}: " + text.strip().replace("\n", " | ")[:600])
+    assert read_log(img, "g_done.txt").strip(), "script did not finish:\n" + serial[-1500:]
+    if args.via_channel:
+        assert "Update available" in outputs["auto"] and url in outputs["auto"], \
+            "automatic check did not find the release:\n" + outputs["auto"] + "\n" + serial[-2500:]
+        assert url in outputs["check"], "check used another release:\n" + outputs["check"]
+    assert "Update installed" in outputs["apply"], "apply failed:\n" + outputs["apply"] + "\n" + serial[-2500:]
+    slot_b = mread(img, DATA_START * 512, "/boot/slot_b/ZonderqOS.elf")
+    assert hashlib.sha256(slot_b).hexdigest() == sha256(args.kernel_b), "slot B ELF differs from the published kernel"
+    state = boot_state(img)
+    assert state.get("PENDING_SLOT") == "B" and state.get("ACTIVE_SLOT") == "B", state
+    log("phase 1 OK: downloaded from GitHub, verified, slot B staged; state " + repr(state))
+
+    after = ("zupdate status > /var/log/g2_status.txt\n"
+             "echo DONE > /var/log/g2_done.txt\n")
+    (work / "seed" / "run2.sh").write_text(after)
+    mcopy(img, DATA_START * 512, work / "seed" / "run2.sh", "/var/log/run.sh")
+    serial2 = boot_and_run(work, img, "github-2", False, "g2_done.txt", 300, net=True)
+    status = read_log(img, "g2_status.txt")
+    state2 = boot_state(img)
+    log("status after reboot: " + status.strip().replace("\n", " | ")[:600])
+    assert "BootGuard: choosing slot B" in serial2, serial2[-1500:]
+    assert booted_slot(status) == "B", status
+    assert running_build(status) == args.build_b, "slot B selected but another kernel ran:\n" + status
+    assert slot_status(state2, "B") == "HEALTHY" and not state2.get("PENDING_SLOT"), state2
+    log("PASS github: update downloaded from the GitHub release, installed to slot B, booted and confirmed HEALTHY")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--kernel-a", type=Path, required=True)
@@ -507,11 +557,15 @@ def main():
     ap.add_argument("--build-a", type=int, required=True)
     ap.add_argument("--build-b", type=int, required=True)
     ap.add_argument("--version", default="1.0.2")
-    ap.add_argument("--private-key", type=Path, required=True)
-    ap.add_argument("--foreign-private-key", type=Path, required=True)
+    ap.add_argument("--private-key", type=Path, help="test signing key (not needed for --scenario github)")
+    ap.add_argument("--foreign-private-key", type=Path, help="a key the kernel must reject (not needed for github)")
+    ap.add_argument("--via-channel", action="store_true",
+                    help="--scenario github: find the release through channel testing, without set-url")
+    ap.add_argument("--remote-url", help="--scenario github: the release download URL, e.g. "
+                    "https://github.com/OWNER/REPO/releases/download/TAG (kernel-b: the published ELF)")
     ap.add_argument("--iso", type=Path, default=ROOT / "output-x64/ZonderqOS.iso")
     ap.add_argument("--bootguard", type=Path, default=ROOT / "tools/bootguard/build/bootguard.efi")
-    ap.add_argument("--scenario", choices=["all", "reject", "update", "rollback", "network"], default="all")
+    ap.add_argument("--scenario", choices=["all", "reject", "update", "rollback", "network", "github"], default="all")
     ap.add_argument("--test-ca-dir", type=Path, help="test CA for the network scenario (from --make-test-ca)")
     ap.add_argument("--keep", type=Path, help="keep work files (disk images, serial logs) here")
     if "--make-test-ca" in sys.argv:
@@ -522,8 +576,12 @@ def main():
     for tool in ("qemu-system-x86_64", "mcopy", "mtype", "mmd", "sfdisk", "mkfs.vfat", "xorriso", "openssl"):
         if shutil.which(tool) is None:
             raise SystemExit(f"missing tool: {tool}")
-    for path in (OVMF_CODE, OVMF_VARS, args.kernel_a, args.kernel_b, args.iso,
-                 args.private_key, args.foreign_private_key):
+    if args.scenario == "github" and not args.remote_url:
+        raise SystemExit("--scenario github needs --remote-url")
+    keys = () if args.scenario == "github" else (args.private_key, args.foreign_private_key)
+    for path in (OVMF_CODE, OVMF_VARS, args.kernel_a, args.kernel_b, args.iso) + keys:
+        if path is None:
+            raise SystemExit("--private-key and --foreign-private-key are required for this scenario")
         if not path.exists():
             raise SystemExit(f"missing input: {path}")
     if not args.bootguard.exists():
@@ -551,6 +609,9 @@ def main():
         if args.scenario == "network":
             (work / "network").mkdir(exist_ok=True)
             scenario_network(work / "network", args)
+        if args.scenario == "github":
+            (work / "github").mkdir(exist_ok=True)
+            scenario_github(work / "github", args)
         log("ALL SCENARIOS PASSED")
         return 0
     finally:

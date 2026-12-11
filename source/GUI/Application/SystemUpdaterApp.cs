@@ -55,6 +55,53 @@ namespace ZonderqOS.GUI.Apps
             UpdateManager.Initialize();
             BootSlotManager.Initialize();
             RefreshCachedState();
+
+            // Look for an update as soon as the app opens, without a click. The check runs
+            // on its own thread (USB first, then the release server when online).
+            if (!UpdateManager.IsRebootRequired && !UpdateManager.IsOnlineCheckRunning &&
+                !(UpdateManager.Status == UpdateStatus.Available && UpdateManager.AvailablePackage != null))
+                CheckUpdatesNow(false);
+        }
+
+        // Result of a check running on a worker thread (see StartCheckThread).
+        private volatile bool checkDone;
+        private bool checkFound;
+        private string checkMessage = string.Empty;
+        private bool checkThreadStarted;
+        private bool checkForce;
+
+        private void StartCheckThread(bool force)
+        {
+            checkDone = false;
+            checkThreadStarted = true;
+            try
+            {
+                var thread = new System.Threading.Thread(() =>
+                {
+                    bool found = false;
+                    string msg;
+                    try
+                    {
+                        found = UpdateManager.CheckForUpdates(force, out _, out msg);
+                    }
+                    catch (Exception ex)
+                    {
+                        msg = "Error checking for updates: " + ex.Message;
+                    }
+                    checkFound = found;
+                    checkMessage = msg ?? string.Empty;
+                    checkDone = true;
+                });
+                thread.IsBackground = true;
+                thread.Name = "update-check";
+                thread.Start();
+            }
+            catch (Exception ex)
+            {
+                checkFound = false;
+                checkMessage = "Could not start the update check: " + ex.Message;
+                checkDone = true;
+            }
         }
 
         private void RefreshCachedState()
@@ -224,6 +271,7 @@ namespace ZonderqOS.GUI.Apps
             UpdateManager.SetChannel(next);
             statusMessage = "Switched channel to: " + next.ToString().ToUpperInvariant();
             statusColor = AccentColor;
+            CheckUpdatesNow(false);
         }
 
         private void CycleSourceMode()
@@ -255,13 +303,15 @@ namespace ZonderqOS.GUI.Apps
 
             if (currentOp == UpdateOp.Checking)
             {
-                UpdatePackageInfo pkg;
-                string msg;
-                bool found = UpdateManager.CheckForUpdates(true, out pkg, out msg);
+                if (!checkThreadStarted)
+                    StartCheckThread(checkForce);
+                if (!checkDone)
+                    return;
+                checkThreadStarted = false;
                 isBusy = false;
                 currentOp = UpdateOp.None;
-                statusMessage = msg;
-                statusColor = found ? GreenColor : MutedColor;
+                statusMessage = checkMessage;
+                statusColor = checkFound ? GreenColor : MutedColor;
                 RefreshCachedState();
                 return;
             }
@@ -399,6 +449,8 @@ namespace ZonderqOS.GUI.Apps
                 return;
 
             isBusy = true;
+            checkForce = force;
+            checkThreadStarted = false;
             currentOp = UpdateOp.Checking;
             currentProgress = 100;
             currentStepText = UpdateManager.SourceMode == UpdateSourceMode.UsbOffline
@@ -519,9 +571,12 @@ namespace ZonderqOS.GUI.Apps
             }
             else if (UpdateManager.Status == UpdateStatus.Available && UpdateManager.AvailablePackage != null)
             {
-                title = "USB update available: " + UpdateManager.AvailablePackage.Version;
+                UpdatePackageInfo avail = UpdateManager.AvailablePackage;
+                title = (avail.IsRemotePendingDownload ? "Update available online: " : "USB update available: ") +
+                        avail.Version + " (build " + avail.BuildNumber + ")";
                 titleCol = AccentColor;
-                subtitle = UpdateManager.AvailablePackage.Title + " (" + UpdateManager.AvailablePackage.Severity + ")";
+                subtitle = avail.Title + " (" + avail.Severity + ")" +
+                           (avail.IsRemotePendingDownload ? " - click INSTALL to download and install" : string.Empty);
                 bannerBorder = AccentColor;
             }
             else if (!string.Equals(KernelBuildInfo.KernelVersion, UpdateManager.CurrentVersion, StringComparison.OrdinalIgnoreCase))

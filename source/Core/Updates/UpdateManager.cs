@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Threading;
 using ZonderqOS.Security;
+using ZonderqOS.SystemCore.Networking;
 
 namespace ZonderqOS.SystemCore.Updates
 {
@@ -266,6 +267,16 @@ namespace ZonderqOS.SystemCore.Updates
             {
                 Channel = newChannel;
                 ResetNotificationFlag();
+                // An online package found for the old channel is not this channel's;
+                // look again soon.
+                if (AvailablePackage != null && AvailablePackage.IsRemotePendingDownload &&
+                    Status == UpdateStatus.Available)
+                {
+                    AvailablePackage = null;
+                    pendingOtaCheck = null;
+                    Status = UpdateStatus.UpToDate;
+                }
+                lastOnlineCheckTicks = 0;
                 SaveConfig();
             }
             SecurityLogger.LogEvent("INFO", "Update channel changed to " + newChannel.ToString());
@@ -605,7 +616,25 @@ namespace ZonderqOS.SystemCore.Updates
             }
         }
 
+        /// <summary>Called by the desktop loop: USB discovery, then the automatic online check.</summary>
         public static void PollBackground()
+        {
+            PollUsbBackground();
+            MaybeStartOnlineCheck(false);
+            string onlineVersion = pendingOnlineNotifyVersion;
+            if (onlineVersion != null)
+            {
+                string onlineTitle = pendingOnlineNotifyTitle;
+                pendingOnlineNotifyVersion = null;
+                global::ZonderqOS.NotificationService.Post(
+                    global::ZonderqOS.NotificationKind.Info,
+                    "SYSTEM UPDATE",
+                    "Update available: " + onlineVersion,
+                    (onlineTitle ?? "ZonderqOS update") + ". Open Update Center to install it.");
+            }
+        }
+
+        private static void PollUsbBackground()
         {
             string notifyVersion = null;
             string notifyTitle = null;
@@ -619,7 +648,8 @@ namespace ZonderqOS.SystemCore.Updates
 
                 Initialize();
 
-                if (backgroundManifestScanCompleted || IsRebootRequired || Status == UpdateStatus.Installing || Status == UpdateStatus.Verifying)
+                if (backgroundManifestScanCompleted || IsRebootRequired || Status == UpdateStatus.Installing || Status == UpdateStatus.Verifying ||
+                    onlineCheckRunning || (AvailablePackage != null && AvailablePackage.IsRemotePendingDownload))
                     return;
 
                 long now = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -784,8 +814,9 @@ namespace ZonderqOS.SystemCore.Updates
             pendingOtaCheck = null;
 
             var opts = OtaUpdateClient.CreateDefaultOptions();
+            string baseUrl = ResolveOtaBaseUrl(opts);
             if (!OtaUpdateClient.CheckRemoteRelease(
-                    CloudServerUrl, KernelBuildInfo.KernelVersion, KernelBuildInfo.KernelBuild.ToString(),
+                    baseUrl, KernelBuildInfo.KernelVersion, KernelBuildInfo.KernelBuild.ToString(),
                     forceRefresh, opts, null, out OtaCheckResult check) || check == null || !check.Success)
             {
                 message = "OTA check failed: " + (check != null && !string.IsNullOrEmpty(check.Error) ? check.Error : "unknown error");
@@ -798,9 +829,18 @@ namespace ZonderqOS.SystemCore.Updates
                 return false;
             }
 
-            UpdateManifest m = check.Manifest;
             pendingOtaCheck = check;
-            remotePkg = new UpdatePackageInfo
+            remotePkg = BuildRemotePackage(check, baseUrl);
+            UpdateManifest m = check.Manifest;
+            message = "Verified online update available: " + m.Version + " (Build " + m.BuildNumber + ") - " + m.Title + " [ED25519 TRUSTED]";
+            SecurityLogger.LogEvent("INFO", "Verified OTA update discovered: " + m.Version + " build " + m.BuildNumber + " from " + baseUrl);
+            return true;
+        }
+
+        private static UpdatePackageInfo BuildRemotePackage(OtaCheckResult check, string baseUrl)
+        {
+            UpdateManifest m = check.Manifest;
+            return new UpdatePackageInfo
             {
                 Version = m.Version,
                 BuildNumber = m.BuildNumber,
@@ -818,12 +858,156 @@ namespace ZonderqOS.SystemCore.Updates
                 IsSigned = true,
                 IsSignatureValid = true,
                 IsRemotePendingDownload = true,
-                RemoteBaseUrl = CloudServerUrl
+                RemoteBaseUrl = baseUrl
             };
+        }
 
-            message = "Verified OTA update available: " + m.Version + " (Build " + m.BuildNumber + ") - " + m.Title + " [ED25519 TRUSTED]";
-            SecurityLogger.LogEvent("INFO", "Verified OTA update discovered: " + m.Version + " from " + CloudServerUrl);
-            return true;
+        /// <summary>
+        /// The release the device should look at. A URL set by the user (zupdate set-url)
+        /// is used as is. With the default GitHub source, Stable and LTS follow the latest
+        /// full release, while Beta and Testing also take pre-releases: the newest
+        /// release that carries a signed update.manifest.
+        /// </summary>
+        /// <summary>Where checks look, for messages (no network access).</summary>
+        public static string OtaSourceDescription
+        {
+            get
+            {
+                if (string.Equals(CloudServerUrl, OtaUpdateClient.DefaultGitHubOtaUrl, StringComparison.Ordinal) &&
+                    (Channel == UpdateChannel.Beta || Channel == UpdateChannel.Testing))
+                    return "the newest GitHub release incl. pre-releases (channel " + Channel.ToString().ToLowerInvariant() + ")";
+                return CloudServerUrl;
+            }
+        }
+
+        public static string ResolveOtaBaseUrl(HttpDownloadOptions opts)
+        {
+            string configured = CloudServerUrl;
+            if (!string.Equals(configured, OtaUpdateClient.DefaultGitHubOtaUrl, StringComparison.Ordinal))
+                return configured;
+            if (Channel != UpdateChannel.Beta && Channel != UpdateChannel.Testing)
+                return configured;
+            if (OtaUpdateClient.TryFindNewestGitHubRelease(opts, out string url, out string err))
+                return url;
+            SystemLogger.Log(SystemLogLevel.Warning, "UPDATE", "Pre-release lookup failed (" + err + "); using the latest release.");
+            return configured;
+        }
+
+        // ---- Automatic online check -------------------------------------------------
+        // Runs on its own thread so the desktop never waits for the network. Only the
+        // short publish step takes _lock.
+        private static volatile bool onlineCheckRunning;
+        private static long onlineNetworkSeenTicks;
+        private static long lastOnlineCheckTicks;
+        private static int onlineRecheckSeconds = OnlineFirstDelaySeconds;
+        private const int OnlineFirstDelaySeconds = 40;          // let DHCP and DNS settle
+        private const int OnlineIntervalSeconds = 6 * 3600;
+        private const int OnlineRetrySeconds = 20 * 60;
+        private static string pendingOnlineNotifyVersion;
+        private static string pendingOnlineNotifyTitle;
+
+        public static bool IsOnlineCheckRunning => onlineCheckRunning;
+        public static string LastOnlineCheckResult { get; private set; } = string.Empty;
+
+        /// <summary>Starts an online check in the background if one is due. Never blocks.</summary>
+        public static void MaybeStartOnlineCheck(bool now)
+        {
+            if (onlineCheckRunning || SourceMode == UpdateSourceMode.UsbOffline || IsRebootRequired)
+                return;
+            UpdateStatus st = Status;
+            if (st == UpdateStatus.Available || st == UpdateStatus.Checking || st == UpdateStatus.Downloading ||
+                st == UpdateStatus.Installing || st == UpdateStatus.Verifying)
+                return;
+            if (!OtaUpdateClient.IsNetworkReady())
+            {
+                onlineNetworkSeenTicks = 0;
+                return;
+            }
+            long t = System.Diagnostics.Stopwatch.GetTimestamp();
+            long freq = System.Diagnostics.Stopwatch.Frequency > 0 ? System.Diagnostics.Stopwatch.Frequency : 1000000;
+            if (!now)
+            {
+                if (onlineNetworkSeenTicks == 0)
+                {
+                    onlineNetworkSeenTicks = t;
+                    return;
+                }
+                if (t - onlineNetworkSeenTicks < OnlineFirstDelaySeconds * freq)
+                    return;
+                if (lastOnlineCheckTicks != 0 && t - lastOnlineCheckTicks < (long)onlineRecheckSeconds * freq)
+                    return;
+            }
+            lastOnlineCheckTicks = t;
+            onlineCheckRunning = true;
+            try
+            {
+                var thread = new Thread(RunOnlineCheck);
+                thread.IsBackground = true;
+                thread.Name = "ota-check";
+                thread.Start();
+            }
+            catch (Exception ex)
+            {
+                onlineCheckRunning = false;
+                SystemLogger.Log(SystemLogLevel.Warning, "UPDATE", "Could not start the online update check: " + ex.Message);
+            }
+        }
+
+        private static void RunOnlineCheck()
+        {
+            bool ok = false;
+            try
+            {
+                var opts = OtaUpdateClient.CreateDefaultOptions();
+                string baseUrl = ResolveOtaBaseUrl(opts);
+                ok = OtaUpdateClient.CheckRemoteRelease(baseUrl, KernelBuildInfo.KernelVersion,
+                         KernelBuildInfo.KernelBuild.ToString(), false, opts, null, out OtaCheckResult check) &&
+                     check != null && check.Success;
+                string when = DateTime.Now.ToString("yyyy-MM-dd HH:mm");
+                if (!ok)
+                {
+                    LastOnlineCheckResult = when + ": " + (check != null && !string.IsNullOrEmpty(check.Error) ? check.Error : "check failed");
+                    SystemLogger.Log(SystemLogLevel.Warning, "UPDATE", "Automatic online check failed: " + LastOnlineCheckResult);
+                    return;
+                }
+                if (!check.UpdateAvailable || check.Manifest == null)
+                {
+                    LastOnlineCheckResult = when + ": up to date (build " + KernelBuildInfo.KernelBuild + ")";
+                    return;
+                }
+                UpdateManifest m = check.Manifest;
+                LastOnlineCheckResult = when + ": " + m.Version + " build " + m.BuildNumber + " available";
+                lock (_lock)
+                {
+                    UpdateStatus st = Status;
+                    if (IsRebootRequired || st == UpdateStatus.Downloading || st == UpdateStatus.Installing ||
+                        st == UpdateStatus.Verifying || st == UpdateStatus.Checking ||
+                        (st == UpdateStatus.Available && AvailablePackage != null))
+                        return;
+                    pendingOtaCheck = check;
+                    AvailablePackage = BuildRemotePackage(check, baseUrl);
+                    Status = UpdateStatus.Available;
+                    LastCheckTime = when;
+                    if (!updateNotificationSent || !string.Equals(lastNotifiedVersion, m.Version + "/" + m.BuildNumber, StringComparison.Ordinal))
+                    {
+                        updateNotificationSent = true;
+                        lastNotifiedVersion = m.Version + "/" + m.BuildNumber;
+                        pendingOnlineNotifyTitle = m.Title;
+                        pendingOnlineNotifyVersion = m.Version + " (build " + m.BuildNumber + ")";
+                    }
+                }
+                SecurityLogger.LogEvent("INFO", "Automatic check found OTA update " + m.Version + " build " + m.BuildNumber + " at " + baseUrl);
+            }
+            catch (Exception ex)
+            {
+                LastOnlineCheckResult = "error: " + ex.Message;
+                SystemLogger.Log(SystemLogLevel.Warning, "UPDATE", "Automatic online check error: " + ex.Message);
+            }
+            finally
+            {
+                onlineRecheckSeconds = ok ? OnlineIntervalSeconds : OnlineRetrySeconds;
+                onlineCheckRunning = false;
+            }
         }
 
         private static bool TryLoadManifestFile(string path, out UpdatePackageInfo pkg)
