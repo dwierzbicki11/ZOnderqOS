@@ -100,7 +100,14 @@ namespace ZonderqOS.Web
             "font-family", "font", "text-align", "text-decoration", "text-decoration-line", "margin", "margin-top",
             "margin-bottom", "margin-left", "margin-right", "padding", "padding-left", "padding-top", "padding-bottom",
             "white-space", "list-style", "list-style-type", "width", "max-width", "position", "clip", "clip-path",
-            "left", "top", "opacity", "height", "overflow", "float", "clear", "flex-direction", "flex-flow"
+            "left", "top", "opacity", "height", "overflow", "float", "clear", "flex-direction", "flex-flow",
+            // flexbox and grid (see CssFlexData)
+            "flex", "flex-wrap", "flex-grow", "flex-shrink", "flex-basis", "order", "justify-content", "align-items", "align-self",
+            "align-content", "justify-items", "justify-self", "place-items", "place-content", "place-self", "gap", "row-gap",
+            "column-gap", "grid-gap", "grid-row-gap", "grid-column-gap", "grid-template-columns", "grid-template-rows",
+            "grid-template-areas", "grid-template", "grid-auto-flow", "grid-auto-rows", "grid-auto-columns", "grid-column",
+            "grid-row", "grid-area", "grid-column-start", "grid-column-end", "grid-row-start", "grid-row-end", "box-sizing",
+            "min-width", "min-height", "max-height", "padding-right"
         };
 
         public const int MaxRules = 20000;
