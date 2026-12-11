@@ -133,6 +133,17 @@ namespace ZonderqOS.GUI.Apps
         /// with short pauses. Logs the pause and the live heap (to the system log and,
         /// on x64, to the serial port for the QEMU memory test).
         /// </summary>
+        private static void SerialLine(string line)
+        {
+            try
+            {
+#if !ZONDERQ_ARCH_ARM64
+                global::ZonderqOS.Platform.X64.SerialMemoryTelemetry.WriteAscii(line + "\n");
+#endif
+            }
+            catch { }
+        }
+
         private static void CollectGarbage(string reason)
         {
             try
@@ -246,6 +257,8 @@ namespace ZonderqOS.GUI.Apps
                 string summary = WebFetcher.ImageSummary;
                 if (!string.IsNullOrEmpty(summary) && !loading && statusText.StartsWith("Done", StringComparison.Ordinal) && statusText.IndexOf("images", StringComparison.Ordinal) < 0)
                     statusText += ", " + summary;
+                if (!string.IsNullOrEmpty(summary))
+                    SerialLine("[WEB_IMAGES] " + summary + " | pool " + HttpConnectionPool.Describe());
                 CollectGarbage("images");
             }
             else if (!finished)
@@ -404,6 +417,7 @@ namespace ZonderqOS.GUI.Apps
                 string timing = WebFetcher.Sec(newPage.LoadMs + layoutMs) + ": " + newPage.LoadTiming + ", layout " + WebFetcher.Sec(layoutMs);
                 statusText += "  in " + timing;
                 SystemLogger.Log(SystemLogLevel.Info, "WEB", (newPage.Url?.ToString() ?? "?") + " " + FormatSize(newPage.Bytes) + " in " + timing);
+                SerialLine("[WEB_TIMING] " + (newPage.Url?.ToString() ?? "?") + " " + FormatSize(newPage.Bytes) + " in " + timing + " | pool " + HttpConnectionPool.Describe());
                 newPage.LoadMs = 0;
                 // A network load leaves megabytes of buffers behind: free them now.
                 CollectGarbage("load");

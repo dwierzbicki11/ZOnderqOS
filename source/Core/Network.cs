@@ -116,6 +116,7 @@ namespace ZonderqOS
         public static void FlushDnsCache()
         {
             DnsCache.Flush();
+            HttpConnectionPool.CloseAll();   // sockets from before the change are dead or point at the old network
         }
 
         public static void ResetStats()
@@ -406,6 +407,7 @@ namespace ZonderqOS
                     {
                         ZonderqDhcpClient.ClearActiveLeaseOnDisconnect();
                         DnsCache.Flush();
+                        HttpConnectionPool.CloseAll();   // sockets from before the change are dead or point at the old network
                         activeDns = "0.0.0.0";
                         lastStatusMessage = "Adapter '" + (adapterName ?? "active") + "' detached.";
                     }
@@ -451,6 +453,7 @@ namespace ZonderqOS
 
                     ZonderqDhcpClient.ClearActiveLeaseOnDisconnect();
                     DnsCache.Flush();
+                    HttpConnectionPool.CloseAll();   // sockets from before the change are dead or point at the old network
                     activeDns = "0.0.0.0";
                     userManuallyDisconnected = true;
                     RefreshDevicesLocked();
@@ -488,6 +491,7 @@ namespace ZonderqOS
 
             userManuallyDisconnected = false;
             DnsCache.Flush();
+            HttpConnectionPool.CloseAll();   // sockets from before the change are dead or point at the old network
             Refresh();
             if (activeDevice == null)
             {
@@ -683,6 +687,7 @@ namespace ZonderqOS
 
                     EnsureDnsConfiguredLocked(cfg.DefaultGateway?.ToString());
                     DnsCache.Flush();
+                    HttpConnectionPool.CloseAll();   // sockets from before the change are dead or point at the old network
                     RefreshDevicesLocked();
                     uint remSec = ZonderqDhcpClient.GetRemainingLeaseSeconds();
                     lastStatusMessage = "DHCP lease renewed: " + currentAddress + " (" + remSec + "s remaining)";
@@ -730,6 +735,7 @@ namespace ZonderqOS
                     string prevIp = currentAddress;
                     bool ok = ZonderqDhcpClient.TryReleaseLease(adapter, out string relErr);
                     DnsCache.Flush();
+                    HttpConnectionPool.CloseAll();   // sockets from before the change are dead or point at the old network
                     RefreshDevicesLocked();
                     if (!ok)
                     {
@@ -786,6 +792,7 @@ namespace ZonderqOS
 
                 EnsureDnsConfiguredLocked(cfg.DefaultGateway?.ToString());
                 DnsCache.Flush();
+                HttpConnectionPool.CloseAll();   // sockets from before the change are dead or point at the old network
                 RefreshDevicesLocked();
                 lastStatusMessage = "DHCP lease active: " + currentAddress;
                 if (logToConsole && activeDevice != null)
@@ -871,6 +878,7 @@ namespace ZonderqOS
 
                     ZonderqDhcpClient.ClearActiveLeaseOnDisconnect();
                     DnsCache.Flush();
+                    HttpConnectionPool.CloseAll();   // sockets from before the change are dead or point at the old network
 
                     CosmosAddress dnsAddr = ParseIpv4(dns);
                     if (dnsAddr != null)
@@ -2229,6 +2237,7 @@ namespace ZonderqOS
                 if (bootInitialized && previousLinkUp && !nowLinkUp)
                 {
                     DnsCache.Flush();
+                    HttpConnectionPool.CloseAll();   // sockets from before the change are dead or point at the old network
                     lastStatusMessage = "Link lost on '" + activeDevice.Name + "' (cable disconnected).";
                     try
                     {

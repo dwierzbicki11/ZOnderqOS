@@ -75,6 +75,7 @@ def main():
     ap.add_argument("--out", default=None, help="directory for screenshots (default: a temp dir)")
     ap.add_argument("--url", action="append", default=None)
     ap.add_argument("--resolution", default="1280x800")
+    ap.add_argument("--elf", default=None, help="kernel ELF to boot (default: output-x64/ZonderqOS.elf), e.g. a baseline build")
     ap.add_argument("--nic", default="e1000e", help="QEMU NIC model, e.g. rtl8139 for the Realtek C+ driver")
     ap.add_argument("--search", default="raspberry pi 4", help="typed into the start page's search form ('' to skip)")
     ap.add_argument("--page-wait", type=float, default=110.0, help="seconds to wait per page (TLS under TCG is slow)")
@@ -84,6 +85,8 @@ def main():
     args = ap.parse_args()
     urls = args.url or DEFAULT_URLS
 
+    if args.elf:
+        gui.ELF = Path(args.elf).resolve()
     if not gui.ELF.exists():
         sys.exit("missing output-x64/ZonderqOS.elf: run tools/build-cosmos-x64.sh first")
 
