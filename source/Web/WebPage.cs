@@ -1,5 +1,6 @@
 #nullable disable
 using System;
+using System.Collections.Generic;
 using System.Text;
 
 namespace ZonderqOS.Web
@@ -23,6 +24,32 @@ namespace ZonderqOS.Web
         private WebForms _forms;
         private WebLayout _layout;
         private int _layoutWidth = -1;
+        private bool _layoutStyled;
+        private List<CssStyleSheet> _sheets;
+
+        /// <summary>The page's style sheets in document order (set by the loader; inline &lt;style&gt; only until then).</summary>
+        public List<CssStyleSheet> StyleSheets
+        {
+            get
+            {
+                if (_sheets == null)
+                {
+                    _sheets = new List<CssStyleSheet>();
+                    foreach (HtmlStyleSource src in Document.StyleSources)
+                        if (src.Text != null)
+                            _sheets.Add(CssStyleSheet.Parse(src.Text));
+                }
+                return _sheets;
+            }
+            set
+            {
+                _sheets = value;
+                ReleaseLayout();
+            }
+        }
+
+        /// <summary>The page has style sheets or style attributes the reader view would ignore.</summary>
+        public bool HasStyles => Document.StyleSources.Count > 0;
 
         private WebPage(WebUrl url, HtmlDocument doc, string charset, long bytes, bool isError)
         {
@@ -38,12 +65,38 @@ namespace ZonderqOS.Web
         /// <summary>The page's forms and the state of their controls (kept across relayouts).</summary>
         public WebForms Forms => _forms ?? (_forms = WebForms.Build(Document));
 
-        public WebLayout GetLayout(int width, IWebTextMeasurer measurer)
+        /// <summary>Approximate memory this page holds: its document, current layout and own (not cached) style sheets.</summary>
+        public long EstimatedBytes => Document.EstimatedBytes + (_layout?.EstimatedBytes ?? 0) + 256 + SheetBytes() + Images.EstimatedBytes;
+
+        private long SheetBytes()
         {
-            if (_layout == null || _layoutWidth != width)
+            if (_sheets == null) return 0;
+            long total = 0;
+            foreach (CssStyleSheet sh in _sheets)
+                if (!sh.Shared) total += sh.EstimatedBytes;
+            return total;
+        }
+
+        /// <summary>The page's images, registered by its layouts and loaded in the background.</summary>
+        public WebImageSet Images { get; } = new WebImageSet();
+
+        /// <summary>Drops the cached layout (it is rebuilt on the next GetLayout), keeping the document.</summary>
+        public void ReleaseLayout()
+        {
+            _layout = null;
+            _layoutWidth = -1;
+        }
+
+        /// <summary>The layout for a width; <paramref name="styled"/> applies the page's style sheets (else the reader view).</summary>
+        public WebLayout GetLayout(int width, IWebTextMeasurer measurer, bool styled = true)
+        {
+            styled &= HasStyles;
+            if (_layout == null || _layoutWidth != width || _layoutStyled != styled)
             {
-                _layout = WebLayoutEngine.Build(Document, Url, width, measurer, Forms);
+                CssCascade css = styled ? new CssCascade(StyleSheets, width) : null;
+                _layout = WebLayoutEngine.Build(Document, Url, width, measurer, Forms, css, Images);
                 _layoutWidth = width;
+                _layoutStyled = styled;
             }
             return _layout;
         }
@@ -131,6 +184,7 @@ namespace ZonderqOS.Web
             "<li><b>Ctrl+L</b> or <b>F6</b> - edit the address</li>" +
             "<li><b>Alt+Left</b> / <b>Alt+Right</b> or <b>Backspace</b> - back / forward</li>" +
             "<li><b>F5</b> - reload, <b>Esc</b> - stop</li>" +
+            "<li><b>F7</b> - reader view (ignore the page's style) on or off</li>" +
             "<li><b>Up</b>, <b>Down</b>, <b>Page Up</b>, <b>Page Down</b>, <b>Space</b>, <b>Home</b>, <b>End</b> - scroll</li>" +
             "<li><b>Tab</b> - next form field, <b>Enter</b> in a field - send the form</li>" +
             "</ul>" +
@@ -146,9 +200,14 @@ namespace ZonderqOS.Web
             "<li>HTML text, headings, paragraphs, lists, quotes, tables, preformatted text</li>" +
             "<li>Links, history, anchors (#section)</li>" +
             "<li>Forms: text fields, check boxes, lists and buttons, sent with GET or POST</li>" +
+            "<li>CSS: colours, backgrounds, font sizes and weight, hidden elements, alignment, " +
+            "margins and column widths, from &lt;style&gt;, linked style sheets and style attributes " +
+            "(F7 switches to the reader view)</li>" +
+            "<li>Images: JPEG, PNG and GIF</li>" +
             "<li>UTF-8, ISO-8859-2 and Windows-1250 pages (Polish letters)</li></ul>" +
             "<h2>Not yet</h2>" +
-            "<ul><li>CSS styling and images</li><li>JavaScript (not planned)</li><li>Downloads and cookies</li></ul>" +
+            "<ul><li>WebP and SVG images, side-by-side columns (float, flexbox, grid) and web fonts</li>" +
+            "<li>JavaScript (not planned)</li><li>Downloads and cookies</li></ul>" +
             "<p><a href=\"about:home\">Back to the start page</a></p>" +
             "</body></html>";
     }

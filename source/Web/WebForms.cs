@@ -55,6 +55,8 @@ namespace ZonderqOS.Web
     {
         public WebUrl Url;
         public string PostBody;         // null for GET
+        /// <summary>A non-empty password field was sent: the request must not be kept or replayed.</summary>
+        public bool HasPassword;
     }
 
     /// <summary>
@@ -260,6 +262,7 @@ namespace ZonderqOS.Web
             if (form == null)
                 return null;
             var data = new StringBuilder();
+            bool hasPassword = false;
             foreach (WebControl c in form.Controls)
             {
                 if (c.Disabled || string.IsNullOrEmpty(c.Name))
@@ -270,6 +273,8 @@ namespace ZonderqOS.Web
                     case WebControlType.Text: case WebControlType.Password: case WebControlType.TextArea:
                     case WebControlType.Hidden:
                         value = c.Value ?? string.Empty;
+                        if (c.Type == WebControlType.Password && value.Length > 0)
+                            hasPassword = true;
                         break;
                     case WebControlType.Checkbox: case WebControlType.Radio:
                         if (!c.Checked) continue;
@@ -297,13 +302,13 @@ namespace ZonderqOS.Web
                 return null;
 
             if (form.IsPost)
-                return new WebSubmission { Url = action.WithoutFragment(), PostBody = data.ToString() };
+                return new WebSubmission { Url = action.WithoutFragment(), PostBody = data.ToString(), HasPassword = hasPassword };
 
             // GET: the form data replaces the action's query.
             string doc = action.WithoutFragment().ToString();
             int q = doc.IndexOf('?');
             if (q >= 0) doc = doc.Substring(0, q);
-            return WebUrl.TryParse(doc + "?" + data, out WebUrl target) ? new WebSubmission { Url = target } : null;
+            return WebUrl.TryParse(doc + "?" + data, out WebUrl target) ? new WebSubmission { Url = target, HasPassword = hasPassword } : null;
         }
     }
 }

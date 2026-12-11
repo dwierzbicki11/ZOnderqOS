@@ -30,6 +30,33 @@ namespace ZonderqOS.SystemCore.Networking
         public bool ComputeSha256 { get; set; } = true;
         /// <summary>When set, the time spent in each phase is added to it (over all redirect hops).</summary>
         public HttpTimings Timings { get; set; } = null;
+        /// <summary>
+        /// When set and cancelled, the download stops at its next step (before a redirect,
+        /// after DNS, connect, TLS and headers, and after every block of the body) and
+        /// returns Error = HttpCancellation.CancelledError. A read that is waiting for
+        /// data ends at the next data or at the timeout.
+        /// </summary>
+        public HttpCancellation Cancellation { get; set; } = null;
+    }
+
+    /// <summary>A cancel flag one thread sets and a download checks.</summary>
+    public sealed class HttpCancellation
+    {
+        public const string CancelledError = "Cancelled.";
+        private volatile bool _cancelled;
+        public bool IsCancelled => _cancelled;
+        public void Cancel() => _cancelled = true;
+
+        internal void ThrowIfCancelled()
+        {
+            if (_cancelled)
+                throw new HttpCancelledException();
+        }
+    }
+
+    internal sealed class HttpCancelledException : Exception
+    {
+        public HttpCancelledException() : base(HttpCancellation.CancelledError) { }
     }
 
     /// <summary>Milliseconds spent per phase of a download, summed over redirect hops.</summary>
@@ -174,9 +201,22 @@ namespace ZonderqOS.SystemCore.Networking
 
             int maxHops = Math.Max(0, Math.Min(opts.MaxRedirects, 10));
             string postBody = opts.PostBody;
+            HttpCancellation cancel = opts.Cancellation;
+            if (cancel != null)
+            {
+                // Every body read reports progress: check the flag there too.
+                Action<long, long> inner = onProgress;
+                onProgress = (got, total) =>
+                {
+                    cancel.ThrowIfCancelled();
+                    inner?.Invoke(got, total);
+                };
+            }
 
             for (int hop = 0; hop <= maxHops; hop++)
             {
+                if (cancel != null && cancel.IsCancelled)
+                    return new HttpDownloadResult { Success = false, Error = HttpCancellation.CancelledError };
                 // Reset sink between redirect hops in case anything wrote (redirects never write body).
                 HttpDownloadResult hopResult = ExecuteSingleHop(current, opts, postBody, maxBytes, sink, onProgress, out string redirectLocation);
                 if (hopResult.StatusCode != 307 && hopResult.StatusCode != 308)
@@ -239,6 +279,8 @@ namespace ZonderqOS.SystemCore.Networking
 
             int timeoutMs = Math.Max(1000, Math.Min(opts.TimeoutMs, 60000));
             if (tm != null) tm.DnsMs += Lap(ref t0);
+            if (opts.Cancellation != null && opts.Cancellation.IsCancelled)
+                return new HttpDownloadResult { Success = false, Error = HttpCancellation.CancelledError };
 
             TcpClient tcp = null;
             NetworkStream netStream = null;
@@ -251,6 +293,7 @@ namespace ZonderqOS.SystemCore.Networking
                 tcp = ConnectWithRetry(remoteIp, target.Port, timeoutMs);
                 netStream = tcp.GetStream();
                 if (tm != null) tm.ConnectMs += Lap(ref t0);
+                opts.Cancellation?.ThrowIfCancelled();
 
                 Stream ioStream = netStream;
                 if (target.IsHttps)
@@ -258,6 +301,7 @@ namespace ZonderqOS.SystemCore.Networking
                     tls = ManagedTlsConnection.Connect(netStream, target.Host, opts.ExtraTrustedRoot);
                     ioStream = tls.Stream;
                     if (tm != null) tm.TlsMs += Lap(ref t0);
+                    opts.Cancellation?.ThrowIfCancelled();
                 }
 
                 bool post = postBody != null;
@@ -282,6 +326,7 @@ namespace ZonderqOS.SystemCore.Networking
                     return new HttpDownloadResult { Success = false, Error = hdrErr };
                 }
                 if (tm != null) tm.WaitMs += Lap(ref t0);
+                opts.Cancellation?.ThrowIfCancelled();
 
                 if (statusCode == 301 || statusCode == 302 || statusCode == 303 ||
                     statusCode == 307 || statusCode == 308)
@@ -417,6 +462,10 @@ namespace ZonderqOS.SystemCore.Networking
                     Sha256Hex = shaHex,
                     ContentType = headers.TryGetValue("content-type", out string ct) ? ct : string.Empty
                 };
+            }
+            catch (HttpCancelledException)
+            {
+                return new HttpDownloadResult { Success = false, Error = HttpCancellation.CancelledError };
             }
             catch (Exception ex)
             {

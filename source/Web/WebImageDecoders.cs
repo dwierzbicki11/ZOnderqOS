@@ -1,0 +1,922 @@
+// ZonderqOS Web - image decoding: JPEG (baseline and progressive) and GIF (first frame)
+// in plain managed code, format sniffing, header sizes and scaling. PNG decoding comes
+// from the platform (WebImageCodec.DecodePng), which on ZonderqOS is Cosmos' decoder.
+using System;
+
+namespace ZonderqOS.Web
+{
+    public enum WebImageFormat { Unknown, Jpeg, Png, Gif, WebP, Svg, Bmp }
+
+    /// <summary>Decoded pixels: 0xAARRGGBB, row by row.</summary>
+    public sealed class WebBitmap
+    {
+        public int Width;
+        public int Height;
+        public int[] Pixels;
+    }
+
+    public static class WebImageCodec
+    {
+        /// <summary>Images larger than this (in pixels, before scaling) are not decoded.</summary>
+        public const int MaxDecodePixels = 3 * 1024 * 1024;
+
+        /// <summary>The platform's PNG decoder (null: PNG images are not shown).</summary>
+        public static Func<byte[], WebBitmap> DecodePng;
+
+        public static WebImageFormat Sniff(byte[] d)
+        {
+            if (d == null || d.Length < 12) return WebImageFormat.Unknown;
+            if (d[0] == 0xFF && d[1] == 0xD8 && d[2] == 0xFF) return WebImageFormat.Jpeg;
+            if (d[0] == 0x89 && d[1] == (byte)'P' && d[2] == (byte)'N' && d[3] == (byte)'G') return WebImageFormat.Png;
+            if (d[0] == (byte)'G' && d[1] == (byte)'I' && d[2] == (byte)'F' && d[3] == (byte)'8') return WebImageFormat.Gif;
+            if (d[0] == (byte)'R' && d[1] == (byte)'I' && d[2] == (byte)'F' && d[3] == (byte)'F' &&
+                d[8] == (byte)'W' && d[9] == (byte)'E' && d[10] == (byte)'B' && d[11] == (byte)'P') return WebImageFormat.WebP;
+            if (d[0] == (byte)'B' && d[1] == (byte)'M') return WebImageFormat.Bmp;
+            for (int i = 0; i < Math.Min(d.Length, 256); i++)
+            {
+                if (d[i] != (byte)'<') continue;
+                if (i + 4 <= d.Length && (d[i + 1] == (byte)'s' || d[i + 1] == (byte)'?' || d[i + 1] == (byte)'!'))
+                    return WebImageFormat.Svg;
+                break;
+            }
+            return WebImageFormat.Unknown;
+        }
+
+        /// <summary>The size stored in the file's header, read without decoding.</summary>
+        public static bool ReadSize(byte[] d, out int width, out int height)
+        {
+            width = height = 0;
+            switch (Sniff(d))
+            {
+                case WebImageFormat.Jpeg:
+                    return WebJpeg.ReadSize(d, out width, out height);
+                case WebImageFormat.Png:
+                    if (d.Length < 24) return false;
+                    width = (d[16] << 24) | (d[17] << 16) | (d[18] << 8) | d[19];
+                    height = (d[20] << 24) | (d[21] << 16) | (d[22] << 8) | d[23];
+                    return width > 0 && height > 0;
+                case WebImageFormat.Gif:
+                    width = d[6] | (d[7] << 8);
+                    height = d[8] | (d[9] << 8);
+                    return width > 0 && height > 0;
+                default:
+                    return false;
+            }
+        }
+
+        /// <summary>
+        /// Decodes a JPEG, PNG or GIF. Null when the format is not supported, the image is
+        /// larger than MaxDecodePixels, or the data is broken beyond use.
+        /// </summary>
+        public static WebBitmap Decode(byte[] data)
+        {
+            if (!ReadSize(data, out int w, out int h) || (long)w * h > MaxDecodePixels)
+                return null;
+            try
+            {
+                switch (Sniff(data))
+                {
+                    case WebImageFormat.Jpeg: return WebJpeg.Decode(data);
+                    case WebImageFormat.Gif: return WebGif.Decode(data);
+                    case WebImageFormat.Png: return DecodePng?.Invoke(data);
+                    default: return null;
+                }
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+        }
+
+        /// <summary>
+        /// Scales to width x height (area average when shrinking, nearest pixel when
+        /// growing) and lays transparent pixels over the background colour.
+        /// </summary>
+        public static int[] Scale(WebBitmap src, int width, int height, uint background)
+        {
+            var dst = new int[width * height];
+            int sw = src.Width, sh = src.Height;
+            int[] sp = src.Pixels;
+            uint br = (background >> 16) & 0xFF, bgc = (background >> 8) & 0xFF, bb = background & 0xFF;
+            for (int y = 0; y < height; y++)
+            {
+                int y0 = (int)((long)y * sh / height);
+                int y1 = Math.Max(y0 + 1, (int)((long)(y + 1) * sh / height));
+                for (int x = 0; x < width; x++)
+                {
+                    int x0 = (int)((long)x * sw / width);
+                    int x1 = Math.Max(x0 + 1, (int)((long)(x + 1) * sw / width));
+                    uint a = 0, r = 0, g = 0, b = 0, n = 0;
+                    for (int yy = y0; yy < y1; yy++)
+                    {
+                        int row = yy * sw;
+                        for (int xx = x0; xx < x1; xx++)
+                        {
+                            uint p = (uint)sp[row + xx];
+                            uint pa = p >> 24;
+                            a += pa;
+                            r += ((p >> 16) & 0xFF) * pa;
+                            g += ((p >> 8) & 0xFF) * pa;
+                            b += (p & 0xFF) * pa;
+                            n++;
+                        }
+                    }
+                    // Premultiplied average, then over the background.
+                    uint ca = a / n;
+                    uint cr = a == 0 ? 0 : r / a, cg = a == 0 ? 0 : g / a, cb = a == 0 ? 0 : b / a;
+                    cr = (cr * ca + br * (255 - ca)) / 255;
+                    cg = (cg * ca + bgc * (255 - ca)) / 255;
+                    cb = (cb * ca + bb * (255 - ca)) / 255;
+                    dst[y * width + x] = (int)(0xFF000000 | (cr << 16) | (cg << 8) | cb);
+                }
+            }
+            return dst;
+        }
+    }
+
+    /// <summary>JPEG decoder: baseline and progressive Huffman, 8-bit, 1, 3 or 4 components.</summary>
+    public static class WebJpeg
+    {
+        private static readonly byte[] ZigZag =
+        {
+            0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27, 20, 13, 6, 7, 14, 21, 28,
+            35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51, 58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63
+        };
+
+        private static readonly float[] IdctCos = BuildCos();
+
+        private static float[] BuildCos()
+        {
+            var t = new float[64];
+            for (int x = 0; x < 8; x++)
+                for (int u = 0; u < 8; u++)
+                    t[x * 8 + u] = (float)((u == 0 ? 1 / Math.Sqrt(2) : 1) * Math.Cos((2 * x + 1) * u * Math.PI / 16) / 2);
+            return t;
+        }
+
+        public static bool ReadSize(byte[] d, out int width, out int height)
+        {
+            width = height = 0;
+            if (d == null || d.Length < 4 || d[0] != 0xFF || d[1] != 0xD8)
+                return false;
+            int p = 2;
+            while (p + 4 <= d.Length)
+            {
+                if (d[p] != 0xFF) { p++; continue; }
+                int m = d[p + 1];
+                if (m == 0xFF) { p++; continue; }
+                if (m == 0xD8 || m == 0x01 || (m >= 0xD0 && m <= 0xD7)) { p += 2; continue; }
+                if (m == 0xD9 || m == 0xDA) return false;
+                int len = (d[p + 2] << 8) | d[p + 3];
+                if (len < 2) return false;
+                if (m >= 0xC0 && m <= 0xCF && m != 0xC4 && m != 0xC8 && m != 0xCC)
+                {
+                    if (p + 9 > d.Length) return false;
+                    height = (d[p + 5] << 8) | d[p + 6];
+                    width = (d[p + 7] << 8) | d[p + 8];
+                    return width > 0 && height > 0;
+                }
+                p += 2 + len;
+            }
+            return false;
+        }
+
+        public static WebBitmap Decode(byte[] data) => new Decoder(data).Run();
+
+        private sealed class Huffman
+        {
+            public readonly int[] MaxCode = new int[17];
+            public readonly int[] ValPtr = new int[17];
+            public readonly int[] MinCode = new int[17];
+            public byte[] Values;
+        }
+
+        private sealed class Component
+        {
+            public int Id, H, V, Tq;
+            public int BlocksPerLine, BlocksPerColumn, Stride, Rows;
+            public short[] Coef;
+            public int Pred;
+            public Huffman Dc, Ac;
+            public byte[] Plane;
+        }
+
+        private sealed class Decoder
+        {
+            private readonly byte[] _d;
+            private int _pos;
+            private int _bitsData, _bitsCount;
+            private readonly int[][] _quant = new int[4][];
+            private readonly Huffman[] _dc = new Huffman[4], _ac = new Huffman[4];
+            private Component[] _comps;
+            private int _width, _height, _hmax, _vmax, _mcusPerLine, _mcusPerColumn;
+            private bool _progressive;
+            private int _restart;
+            private bool _adobe;
+            private int _adobeTransform = -1;
+            // Scan state.
+            private int _ss, _se, _ah, _al, _eobrun, _acState, _acNext;
+
+            public Decoder(byte[] d) { _d = d; }
+
+            private int U16(int p) => (_d[p] << 8) | _d[p + 1];
+
+            public WebBitmap Run()
+            {
+                int p = 2, len = _d.Length;
+                bool any = false;
+                while (p + 1 < len)
+                {
+                    if (_d[p] != 0xFF) { p++; continue; }
+                    int m = _d[p + 1];
+                    p += 2;
+                    if (m == 0xFF) { p--; continue; }
+                    if (m == 0x00 || m == 0x01 || m == 0xD8 || (m >= 0xD0 && m <= 0xD7)) continue;
+                    if (m == 0xD9) break;
+                    if (p + 2 > len) break;
+                    int seg = U16(p);
+                    int end = Math.Min(len, p + seg);
+                    int q = p + 2;
+                    switch (m)
+                    {
+                        case 0xDB: ReadQuant(q, end); break;
+                        case 0xC4: ReadHuffman(q, end); break;
+                        case 0xDD: _restart = U16(q); break;
+                        case 0xEE:
+                            if (end - q >= 12 && _d[q] == 'A' && _d[q + 1] == 'd' && _d[q + 2] == 'o' && _d[q + 3] == 'b' && _d[q + 4] == 'e')
+                            {
+                                _adobe = true;
+                                _adobeTransform = _d[q + 11];
+                            }
+                            break;
+                        case 0xC0: case 0xC1: case 0xC2:
+                            if (_comps != null) return null; // one frame only
+                            if (!ReadFrame(q, m == 0xC2)) return null;
+                            break;
+                        case 0xDA:
+                            if (_comps == null) return null;
+                            _pos = ReadScanHeader(q);
+                            try { DecodeScan(); }
+                            catch (IndexOutOfRangeException) { return Output(); } // broken data: show what decoded
+                            catch (FormatException) { return Output(); }
+                            any = true;
+                            p = _pos;
+                            continue;
+                        default:
+                            if (m >= 0xC3 && m <= 0xCF) return null; // lossless, hierarchical or arithmetic
+                            break;
+                    }
+                    p += seg;
+                }
+                return any ? Output() : null;
+            }
+
+            private void ReadQuant(int q, int end)
+            {
+                while (q < end)
+                {
+                    int pq = _d[q] >> 4, tq = _d[q] & 3;
+                    q++;
+                    var t = new int[64];
+                    for (int j = 0; j < 64; j++)
+                    {
+                        if (pq == 0) t[ZigZag[j]] = _d[q++];
+                        else { t[ZigZag[j]] = U16(q); q += 2; }
+                    }
+                    _quant[tq] = t;
+                }
+            }
+
+            private void ReadHuffman(int q, int end)
+            {
+                while (q + 17 <= end)
+                {
+                    int tc = _d[q] >> 4, th = _d[q] & 3;
+                    q++;
+                    var h = new Huffman();
+                    int total = 0;
+                    var counts = new int[16];
+                    for (int i = 0; i < 16; i++) { counts[i] = _d[q + i]; total += counts[i]; }
+                    q += 16;
+                    if (total > 256 || q + total > end) throw new FormatException("bad DHT");
+                    h.Values = new byte[total];
+                    Array.Copy(_d, q, h.Values, 0, total);
+                    q += total;
+                    int code = 0, k = 0;
+                    for (int l = 1; l <= 16; l++)
+                    {
+                        h.ValPtr[l] = k;
+                        h.MinCode[l] = code;
+                        code += counts[l - 1];
+                        k += counts[l - 1];
+                        h.MaxCode[l] = counts[l - 1] > 0 ? code - 1 : -1;
+                        code <<= 1;
+                    }
+                    (tc == 0 ? _dc : _ac)[th] = h;
+                }
+            }
+
+            private bool ReadFrame(int q, bool progressive)
+            {
+                if (_d[q] != 8) return false;
+                _height = U16(q + 1);
+                _width = U16(q + 3);
+                int n = _d[q + 5];
+                if (_width <= 0 || _height <= 0 || (long)_width * _height > WebImageCodec.MaxDecodePixels) return false;
+                if (n != 1 && n != 3 && n != 4) return false;
+                _progressive = progressive;
+                _comps = new Component[n];
+                q += 6;
+                for (int i = 0; i < n; i++, q += 3)
+                {
+                    var c = new Component { Id = _d[q], H = _d[q + 1] >> 4, V = _d[q + 1] & 15, Tq = _d[q + 2] & 3 };
+                    if (c.H < 1 || c.H > 4 || c.V < 1 || c.V > 4) return false;
+                    _comps[i] = c;
+                    _hmax = Math.Max(_hmax, c.H);
+                    _vmax = Math.Max(_vmax, c.V);
+                }
+                _mcusPerLine = (_width + 8 * _hmax - 1) / (8 * _hmax);
+                _mcusPerColumn = (_height + 8 * _vmax - 1) / (8 * _vmax);
+                foreach (Component c in _comps)
+                {
+                    c.BlocksPerLine = ((_width * c.H + _hmax - 1) / _hmax + 7) / 8;
+                    c.BlocksPerColumn = ((_height * c.V + _vmax - 1) / _vmax + 7) / 8;
+                    c.Stride = _mcusPerLine * c.H;
+                    c.Rows = _mcusPerColumn * c.V;
+                    c.Coef = new short[c.Stride * c.Rows * 64];
+                }
+                return true;
+            }
+
+            private Component[] _scan;
+
+            private int ReadScanHeader(int q)
+            {
+                int n = _d[q++];
+                if (n < 1 || n > 4) throw new FormatException("bad SOS");
+                _scan = new Component[n];
+                for (int i = 0; i < n; i++, q += 2)
+                {
+                    int id = _d[q], t = _d[q + 1];
+                    Component c = null;
+                    foreach (Component k in _comps) if (k.Id == id) c = k;
+                    if (c == null) throw new FormatException("bad SOS component");
+                    c.Dc = _dc[t >> 4 & 3];
+                    c.Ac = _ac[t & 3];
+                    _scan[i] = c;
+                }
+                _ss = _d[q];
+                _se = Math.Min(63, (int)_d[q + 1]);
+                _ah = _d[q + 2] >> 4;
+                _al = _d[q + 2] & 15;
+                return q + 3;
+            }
+
+            // ---- bits ----------------------------------------------------------
+
+            private int ReadBit()
+            {
+                if (_bitsCount > 0)
+                {
+                    _bitsCount--;
+                    return (_bitsData >> _bitsCount) & 1;
+                }
+                if (_pos >= _d.Length)
+                {
+                    _bitsData = 0;
+                    _bitsCount = 7;
+                    return 0;
+                }
+                _bitsData = _d[_pos++];
+                if (_bitsData == 0xFF)
+                {
+                    int next = _pos < _d.Length ? _d[_pos] : 0;
+                    if (next == 0) _pos++;
+                    else
+                    {
+                        // A marker inside the scan: stay on it and read zeros.
+                        _pos--;
+                        _bitsData = 0;
+                    }
+                }
+                _bitsCount = 7;
+                return (_bitsData >> 7) & 1;
+            }
+
+            private int Receive(int n)
+            {
+                int v = 0;
+                while (n-- > 0) v = (v << 1) | ReadBit();
+                return v;
+            }
+
+            private int ReceiveExtend(int s)
+            {
+                if (s == 1) return ReadBit() == 1 ? 1 : -1;
+                int v = Receive(s);
+                return v >= 1 << (s - 1) ? v : v + (-1 << s) + 1;
+            }
+
+            private int DecodeHuffman(Huffman h)
+            {
+                if (h == null) throw new FormatException("missing Huffman table");
+                int code = 0;
+                for (int l = 1; l <= 16; l++)
+                {
+                    code = (code << 1) | ReadBit();
+                    if (h.MaxCode[l] >= 0 && code <= h.MaxCode[l])
+                    {
+                        int i = h.ValPtr[l] + code - h.MinCode[l];
+                        return i < h.Values.Length ? h.Values[i] : 0;
+                    }
+                }
+                throw new FormatException("bad Huffman code");
+            }
+
+            // ---- scans ---------------------------------------------------------
+
+            private void DecodeScan()
+            {
+                _bitsCount = 0;
+                _eobrun = 0;
+                _acState = 0;
+                int mcuExpected = _scan.Length == 1
+                    ? _scan[0].BlocksPerLine * _scan[0].BlocksPerColumn
+                    : _mcusPerLine * _mcusPerColumn;
+                int mcu = 0;
+                while (mcu < mcuExpected)
+                {
+                    int toRead = _restart > 0 ? Math.Min(mcuExpected - mcu, _restart) : mcuExpected - mcu;
+                    foreach (Component c in _scan) c.Pred = 0;
+                    _eobrun = 0;
+                    if (_scan.Length == 1)
+                    {
+                        Component c = _scan[0];
+                        for (int n = 0; n < toRead; n++, mcu++)
+                        {
+                            int row = mcu / c.BlocksPerLine, col = mcu % c.BlocksPerLine;
+                            DecodeBlock(c, 64 * (row * c.Stride + col));
+                        }
+                    }
+                    else
+                    {
+                        for (int n = 0; n < toRead; n++, mcu++)
+                        {
+                            int mcuRow = mcu / _mcusPerLine, mcuCol = mcu % _mcusPerLine;
+                            foreach (Component c in _scan)
+                                for (int j = 0; j < c.V; j++)
+                                    for (int k = 0; k < c.H; k++)
+                                        DecodeBlock(c, 64 * ((mcuRow * c.V + j) * c.Stride + mcuCol * c.H + k));
+                        }
+                    }
+                    // Find the next marker: a restart continues the scan, anything else ends it.
+                    _bitsCount = 0;
+                    int q = _pos;
+                    while (q + 1 < _d.Length && !(_d[q] == 0xFF && _d[q + 1] != 0 && _d[q + 1] != 0xFF)) q++;
+                    if (q + 1 >= _d.Length) { _pos = _d.Length; return; }
+                    int marker = _d[q + 1];
+                    if (marker >= 0xD0 && marker <= 0xD7) _pos = q + 2;
+                    else { _pos = q; return; }
+                }
+            }
+
+            private void DecodeBlock(Component c, int off)
+            {
+                short[] b = c.Coef;
+                if (!_progressive)
+                {
+                    int t = DecodeHuffman(c.Dc);
+                    int diff = t == 0 ? 0 : ReceiveExtend(t);
+                    c.Pred += diff;
+                    b[off] = (short)c.Pred;
+                    int k = 1;
+                    while (k < 64)
+                    {
+                        int rs = DecodeHuffman(c.Ac);
+                        int s = rs & 15, r = rs >> 4;
+                        if (s == 0)
+                        {
+                            if (r < 15) break;
+                            k += 16;
+                            continue;
+                        }
+                        k += r;
+                        if (k > 63) break;
+                        b[off + ZigZag[k]] = (short)ReceiveExtend(s);
+                        k++;
+                    }
+                    return;
+                }
+
+                if (_ss == 0)
+                {
+                    if (_ah == 0)
+                    {
+                        int t = DecodeHuffman(c.Dc);
+                        int diff = t == 0 ? 0 : ReceiveExtend(t) << _al;
+                        c.Pred += diff;
+                        b[off] = (short)c.Pred;
+                    }
+                    else if (ReadBit() == 1)
+                    {
+                        b[off] |= (short)(1 << _al);
+                    }
+                    return;
+                }
+
+                if (_ah == 0)
+                {
+                    if (_eobrun > 0) { _eobrun--; return; }
+                    int k = _ss;
+                    while (k <= _se)
+                    {
+                        int rs = DecodeHuffman(c.Ac);
+                        int s = rs & 15, r = rs >> 4;
+                        if (s == 0)
+                        {
+                            if (r < 15)
+                            {
+                                _eobrun = Receive(r) + (1 << r) - 1;
+                                break;
+                            }
+                            k += 16;
+                            continue;
+                        }
+                        k += r;
+                        if (k > 63) break;
+                        b[off + ZigZag[k]] = (short)(ReceiveExtend(s) * (1 << _al));
+                        k++;
+                    }
+                    return;
+                }
+
+                // AC refinement.
+                {
+                    int k = _ss, e = _se, r = 0;
+                    while (k <= e)
+                    {
+                        int z = off + ZigZag[k];
+                        int sign = b[z] < 0 ? -1 : 1;
+                        switch (_acState)
+                        {
+                            case 0:
+                            {
+                                int rs = DecodeHuffman(c.Ac);
+                                int s = rs & 15;
+                                r = rs >> 4;
+                                if (s == 0)
+                                {
+                                    if (r < 15)
+                                    {
+                                        _eobrun = Receive(r) + (1 << r);
+                                        _acState = 4;
+                                    }
+                                    else
+                                    {
+                                        r = 16;
+                                        _acState = 1;
+                                    }
+                                }
+                                else
+                                {
+                                    if (s != 1) throw new FormatException("bad AC refinement");
+                                    _acNext = ReceiveExtend(s);
+                                    _acState = r != 0 ? 2 : 3;
+                                }
+                                continue;
+                            }
+                            case 1:
+                            case 2:
+                                if (b[z] != 0)
+                                    b[z] += (short)(sign * (ReadBit() << _al));
+                                else
+                                {
+                                    r--;
+                                    if (r == 0) _acState = _acState == 2 ? 3 : 0;
+                                }
+                                break;
+                            case 3:
+                                if (b[z] != 0)
+                                    b[z] += (short)(sign * (ReadBit() << _al));
+                                else
+                                {
+                                    b[z] = (short)(_acNext << _al);
+                                    _acState = 0;
+                                }
+                                break;
+                            case 4:
+                                if (b[z] != 0)
+                                    b[z] += (short)(sign * (ReadBit() << _al));
+                                break;
+                        }
+                        k++;
+                    }
+                    if (_acState == 4)
+                    {
+                        _eobrun--;
+                        if (_eobrun == 0) _acState = 0;
+                    }
+                }
+            }
+
+            // ---- output --------------------------------------------------------
+
+            private WebBitmap Output()
+            {
+                var tmp = new float[64];
+                var blk = new float[64];
+                foreach (Component c in _comps)
+                {
+                    int pw = c.Stride * 8;
+                    c.Plane = new byte[pw * c.Rows * 8];
+                    int[] q = _quant[c.Tq] ?? Ones;
+                    for (int row = 0; row < c.Rows; row++)
+                    {
+                        for (int col = 0; col < c.Stride; col++)
+                        {
+                            int off = 64 * (row * c.Stride + col);
+                            for (int i = 0; i < 64; i++) blk[i] = c.Coef[off + i] * q[i];
+                            Idct(blk, tmp);
+                            int baseIdx = row * 8 * pw + col * 8;
+                            for (int y = 0; y < 8; y++)
+                                for (int x = 0; x < 8; x++)
+                                {
+                                    int v = (int)Math.Round(blk[y * 8 + x] + 128);
+                                    c.Plane[baseIdx + y * pw + x] = (byte)(v < 0 ? 0 : v > 255 ? 255 : v);
+                                }
+                        }
+                    }
+                    c.Coef = null; // free the coefficients early
+                }
+
+                var px = new int[_width * _height];
+                int n = _comps.Length;
+                bool rgb = n == 3 && ((_adobe && _adobeTransform == 0) ||
+                                      (_comps[0].Id == 'R' && _comps[1].Id == 'G' && _comps[2].Id == 'B'));
+                for (int y = 0; y < _height; y++)
+                {
+                    for (int x = 0; x < _width; x++)
+                    {
+                        int c0 = Sample(_comps[0], x, y);
+                        int r, g, b;
+                        if (n == 1)
+                        {
+                            r = g = b = c0;
+                        }
+                        else
+                        {
+                            int c1 = Sample(_comps[1], x, y), c2 = Sample(_comps[2], x, y);
+                            if (rgb || (n == 4 && _adobeTransform != 2)) { r = c0; g = c1; b = c2; }
+                            else
+                            {
+                                int cb = c1 - 128, cr = c2 - 128;
+                                r = Clamp(c0 + ((91881 * cr) >> 16));
+                                g = Clamp(c0 - ((22554 * cb + 46802 * cr) >> 16));
+                                b = Clamp(c0 + ((116130 * cb) >> 16));
+                            }
+                            if (n == 4)
+                            {
+                                // Adobe CMYK and YCCK are stored inverted: the colour is C*K.
+                                int k = Sample(_comps[3], x, y);
+                                if (!_adobe) { r = 255 - r; g = 255 - g; b = 255 - b; k = 255 - k; }
+                                r = r * k / 255;
+                                g = g * k / 255;
+                                b = b * k / 255;
+                            }
+                        }
+                        px[y * _width + x] = (int)(0xFF000000u | (uint)(r << 16) | (uint)(g << 8) | (uint)b);
+                    }
+                }
+                return new WebBitmap { Width = _width, Height = _height, Pixels = px };
+            }
+
+            private static readonly int[] Ones = BuildOnes();
+            private static int[] BuildOnes() { var o = new int[64]; for (int i = 0; i < 64; i++) o[i] = 1; return o; }
+
+            private int Sample(Component c, int x, int y)
+            {
+                int sx = c.H == _hmax ? x : x * c.H / _hmax;
+                int sy = c.V == _vmax ? y : y * c.V / _vmax;
+                return c.Plane[sy * c.Stride * 8 + sx];
+            }
+
+            private static int Clamp(int v) => v < 0 ? 0 : v > 255 ? 255 : v;
+
+            /// <summary>In-place 8x8 inverse DCT of blk (natural order), using tmp.</summary>
+            private static void Idct(float[] blk, float[] tmp)
+            {
+                float[] cos = IdctCos;
+                for (int v = 0; v < 8; v++)
+                {
+                    int r = v * 8;
+                    bool zero = true;
+                    for (int u = 1; u < 8; u++) if (blk[r + u] != 0) { zero = false; break; }
+                    if (zero)
+                    {
+                        float dc = blk[r] * cos[0];
+                        for (int x = 0; x < 8; x++) tmp[r + x] = dc;
+                        continue;
+                    }
+                    for (int x = 0; x < 8; x++)
+                    {
+                        float s = 0;
+                        int cx = x * 8;
+                        for (int u = 0; u < 8; u++) s += blk[r + u] * cos[cx + u];
+                        tmp[r + x] = s;
+                    }
+                }
+                for (int x = 0; x < 8; x++)
+                {
+                    for (int y = 0; y < 8; y++)
+                    {
+                        float s = 0;
+                        int cy = y * 8;
+                        for (int v = 0; v < 8; v++) s += tmp[v * 8 + x] * cos[cy + v];
+                        blk[y * 8 + x] = s;
+                    }
+                }
+            }
+        }
+    }
+
+    /// <summary>GIF decoder: the first frame, with transparency.</summary>
+    public static class WebGif
+    {
+        public static WebBitmap Decode(byte[] d)
+        {
+            if (d.Length < 13) return null;
+            int w = d[6] | (d[7] << 8), h = d[8] | (d[9] << 8);
+            if (w <= 0 || h <= 0 || (long)w * h > WebImageCodec.MaxDecodePixels) return null;
+            int flags = d[10];
+            int p = 13;
+            int[] global = null;
+            if ((flags & 0x80) != 0)
+            {
+                int size = 2 << (flags & 7);
+                if (p + size * 3 > d.Length) return null;
+                global = ReadPalette(d, p, size);
+                p += size * 3;
+            }
+            int transparent = -1;
+            while (p < d.Length)
+            {
+                int b = d[p++];
+                if (b == 0x3B) break;
+                if (b == 0x21)
+                {
+                    if (p >= d.Length) break;
+                    int label = d[p++];
+                    if (label == 0xF9 && p + 5 < d.Length && d[p] == 4)
+                    {
+                        if ((d[p + 1] & 1) != 0) transparent = d[p + 4];
+                    }
+                    p = SkipBlocks(d, p);
+                    continue;
+                }
+                if (b != 0x2C) return null;
+                if (p + 9 > d.Length) return null;
+                int fx = d[p] | (d[p + 1] << 8), fy = d[p + 2] | (d[p + 3] << 8);
+                int fw = d[p + 4] | (d[p + 5] << 8), fh = d[p + 6] | (d[p + 7] << 8);
+                int ff = d[p + 8];
+                p += 9;
+                int[] palette = global;
+                if ((ff & 0x80) != 0)
+                {
+                    int size = 2 << (ff & 7);
+                    if (p + size * 3 > d.Length) return null;
+                    palette = ReadPalette(d, p, size);
+                    p += size * 3;
+                }
+                if (palette == null || p >= d.Length) return null;
+                int minCode = d[p++];
+                if (minCode < 2 || minCode > 8) return null;
+                // Concatenate the data sub-blocks.
+                int start = p, total = 0;
+                while (p < d.Length && d[p] != 0) { total += d[p]; p += d[p] + 1; }
+                var lzw = new byte[total];
+                int o = 0;
+                for (int q = start; q < d.Length && d[q] != 0 && o < total; q += d[q] + 1)
+                {
+                    int n = Math.Min(d[q], d.Length - q - 1);
+                    Array.Copy(d, q + 1, lzw, o, Math.Min(n, total - o));
+                    o += n;
+                }
+                byte[] idx = Lzw(lzw, minCode, fw * fh);
+                var px = new int[w * h]; // transparent black by default
+                bool interlaced = (ff & 0x40) != 0;
+                for (int i = 0; i < fh; i++)
+                {
+                    int row = interlaced ? InterlacedRow(i, fh) : i;
+                    int ty = fy + row;
+                    if (ty >= h) continue;
+                    for (int x = 0; x < fw; x++)
+                    {
+                        int tx = fx + x;
+                        if (tx >= w) break;
+                        int ci = idx[i * fw + x];
+                        if (ci == transparent || ci >= palette.Length) continue;
+                        px[ty * w + tx] = palette[ci];
+                    }
+                }
+                return new WebBitmap { Width = w, Height = h, Pixels = px };
+            }
+            return null;
+        }
+
+        private static int[] ReadPalette(byte[] d, int p, int size)
+        {
+            var pal = new int[size];
+            for (int i = 0; i < size; i++, p += 3)
+                pal[i] = (int)(0xFF000000u | (uint)(d[p] << 16) | (uint)(d[p + 1] << 8) | d[p + 2]);
+            return pal;
+        }
+
+        private static int SkipBlocks(byte[] d, int p)
+        {
+            while (p < d.Length && d[p] != 0) p += d[p] + 1;
+            return p + 1;
+        }
+
+        private static int InterlacedRow(int i, int h)
+        {
+            int pass1 = (h + 7) / 8, pass2 = (h + 3) / 8, pass3 = (h + 1) / 4;
+            if (i < pass1) return i * 8;
+            i -= pass1;
+            if (i < pass2) return 4 + i * 8;
+            i -= pass2;
+            if (i < pass3) return 2 + i * 4;
+            i -= pass3;
+            return 1 + i * 2;
+        }
+
+        private static byte[] Lzw(byte[] data, int minCode, int count)
+        {
+            var output = new byte[count];
+            var prefix = new short[4096];
+            var suffix = new byte[4096];
+            var stack = new byte[4097];
+            int clear = 1 << minCode, eoi = clear + 1;
+            for (int i = 0; i < clear; i++) suffix[i] = (byte)i;
+            int codeSize = minCode + 1, mask = (1 << codeSize) - 1, avail = clear + 2;
+            int old = -1, first = 0, outPos = 0;
+            int datum = 0, bits = 0, pos = 0;
+            while (outPos < count)
+            {
+                while (bits < codeSize)
+                {
+                    if (pos >= data.Length) return output;
+                    datum |= data[pos++] << bits;
+                    bits += 8;
+                }
+                int code = datum & mask;
+                datum >>= codeSize;
+                bits -= codeSize;
+                if (code == clear)
+                {
+                    codeSize = minCode + 1;
+                    mask = (1 << codeSize) - 1;
+                    avail = clear + 2;
+                    old = -1;
+                    continue;
+                }
+                if (code == eoi) break;
+                if (old == -1)
+                {
+                    if (code >= clear) return output;
+                    output[outPos++] = suffix[code];
+                    old = first = code;
+                    continue;
+                }
+                int incode = code, sp = 0;
+                if (code >= avail)
+                {
+                    if (code > avail) return output;
+                    stack[sp++] = (byte)first;
+                    code = old;
+                }
+                while (code >= clear)
+                {
+                    if (sp >= 4096) return output;
+                    stack[sp++] = suffix[code];
+                    code = prefix[code];
+                }
+                first = suffix[code];
+                stack[sp++] = (byte)first;
+                if (avail < 4096)
+                {
+                    prefix[avail] = (short)old;
+                    suffix[avail] = (byte)first;
+                    avail++;
+                    if ((avail & mask) == 0 && avail < 4096)
+                    {
+                        codeSize++;
+                        mask = (1 << codeSize) - 1;
+                    }
+                }
+                old = incode;
+                while (sp > 0 && outPos < count) output[outPos++] = stack[--sp];
+            }
+            return output;
+        }
+    }
+}

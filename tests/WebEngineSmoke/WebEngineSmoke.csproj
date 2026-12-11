@@ -15,6 +15,10 @@
     <Compile Include="../../source/Web/WebLayout.cs" Link="Web/WebLayout.cs" />
     <Compile Include="../../source/Web/WebPage.cs" Link="Web/WebPage.cs" />
     <Compile Include="../../source/Web/WebForms.cs" Link="Web/WebForms.cs" />
+    <Compile Include="../../source/Web/WebHistory.cs" Link="Web/WebHistory.cs" />
+    <Compile Include="../../source/Web/WebCss.cs" Link="Web/WebCss.cs" />
+    <Compile Include="../../source/Web/WebImageDecoders.cs" Link="Web/WebImageDecoders.cs" />
+    <Compile Include="../../source/Web/WebImages.cs" Link="Web/WebImages.cs" />
     <Compile Include="Program.cs" />
   </ItemGroup>
 </Project>

@@ -1,5 +1,6 @@
 #nullable disable
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using ZonderqOS.SystemCore.Networking;
 
@@ -16,7 +17,7 @@ namespace ZonderqOS.Web
         public const string UserAgent = "Mozilla/5.0 (compatible; ZonderqOS-Web/0.1; text browser)";
 
         /// <summary>Loads <paramref name="url"/>; with <paramref name="postBody"/> it is a form POST.</summary>
-        public static WebPage Load(WebUrl url, string postBody = null)
+        public static WebPage Load(WebUrl url, string postBody = null, HttpCancellation cancel = null)
         {
             if (url == null)
                 return WebPage.Error(null, "Invalid address", "The address could not be understood.");
@@ -29,6 +30,7 @@ namespace ZonderqOS.Web
             {
                 ComputeSha256 = false,  // only OTA updates need the body's digest
                 Timings = timings,
+                Cancellation = cancel,
                 AllowInsecureHttp = true,
                 MaxBytes = MaxPageBytes,
                 MaxRedirects = 8,
@@ -56,6 +58,9 @@ namespace ZonderqOS.Web
             if (result != null && !string.IsNullOrEmpty(result.FinalUrl) && WebUrl.TryParse(result.FinalUrl, out WebUrl f))
                 finalUrl = url.Fragment != null && f.Fragment == null ? f.Resolve("#" + url.Fragment) : f;
 
+            if (result != null && result.Error == HttpCancellation.CancelledError)
+                return null; // stopped by a newer navigation, Stop or closing the window
+
             if (result == null || !result.Success || data == null)
             {
                 string why = result == null ? "No response." : result.Error;
@@ -81,13 +86,26 @@ namespace ZonderqOS.Web
                     ? WebPage.FromHtml(finalUrl, decoded, used, data.Length)
                     : WebPage.FromPlainText(finalUrl, decoded, used, data.Length);
                 long parseMs = Ms(t);
+                data = null;     // the raw bytes are no longer needed while style sheets load
+                decoded = null;
+
+                string cssTiming = string.Empty;
+                if (html && p.HasStyles)
+                {
+                    t = Stopwatch.GetTimestamp();
+                    List<CssStyleSheet> sheets = LoadStyleSheets(p, finalUrl, cancel, out int fetched, out int cached);
+                    if (sheets == null)
+                        return null; // cancelled
+                    p.StyleSheets = sheets;
+                    cssTiming = ", css " + Sec(Ms(t)) + " (" + fetched + " fetched" + (cached > 0 ? ", " + cached + " cached" : string.Empty) + ")";
+                }
                 p.LoadMs = Ms(start);
                 p.LoadTiming =
                     "DNS " + Sec(timings.DnsMs) + ", connect " + Sec(timings.ConnectMs) +
                     (timings.TlsMs > 0 ? ", TLS " + Sec(timings.TlsMs) : string.Empty) +
                     ", server " + Sec(timings.WaitMs) + ", download " + Sec(timings.BodyMs) +
                     (timings.Hops > 1 ? " (" + timings.Hops + " requests)" : string.Empty) +
-                    ", decode " + Sec(decodeMs) + ", parse " + Sec(parseMs);
+                    ", decode " + Sec(decodeMs) + ", parse " + Sec(parseMs) + cssTiming;
                 return p;
             }
 
@@ -97,6 +115,210 @@ namespace ZonderqOS.Web
         }
 
         private static long Ms(long since) => (Stopwatch.GetTimestamp() - since) * 1000 / Stopwatch.Frequency;
+
+        // ---- images -----------------------------------------------------------
+
+        public const long MaxImageBytes = 2L * 1024 * 1024;
+
+        /// <summary>
+        /// Loads the page's pending images one by one, in document order, until none is left
+        /// or the load is cancelled. <paramref name="onImage"/> runs after each one.
+        /// Transparent pixels are laid over <paramref name="background"/>.
+        /// </summary>
+        public static void LoadImages(WebPage page, uint background, HttpCancellation cancel, Action onImage)
+        {
+            WebImageSet set = page.Images;
+            int loaded = 0, failed = 0;
+            long started = Stopwatch.GetTimestamp();
+            WebImage img;
+            while ((img = set.NextPending()) != null)
+            {
+                if (cancel != null && cancel.IsCancelled)
+                    return;
+                byte[] data = img.InlineData;
+                string error = null;
+                if (data == null)
+                {
+                    var options = new HttpDownloadOptions
+                    {
+                        ComputeSha256 = false,
+                        Cancellation = cancel,
+                        AllowInsecureHttp = true,
+                        MaxBytes = MaxImageBytes,
+                        MaxRedirects = 4,
+                        TimeoutMs = 15000,
+                        UserAgent = UserAgent,
+                        DnsResolver = global::ZonderqOS.Network.ResolveDns
+                    };
+                    try
+                    {
+                        HttpDownloadResult r = HttpStreamClient.DownloadBytes(img.Url.DocumentUrl, options, out data);
+                        if (r != null && r.Error == HttpCancellation.CancelledError)
+                            return;
+                        if (r == null || !r.Success || data == null)
+                        {
+                            error = r?.Error ?? "download failed";
+                            data = null;
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        error = ex.Message;
+                        data = null;
+                    }
+                }
+                if (cancel != null && cancel.IsCancelled)
+                    return;
+                if (data == null)
+                {
+                    img.FailReason = error;
+                    img.State = WebImageState.Failed;
+                    set.Touch();
+                    failed++;
+                }
+                else if (WebImageLoader.Finish(set, img, data, background))
+                    loaded++;
+                else
+                    failed++;
+                data = null;
+                onImage?.Invoke();
+            }
+            ImageSummary = loaded + failed == 0 ? string.Empty
+                : "images " + loaded + (failed > 0 ? " (+" + failed + " not shown)" : string.Empty) + " in " + Sec(Ms(started));
+        }
+
+        /// <summary>The last LoadImages run, for the status bar.</summary>
+        public static volatile string ImageSummary = string.Empty;
+
+        // ---- style sheets -----------------------------------------------------
+
+        public const int MaxLinkedSheets = 6;
+        public const long MaxSheetBytes = 1024 * 1024;
+        /// <summary>Parsed linked sheets kept between pages (a site's sheets are the same on every page).</summary>
+        public const long SheetCacheBudgetBytes = 4L * 1024 * 1024;
+
+        private static readonly object SheetLock = new object();
+        private static readonly List<KeyValuePair<string, CssStyleSheet>> SheetCache = new List<KeyValuePair<string, CssStyleSheet>>();
+
+        /// <summary>
+        /// The page's sheets in document order: inline ones parsed, linked ones from the
+        /// cache or downloaded (at most MaxLinkedSheets). Null when the load was cancelled.
+        /// A sheet that fails to load is left out.
+        /// </summary>
+        private static List<CssStyleSheet> LoadStyleSheets(WebPage page, WebUrl baseUrl, HttpCancellation cancel, out int fetched, out int cached)
+        {
+            fetched = 0;
+            cached = 0;
+            var sheets = new List<CssStyleSheet>();
+            int linked = 0;
+            foreach (HtmlStyleSource src in page.Document.StyleSources)
+            {
+                if (cancel != null && cancel.IsCancelled)
+                    return null;
+                if (src.Text != null)
+                {
+                    sheets.Add(CssStyleSheet.Parse(src.Text));
+                    continue;
+                }
+                if (linked >= MaxLinkedSheets)
+                    continue;
+                WebUrl url = baseUrl?.Resolve(src.Href);
+                if (url == null || url.IsAbout)
+                    continue;
+                linked++;
+                string key = url.DocumentUrl;
+                CssStyleSheet sheet = CachedSheet(key);
+                if (sheet != null)
+                {
+                    cached++;
+                    sheets.Add(sheet);
+                    continue;
+                }
+                var options = new HttpDownloadOptions
+                {
+                    ComputeSha256 = false,
+                    Cancellation = cancel,
+                    AllowInsecureHttp = true,
+                    MaxBytes = MaxSheetBytes,
+                    MaxRedirects = 4,
+                    TimeoutMs = 15000,
+                    UserAgent = UserAgent,
+                    DnsResolver = global::ZonderqOS.Network.ResolveDns
+                };
+                HttpDownloadResult r;
+                byte[] data;
+                try
+                {
+                    r = HttpStreamClient.DownloadBytes(key, options, out data);
+                }
+                catch
+                {
+                    continue;
+                }
+                if (r != null && r.Error == HttpCancellation.CancelledError)
+                    return null;
+                if (r == null || !r.Success || data == null)
+                    continue;
+                string type = (r.ContentType ?? string.Empty).ToLowerInvariant();
+                if (type.Length > 0 && !type.StartsWith("text/css") && !type.StartsWith("text/plain"))
+                    continue;
+                string css = WebTextDecoder.Decode(data, WebTextDecoder.CharsetFromContentType(type) ?? "utf-8", out _);
+                sheet = CssStyleSheet.Parse(css);
+                fetched++;
+                sheets.Add(sheet);
+                RememberSheet(key, sheet);
+            }
+            return sheets;
+        }
+
+        private static CssStyleSheet CachedSheet(string key)
+        {
+            lock (SheetLock)
+            {
+                for (int i = 0; i < SheetCache.Count; i++)
+                {
+                    if (SheetCache[i].Key != key)
+                        continue;
+                    KeyValuePair<string, CssStyleSheet> hit = SheetCache[i];
+                    SheetCache.RemoveAt(i);
+                    SheetCache.Add(hit);   // most recently used last
+                    return hit.Value;
+                }
+                return null;
+            }
+        }
+
+        private static void RememberSheet(string key, CssStyleSheet sheet)
+        {
+            if (sheet.EstimatedBytes > SheetCacheBudgetBytes / 2)
+                return;
+            lock (SheetLock)
+            {
+                sheet.Shared = true;
+                SheetCache.Add(new KeyValuePair<string, CssStyleSheet>(key, sheet));
+                long total = 0;
+                foreach (var e in SheetCache) total += e.Value.EstimatedBytes;
+                while (total > SheetCacheBudgetBytes && SheetCache.Count > 1)
+                {
+                    total -= SheetCache[0].Value.EstimatedBytes;
+                    SheetCache.RemoveAt(0);
+                }
+            }
+        }
+
+        /// <summary>Memory held by the style sheet cache.</summary>
+        public static long SheetCacheBytes
+        {
+            get
+            {
+                lock (SheetLock)
+                {
+                    long total = 0;
+                    foreach (var e in SheetCache) total += e.Value.EstimatedBytes;
+                    return total;
+                }
+            }
+        }
 
         /// <summary>Milliseconds as seconds with one decimal ("2.3 s"), without culture formatting.</summary>
         public static string Sec(long ms)

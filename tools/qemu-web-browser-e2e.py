@@ -14,6 +14,7 @@ directory are used; no physical disk is touched.
 import argparse
 import importlib.util
 import json
+import re
 import shutil
 import socket
 import subprocess
@@ -76,6 +77,9 @@ def main():
     ap.add_argument("--resolution", default="1280x800")
     ap.add_argument("--search", default="raspberry pi 4", help="typed into the start page's search form ('' to skip)")
     ap.add_argument("--page-wait", type=float, default=110.0, help="seconds to wait per page (TLS under TCG is slow)")
+    ap.add_argument("--stress", type=int, default=0,
+                    help="memory test instead of the page tour: N rounds of loads, cancelled loads and "
+                         "closing the window mid-load, then compare used memory with the start")
     args = ap.parse_args()
     urls = args.url or DEFAULT_URLS
 
@@ -136,7 +140,11 @@ def main():
             gui.send_keys(ch, "ret", delay=4.0)
             shots.append(capture(ch, out, "web_home"))
 
-            if args.search:
+            if args.stress:
+                stress(ch, out, shots, args)
+                urls = []
+
+            if args.search and not args.stress:
                 # The start page's search form: Tab focuses its field, Enter sends it.
                 gui.send_keys(ch, "tab", delay=0.6)
                 type_text(ch, args.search)
@@ -162,9 +170,90 @@ def main():
 
     log = serial.read_text(errors="ignore")
     shutil.copyfile(serial, out / "serial.log")
-    print(json.dumps({"screenshots": [str(s) for s in shots],
-                      "ip_configured": "Configured IP 10.0.2.15" in log,
-                      "kernel_exceptions": log.count("Unhandled exception")}, indent=2))
+    report = {"screenshots": [str(s) for s in shots],
+              "ip_configured": "Configured IP 10.0.2.15" in log,
+              "kernel_exceptions": log.count("Unhandled exception")}
+    if args.stress:
+        report["memory"] = memory_report(log, out)
+    print(json.dumps(report, indent=2))
+
+
+MEM_RE = re.compile(r"\[MEM_SAMPLE\] sec=(\d+) .*?used_mb=([\d.]+) .*?gc_heap_kb=(\d+).*?threads=(\d+)")
+
+
+def mem_samples(log):
+    return [(int(a), float(b), int(c) / 1024.0, int(d)) for a, b, c, d in MEM_RE.findall(log)]
+
+
+def mark(out, name):
+    """Records the time of a test phase, matched later against the memory samples."""
+    with open(out / "phases.txt", "a") as f:
+        f.write(f"{time.monotonic():.1f} {name}\n")
+
+
+def memory_report(log, out):
+    samples = mem_samples(log)
+    if not samples:
+        return {"error": "no MEM_SAMPLE lines in the serial log"}
+    phases = [l.split(" ", 1) for l in (out / "phases.txt").read_text().splitlines()]
+    t0 = float(phases[0][0])
+    sec0 = samples[-1][0] - (time.monotonic() - t0)  # guest uptime at the first mark, roughly
+    def at(t):
+        sec = sec0 + (float(t) - t0)
+        before = [s for s in samples if s[0] <= sec]
+        return before[-1] if before else samples[0]
+    rows = []
+    for t, name in phases:
+        s = at(t)
+        rows.append({"phase": name, "guest_sec": s[0], "used_mb": s[1], "gc_heap_mb": round(s[2], 1), "threads": s[3]})
+    gcs = [{"reason": r, "pause_ms": int(p), "live_mb": round(int(l) / 1024.0, 1), "heap_mb": round(int(h) / 1024.0, 1)}
+           for r, p, l, h in re.findall(r"\[WEB_GC\] reason=(\w+) pause_ms=(\d+) live_kb=(\d+) heap_kb=(\d+)", log)]
+    peak = max(samples, key=lambda s: s[1])
+    return {"phases": rows, "browser_gc": gcs, "peak_used_mb": peak[1], "peak_sec": peak[0],
+            "last": {"sec": samples[-1][0], "used_mb": samples[-1][1], "gc_heap_mb": round(samples[-1][2], 1),
+                     "threads": samples[-1][3]}}
+
+
+def go(ch, url, wait):
+    gui.send_keys(ch, "ctrl", "l", delay=0.6)
+    type_text(ch, url)
+    gui.send_keys(ch, "ret", delay=1.0)
+    time.sleep(wait)
+
+
+def open_browser(ch):
+    gui.send_keys(ch, "alt", "spc", delay=1.5)
+    type_text(ch, "web")
+    time.sleep(0.8)
+    gui.send_keys(ch, "ret", delay=4.0)
+
+
+def stress(ch, out, shots, args):
+    """Loads, cancels and closes, then waits idle so the GC settles before the last sample."""
+    mark(out, "browser open (start)")
+    for r in range(args.stress):
+        # Ordinary navigation over pages of different sizes (Back/Forward kept in memory).
+        go(ch, "news.ycombinator.com", 25)
+        go(ch, "https://en.wikipedia.org/wiki/Memory", 60)
+        go(ch, "http://example.com/", 12)
+        gui.send_keys(ch, "alt", "left", delay=3.0)     # back to Wikipedia from the cache
+        # Rapid typing of new addresses: each Enter must cancel the load before it.
+        for u in ("https://en.wikipedia.org/wiki/Linux", "https://en.wikipedia.org/wiki/Kernel",
+                  "https://en.wikipedia.org/wiki/Poland", "news.ycombinator.com"):
+            go(ch, u, 1.5)
+        time.sleep(30)
+        mark(out, f"round {r + 1}: after loads and cancels")
+        shots.append(capture(ch, out, f"stress_round{r + 1}"))
+        # Close the window while a big page is loading, then open a new one.
+        go(ch, "https://en.wikipedia.org/wiki/Europe", 3)
+        gui.send_keys(ch, "alt", "f4", delay=3.0)
+        mark(out, f"round {r + 1}: closed mid-load")
+        time.sleep(40)  # a cancelled load ends at its next read
+        open_browser(ch)
+    gui.send_keys(ch, "alt", "f4", delay=3.0)
+    time.sleep(60)
+    mark(out, "browser closed, idle 60 s")
+    shots.append(capture(ch, out, "stress_end"))
 
 
 if __name__ == "__main__":

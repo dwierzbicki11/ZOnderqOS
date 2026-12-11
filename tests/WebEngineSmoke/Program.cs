@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Text;
+using System.IO;
+using System.Diagnostics;
 using ZonderqOS.Web;
 
 // Host tests for the ZonderqOS browser engine (source/Web): HTML parsing,
@@ -43,36 +45,103 @@ internal static class Program
     /// </summary>
     private static int Main(string[] args)
     {
+        if (args.Length >= 2 && args[0] == "imgcheck")
+        {
+            // imgcheck file... : decode each and compare with file.rgb (raw RGB from a reference decoder).
+            foreach (string f in args[1..])
+            {
+                byte[] data = File.ReadAllBytes(f);
+                var sw = Stopwatch.StartNew();
+                WebBitmap bmp = WebImageCodec.Decode(data);
+                long ms = sw.ElapsedMilliseconds;
+                if (bmp == null) { Console.WriteLine($"{Path.GetFileName(f)}: NOT DECODED"); continue; }
+                byte[] rgb = File.Exists(f + ".rgb") ? File.ReadAllBytes(f + ".rgb") : null;
+                if (rgb == null || rgb.Length != bmp.Width * bmp.Height * 3) { Console.WriteLine($"{Path.GetFileName(f)}: {bmp.Width}x{bmp.Height} no/odd reference"); continue; }
+                long sum = 0; int max = 0, transparent = 0;
+                for (int i = 0; i < bmp.Width * bmp.Height; i++)
+                {
+                    uint p = (uint)bmp.Pixels[i];
+                    if (p >> 24 == 0) { transparent++; continue; }
+                    for (int ch = 0; ch < 3; ch++)
+                    {
+                        int mine = (int)((p >> (16 - ch * 8)) & 0xFF);
+                        int diff = Math.Abs(mine - rgb[i * 3 + ch]);
+                        sum += diff; if (diff > max) max = diff;
+                    }
+                }
+                Console.WriteLine($"{Path.GetFileName(f)}: {bmp.Width}x{bmp.Height} {ms} ms mean={sum / (3.0 * bmp.Width * bmp.Height):F2} max={max} transparent={transparent}");
+            }
+            return 0;
+        }
         if (args.Length >= 2 && args[0] == "dump")
         {
             byte[] data = System.IO.File.ReadAllBytes(args[1]);
             WebUrl.TryParse(args.Length > 2 ? args[2] : "http://localhost/", out WebUrl u);
             int max = args.Length > 3 ? int.Parse(args[3]) : 120;
+            // Further arguments: CSS files standing in for the page's <link>ed sheets
+            // (READER=1 in the environment lays out without styles).
+            var external = new List<CssStyleSheet>();
+            long tCss = long.MaxValue;
+            for (int r = 0; r < 3; r++)
+            {
+                var csw = System.Diagnostics.Stopwatch.StartNew();
+                external.Clear();
+                for (int k = 4; k < args.Length; k++)
+                    external.Add(CssStyleSheet.Parse(System.IO.File.ReadAllText(args[k])));
+                tCss = Math.Min(tCss, csw.ElapsedTicks);
+            }
+            bool styled = Environment.GetEnvironmentVariable("READER") != "1";
+            WebPage Load(string text, string charset)
+            {
+                WebPage pg = WebPage.FromHtml(u, text, charset, data.Length);
+                if (external.Count > 0)
+                {
+                    var all = new List<CssStyleSheet>(pg.StyleSheets);
+                    all.AddRange(external);
+                    pg.StyleSheets = all;
+                }
+                return pg;
+            }
             // Warm-up rounds first (JIT), then the best of 5 timed rounds of each phase.
             for (int w = 0; w < 3; w++)
-                WebPage.FromHtml(u, WebTextDecoder.Decode(data, null, out _), "utf-8", data.Length).GetLayout(840, M);
+                Load(WebTextDecoder.Decode(data, null, out _), "utf-8").GetLayout(840, M, styled);
             long tDecode = long.MaxValue, tParse = long.MaxValue, tLayout = long.MaxValue;
-            string html = null; string cs = null; WebLayout dl = null;
+            string html = null; string cs = null; WebLayout dl = null; WebPage dp = null;
             for (int r = 0; r < 5; r++)
             {
                 var sw = System.Diagnostics.Stopwatch.StartNew();
                 html = WebTextDecoder.Decode(data, null, out cs);
                 long a = sw.ElapsedTicks;
-                WebPage dp = WebPage.FromHtml(u, html, cs, data.Length);
+                dp = Load(html, cs);
                 long b = sw.ElapsedTicks;
-                dl = dp.GetLayout(840, M);
+                dl = dp.GetLayout(840, M, styled);
                 long c = sw.ElapsedTicks;
                 tDecode = Math.Min(tDecode, a); tParse = Math.Min(tParse, b - a); tLayout = Math.Min(tLayout, c - b);
             }
             double f = 1000.0 / System.Diagnostics.Stopwatch.Frequency;
-            Console.WriteLine("time ms (best of 5): decode=" + (int)(tDecode * f) + " parse=" + (int)(tParse * f) + " layout=" + (int)(tLayout * f));
-            Console.WriteLine("lines=" + dl.Lines.Count + " links=" + dl.Links.Count + " height=" + dl.ContentHeight + " charset=" + cs);
+            Console.WriteLine("time ms (best of 5): decode=" + (int)(tDecode * f) + " parse=" + (int)(tParse * f) + " layout=" + (int)(tLayout * f) +
+                (external.Count > 0 ? " css-parse=" + (int)(tCss * f) : string.Empty));
+            Console.WriteLine("lines=" + dl.Lines.Count + " links=" + dl.Links.Count + " height=" + dl.ContentHeight + " charset=" + cs +
+                " styled=" + dl.Styled + " page-bg=" + dl.PageBackground.ToString("X8") + " boxes=" + dl.Boxes.Count);
+            {
+                int imgRuns = 0, imgPixels = 0;
+                foreach (var line in dl.Lines) foreach (var r in line.Runs) if (r.Image != null) { imgRuns++; imgPixels += r.Width * r.ImageHeight; }
+                Console.WriteLine("images registered=" + dp.Images.Count + " shown=" + imgRuns + " waits=" + dl.WaitsForImages +
+                    " display-pixels=" + imgPixels + " (" + imgPixels * 4 / 1024 + " KB)");
+            }
             for (int i = 0; i < dl.Lines.Count && i < max; i++)
             {
                 var sb = new StringBuilder(new string(' ', Math.Max(0, (dl.Lines[i].Runs.Count > 0 ? dl.Lines[i].Runs[0].X : 0) / 6)));
                 if (dl.Lines[i].IsRule) sb.Append("----------------");
                 foreach (WebRun r in dl.Lines[i].Runs)
-                    sb.Append(r.LinkIndex >= 0 ? "[" + r.Text + "]" : r.Text).Append(' ');
+                {
+                    sb.Append(r.LinkIndex >= 0 ? "[" + r.Text + "]" : r.Text);
+                    if (r.Color != 0 || r.Background != 0)
+                        sb.Append("{").Append(r.Color != 0 ? (r.Color & 0xFFFFFF).ToString("x6") : "-")
+                          .Append(r.Background != 0 ? "/" + (r.Background & 0xFFFFFF).ToString("x6") + (r.OwnBackground ? "*" : string.Empty) : string.Empty).Append("}");
+                    if (r.Font != WebFont.Body) sb.Append("<").Append(r.Font.ToString()[0]).Append(">");
+                    sb.Append(' ');
+                }
                 Console.WriteLine(sb.ToString());
             }
             return 0;
@@ -85,6 +154,9 @@ internal static class Program
         Layout();
         ReaderLayout();
         Forms();
+        History();
+        Css();
+        Images();
         Robustness();
         Console.WriteLine(_failures == 0
             ? "WebEngineSmoke: PASS (" + _checks + " checks)"
@@ -419,6 +491,366 @@ internal static class Program
         page.GetLayout(300, M);
         Equal("zażółć gęślą", page.Forms.Controls[1].Value, "typed value survives a relayout");
         Check(page.GetLayout(120, M).Lines.Count > 0, "very narrow layout with boxes");
+    }
+
+    private static WebPage BigPage(string name, int kb)
+    {
+        string text = new string('x', 100);
+        var sb = new StringBuilder("<title>" + name + "</title>");
+        for (int i = 0; i < kb * 1024 / 220; i++) sb.Append("<p>").Append(text).Append("</p>");
+        WebUrl.TryParse("https://site.pl/" + name, out WebUrl u);
+        return WebPage.FromHtml(u, sb.ToString(), "utf-8", sb.Length);
+    }
+
+    private static void History()
+    {
+        // Memory estimate: grows with the content, and the layout adds to it.
+        WebPage small = BigPage("s", 10), big = BigPage("b", 400);
+        Check(big.EstimatedBytes > small.EstimatedBytes * 20, "estimate grows with the page (" + small.EstimatedBytes + " / " + big.EstimatedBytes + ")");
+        long before = big.EstimatedBytes;
+        big.GetLayout(600, M);
+        Check(big.EstimatedBytes > before, "layout is counted");
+        big.ReleaseLayout();
+        Equal(before, big.EstimatedBytes, "ReleaseLayout drops the layout's share");
+
+        // Entry limit.
+        var h = new WebHistory();
+        for (int i = 0; i < 150; i++) h.Push(WebUrl.FromUserInput("http://h" + i + ".pl/"), null);
+        Equal(WebHistory.MaxEntries, h.Count, "history keeps at most MaxEntries entries");
+        Equal(WebHistory.MaxEntries - 1, h.Index, "index follows the dropped oldest entries");
+        Equal("h149.pl", h.Current.Url.Host, "newest entry is current");
+        Equal("h50.pl", h[0].Url.Host, "oldest entries were dropped");
+
+        // Byte budget: the current page always stays; nearest pages are kept first.
+        h = new WebHistory();
+        var pages = new List<WebPage>();
+        for (int i = 0; i < 10; i++) pages.Add(BigPage("p" + i, 300));
+        long one = pages[0].EstimatedBytes;
+        h.CacheBudgetBytes = one * 3 + one / 2;
+        foreach (WebPage p in pages) h.Push(p.Url, p);
+        Check(h.CachedBytes <= h.CacheBudgetBytes, "cache stays within the budget (" + h.CachedBytes + " <= " + h.CacheBudgetBytes + ")");
+        Equal(3, h.CachedPages, "three pages fit the budget");
+        Check(h[9].Page != null && h[8].Page != null && h[7].Page != null && h[6].Page == null, "the newest pages are the cached ones");
+        h.Go(-5);
+        h.SetCurrentPage(pages[4]);
+        // Pages 3 and 5 were dropped earlier (trimming never reloads); of the cached 7, 8, 9
+        // the farthest from the current entry goes first.
+        Check(h.Current.Page != null && h[7].Page != null && h[8].Page != null && h[9].Page == null,
+            "after going back, the page farthest from the current one is dropped first");
+        Check(h.CachedBytes <= h.CacheBudgetBytes, "budget holds after moving");
+        h.CacheBudgetBytes = 1;
+        h.Trim();
+        Check(h.Current.Page != null && h.CachedPages == 1, "the current page is kept even over the budget");
+
+        // Forward entries are dropped by a new navigation.
+        h = new WebHistory();
+        for (int i = 0; i < 5; i++) h.Push(WebUrl.FromUserInput("http://f" + i + ".pl/"), null);
+        h.Go(-2);
+        h.Push(WebUrl.FromUserInput("http://new.pl/"), null);
+        Check(h.Count == 4 && !h.CanGoForward && h.Current.Url.Host == "new.pl", "a new page after Back drops the forward entries");
+
+        // A page reached by fragment shares its document: counted once, never dropped with the current page.
+        h = new WebHistory();
+        WebPage doc = BigPage("doc", 300);
+        h.CacheBudgetBytes = doc.EstimatedBytes + 1000;
+        h.Push(doc.Url, doc);
+        h.Push(doc.Url.Resolve("#part"), doc);
+        Check(h[0].Page != null && h[1].Page != null && h.CachedBytes == doc.EstimatedBytes * 2, "a shared page is kept for both entries");
+
+        // POST: kept for a confirmed resend, never with a password.
+        h = new WebHistory();
+        WebHistoryEntry plain = h.Push(WebUrl.FromUserInput("https://s.pl/search"), null, "q=x", false);
+        Check(plain.IsPost && plain.CanResend && plain.PostBody == "q=x", "a POST without a password can be resent");
+        WebHistoryEntry login = h.Push(WebUrl.FromUserInput("https://s.pl/login"), null, "user=a&pw=secret", true);
+        Check(login.IsPost && !login.CanResend && login.PostBody == null, "a POST with a password is not kept");
+        WebHistoryEntry get = h.Push(WebUrl.FromUserInput("https://s.pl/"), null);
+        Check(!get.IsPost && !get.CanResend, "a GET is not a POST");
+        h.Clear();
+        Check(h.Count == 0 && h.Current == null, "Clear forgets everything");
+
+        // The form submission reports a password.
+        WebUrl.TryParse("https://s.pl/", out WebUrl su);
+        string html = "<form method=post><input name=u><input type=password name=p><button>Go</button></form>";
+        WebPage fp = WebPage.FromHtml(su, html, "utf-8", html.Length);
+        WebForm f = fp.Forms.Forms[0];
+        Check(!WebForms.Submit(f, null, su).HasPassword, "an empty password field is not a password");
+        f.Controls[1].Value = "secret";
+        WebSubmission sub = WebForms.Submit(f, null, su);
+        Check(sub.HasPassword && sub.PostBody.Contains("p=secret"), "a typed password is reported");
+    }
+
+    private static WebLayout Styled(string html, int width = 600)
+    {
+        WebUrl.TryParse("https://css.test/", out WebUrl u);
+        return WebPage.FromHtml(u, html, "utf-8", html.Length).GetLayout(width, M);
+    }
+
+    private static WebRun FindRun(WebLayout l, string text)
+    {
+        foreach (WebLine line in l.Lines)
+            foreach (WebRun r in line.Runs)
+                if (r.Text != null && r.Text.Contains(text)) return r;
+        return null;
+    }
+
+    private static WebLine LineOf(WebLayout l, string text)
+    {
+        foreach (WebLine line in l.Lines)
+            foreach (WebRun r in line.Runs)
+                if (r.Text != null && r.Text.Contains(text)) return line;
+        return null;
+    }
+
+    private static void Css()
+    {
+        // Colours.
+        uint c;
+        Check(CssValues.Color("#abc", out c) && c == 0xFFAABBCC, "#rgb");
+        Check(CssValues.Color("#102030", out c) && c == 0xFF102030, "#rrggbb");
+        Check(CssValues.Color("rgb(1, 2, 3)", out c) && c == 0xFF010203, "rgb() with commas");
+        Check(CssValues.Color("rgb(255 0 0 / 50%)", out c) && (c & 0xFFFFFF) == 0xFF0000 && (c >> 24) == 128, "rgb() with a slash alpha: " + c.ToString("X8"));
+        Check(CssValues.Color("hsl(120, 100%, 25%)", out c) && c == 0xFF008000, "hsl(): " + c.ToString("X8"));
+        Check(CssValues.Color("SteelBlue", out c) && c == 0xFF4682B4, "named colour, any case");
+        Check(!CssValues.Color("notacolour", out c), "unknown colour is rejected");
+        Equal(24, CssValues.LengthPx("1.5em", 16, 16, -1), "em length");
+        Equal(32, CssValues.LengthPx("2rem", 10, 16, -1), "rem length uses the root size");
+        Equal(-1, CssValues.LengthPx("calc(1px + 2em)", 16, 16, -1), "calc() is not guessed");
+
+        // Selectors and specificity.
+        CssSelector sel = CssSelectorParser.Parse("div.a > p.b#c:first-child");
+        Check(sel != null && sel.Parts.Length == 2 && sel.Combinators[0] == '>', "compound and child combinator");
+        Equal(1 * 65536 + 3 * 256 + 2, sel.Specificity, "specificity (1 id, 2 classes + 1 pseudo, 2 tags)");
+        Check(CssSelectorParser.Parse("a + b") == null && CssSelectorParser.Parse("p::before") == null && CssSelectorParser.Parse("a:hover") == null,
+            "sibling combinators, pseudo-elements and states never match");
+
+        // Cascade: specificity, order, !important, inline style, inheritance.
+        WebLayout l = Styled("<style>p{color:#111111} .x{color:#222222} p{color:#333333} #i{color:#444444}" +
+                             ".imp{color:#555555 !important} body{color:#666666}</style>" +
+                             "<p>plain</p><p class=x>classy</p><p class=x id=i>idd</p>" +
+                             "<p class=imp style='color:#777777'>important</p><p style='color:#888888'>inline</p><div>inherited</div>");
+        Check(l.Styled, "a page with a style sheet is styled");
+        Equal(0xFF333333u, FindRun(l, "plain").Color, "the later of two equal rules wins");
+        Equal(0xFF222222u, FindRun(l, "classy").Color, "a class beats a tag");
+        Equal(0xFF444444u, FindRun(l, "idd").Color, "an id beats a class");
+        Equal(0xFF555555u, FindRun(l, "important").Color, "!important beats an inline style");
+        Equal(0xFF888888u, FindRun(l, "inline").Color, "an inline style beats rules");
+        Equal(0xFF666666u, FindRun(l, "inherited").Color, "colour is inherited");
+
+        // Custom properties and media queries.
+        l = Styled("<style>:root{--main:#123456;--alias:var(--main)} p{color:var(--alias)} " +
+                   "span{color:var(--missing, #654321)} @media (min-width:1000px){p{color:red}} " +
+                   "@media screen and (max-width:900px){div{color:#0000ff}} @media print{div{color:red}}</style>" +
+                   "<p>var</p><span>fallback</span><div>media</div>", 600);
+        Equal(0xFF123456u, FindRun(l, "var").Color, "var() through another var()");
+        Equal(0xFF654321u, FindRun(l, "fallback").Color, "var() fallback");
+        Equal(0xFF0000FFu, FindRun(l, "media").Color, "@media max-width applies, min-width and print do not");
+
+        // Hiding.
+        l = Styled("<style>.gone{display:none} .sr{position:absolute;clip:rect(0 0 0 0);width:1px;height:1px} " +
+                   ".skip{position:absolute;left:-9999px} .ghost{visibility:hidden}</style>" +
+                   "<p>shown <span class=gone>GONE</span><span class=sr>SR</span><a class=skip href=#x>SKIP</a><b class=ghost>GHOST</b></p>");
+        string text = AllText(l);
+        Check(text.Contains("shown") && !text.Contains("GONE") && !text.Contains("SR") && !text.Contains("SKIP") && !text.Contains("GHOST"),
+            "display:none, visually hidden, off-screen and invisible elements are left out: " + text);
+
+        // Inline menus, list markers, alignment.
+        l = Styled("<style>ul.menu li{display:inline} ul.plain{list-style:none} h1{text-align:center}</style>" +
+                   "<ul class=menu><li>One</li><li>Two</li></ul><ul class=plain><li>Bare</li></ul><h1>Mid</h1>", 600);
+        WebLine menu = LineOf(l, "One");
+        Check(menu != null && ReferenceEquals(menu, LineOf(l, "Two")), "display:inline list items share a line");
+        Check(!AllText(l).Contains("•"), "no bullets for inline items or list-style:none: " + AllText(l));
+        WebRun mid = FindRun(l, "Mid");
+        Check(mid != null && mid.X > 150, "text-align:center moves the heading right (x=" + (mid?.X ?? -1) + ")");
+
+        // Backgrounds, page background, link colour, fonts.
+        l = Styled("<style>body{background:#fafafa;color:#222} .box{background-color:#ffeeaa;padding:6px} mark{background:yellow} " +
+                   "p.small{font-size:11px} h1{font-size:2em}</style>" +
+                   "<div class=box>inside <a href=/x>link</a></div><p>a <mark>marked</mark> word</p><p class=small>tiny</p><h1>Big</h1>");
+        Equal(0xFFFAFAFAu, l.PageBackground, "page background from body");
+        Check(l.Boxes.Count == 1 && l.Boxes[0].Color == 0xFFFFEEAA && l.Boxes[0].Height > 0, "a block background becomes a box");
+        Equal(0xFFFFEEAAu, FindRun(l, "inside").Background, "text in the box is drawn on its colour");
+        Equal(0u, FindRun(l, "link").Color, "a link does not inherit the text colour");
+        WebRun marked = FindRun(l, "marked");
+        Check(marked.OwnBackground && marked.Background == 0xFFFFFF00, "an inline background is the run's own");
+        Equal(WebFont.Small, FindRun(l, "tiny").Font, "font-size 11px uses the small face");
+        Equal(WebFont.Heading, FindRun(l, "Big").Font, "h1 at 2em uses the heading face");
+
+        // Presentational attributes and table rows (Hacker News style).
+        l = Styled("<style>td{color:#828282}</style><center><table bgcolor=#f6f6ef><tr><td bgcolor=ff6600>banner</td></tr>" +
+                   "<tr><td>1.</td><td><a href=/a>title</a></td></tr><tr><td bgcolor=#eeeeee>cell</td><td>other</td></tr></table></center>" +
+                   "<p align=right>right</p><font color=green>green</font>");
+        Check(l.Boxes.Exists(b => b.Color == 0xFFF6F6EF) && l.Boxes.Exists(b => b.Color == 0xFFFF6600 && b.Height > 0),
+            "bgcolor on a table and on a row's only cell make boxes");
+        Check(ReferenceEquals(LineOf(l, "1."), LineOf(l, "title")), "cells of a row stay on one line inside <center>");
+        Check(FindRun(l, "1.").X < 100, "a table inside <center> starts left-aligned (x=" + FindRun(l, "1.").X + ")");
+        Check(FindRun(l, "cell").OwnBackground && !FindRun(l, "other").OwnBackground, "a cell beside others has its own background");
+        Check(FindRun(l, "right").X > 300, "align=right on a paragraph");
+        Equal(0xFF008000u, FindRun(l, "green").Color, "<font color>");
+
+        // Width and centring of a column.
+        l = Styled("<style>.col{max-width:300px;margin:0 auto}</style><div class=col>column text</div>", 800);
+        WebRun col = FindRun(l, "column");
+        Check(col.X >= 240 && col.X <= 260, "max-width with auto margins centres the column (x=" + col.X + ")");
+
+        // example.com: background on html via light-dark(), a centred body column.
+        l = Styled("<html><style>html{color-scheme:light dark;background:light-dark(#eee,#222)}" +
+                   "body{font:16px/1.6 system-ui,sans-serif;max-width:26em;margin:auto;padding:25vh 2em 2em;text-align:center}</style>" +
+                   "<body><p>This domain is for use in documentation examples without needing permission.</p></body></html>", 840);
+        Equal(0xFFEEEEEEu, l.PageBackground, "light-dark() picks the light colour; html background fills the page");
+        int minX = int.MaxValue, maxX = 0;
+        foreach (WebLine line in l.Lines) foreach (WebRun r in line.Runs) { minX = Math.Min(minX, r.X); maxX = Math.Max(maxX, r.X + r.Width); }
+        Check(minX >= 200 && maxX <= 640, "body max-width with margin:auto makes a centred column (" + minX + ".." + maxX + ")");
+
+        // The reader view ignores the page's style.
+        WebUrl.TryParse("https://css.test/", out WebUrl u);
+        string html = "<style>p{color:#ff0000} .h{display:none}</style><p>red</p><p class=h>hidden by css</p>";
+        WebLayout reader = WebPage.FromHtml(u, html, "utf-8", html.Length).GetLayout(600, M, false);
+        Check(!reader.Styled && FindRun(reader, "red").Color == 0 && AllText(reader).Contains("hidden by css"), "reader view: no page colours or CSS hiding");
+
+        // Style sources: media, rel, document order.
+        HtmlDocument d = HtmlParser.Parse("<link rel=stylesheet href=/a.css><style media=print>p{}</style><link rel='alternate stylesheet' href=/b.css>" +
+                                          "<style>q{}</style><link rel=stylesheet media=print href=/c.css><link rel=icon href=/i.png>");
+        Check(d.StyleSources.Count == 2 && d.StyleSources[0].Href == "/a.css" && d.StyleSources[1].Text == "q{}",
+            "style sources: screen sheets in order, print and alternate ones left out (" + d.StyleSources.Count + ")");
+
+        // Robustness: broken style sheets never throw and keep what they can.
+        foreach (string bad in new[] { "{{{", "}}}p{color:red", "p{color:\"unterminated}", "@media (min-width:{", "a{b:c;;;d}", "/* open comment",
+                                       "@font-face{src:url(x)} p{color:#010101}", "p{background:url(data:image/png;base64,AA==) #020202}" })
+        {
+            CssStyleSheet sh = CssStyleSheet.Parse(bad);
+            Check(sh != null, "broken CSS parses without throwing: " + bad);
+        }
+        Equal(1, CssStyleSheet.Parse("@font-face{src:url(x)} p{color:#010101}").Rules.Count, "@font-face is skipped, the next rule kept");
+        CssStyleSheet bgs = CssStyleSheet.Parse("p{background:url(data:image/png;base64,AA==) #020202}");
+        Check(bgs.Rules.Count == 1 && bgs.Rules[0].Declarations[0].Value.EndsWith("#020202"), "a data: URL with ';' stays one declaration");
+    }
+
+    // 24x16: left half red (200,30,40), right half blue (20,60,220).
+    private const string JpegB64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAIBAQEBAQIBAQECAgICAgQDAgICAgUEBAMEBgUGBgYFBgYGBwkIBgcJBwYGCAsICQoKCgoKBggLDAsKDAkKCgr/2wBDAQICAgICAgUDAwUKBwYHCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgr/wAARCAAQABgDAREAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwD5Hr8fP9UDn/HX/Lr/AMD/APZa/t76G3/M8/7lv/dg/hX6an/Mh/7mv/dc5+v7eP4VPQK/xDP91Dn/AB1/y6/8D/8AZa/t76G3/M8/7lv/AHYP4V+mp/zIf+5r/wB1zn6/t4/hU//Z";
+    private const string ProgressiveJpegB64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAIBAQEBAQIBAQECAgICAgQDAgICAgUEBAMEBgUGBgYFBgYGBwkIBgcJBwYGCAsICQoKCgoKBggLDAsKDAkKCgr/2wBDAQICAgICAgUDAwUKBwYHCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgr/wgARCAAQABgDASIAAhEBAxEB/8QAFgABAQEAAAAAAAAAAAAAAAAABQAH/8QAFgEBAQEAAAAAAAAAAAAAAAAACAMH/9oADAMBAAIQAxAAAAHIz0D77afUpyh//8QAFhABAQEAAAAAAAAAAAAAAAAABBAA/9oACAEBAAEFAs6un//EABoRAAAHAAAAAAAAAAAAAAAAAAIEBxA2grP/2gAIAQMBAT8BUuEmqaAb/8QAGhEAAAcAAAAAAAAAAAAAAAAAAgQHEDaCs//aAAgBAgEBPwFOJmVvmNv/xAAWEAEBAQAAAAAAAAAAAAAAAAACEAD/2gAIAQEABj8Cxpn/xAAWEAEBAQAAAAAAAAAAAAAAAADBEAD/2gAIAQEAAT8hzlcn/9oADAMBAAIAAwAAABAMD//EABQRAQAAAAAAAAAAAAAAAAAAABD/2gAIAQMBAT8QDv/EABQRAQAAAAAAAAAAAAAAAAAAABD/2gAIAQIBAT8QFv/EABQQAQAAAAAAAAAAAAAAAAAAACD/2gAIAQEAAT8QRF//2Q==";
+    // 4x2 GIF: red, green, blue(transparent), red / blue, green, red, blue.
+    private const string GifB64 = "R0lGODlhBAACAIEAAP8AAAD/AAAA/wAAACH5BAEAAAIALAAAAAAEAAIAAAgLAAEEEABAQICCAQEAOw==";
+
+    private static bool Near(int argb, int r, int g, int b, int tolerance = 12) =>
+        Math.Abs(((argb >> 16) & 0xFF) - r) <= tolerance && Math.Abs(((argb >> 8) & 0xFF) - g) <= tolerance && Math.Abs((argb & 0xFF) - b) <= tolerance;
+
+    private static WebRun FindImage(WebLayout l, int nth = 0)
+    {
+        foreach (WebLine line in l.Lines)
+            foreach (WebRun r in line.Runs)
+                if (r.Image != null && nth-- == 0) return r;
+        return null;
+    }
+
+    private static void Images()
+    {
+        // Decoders.
+        foreach (string b64 in new[] { JpegB64, ProgressiveJpegB64 })
+        {
+            byte[] data = Convert.FromBase64String(b64);
+            Equal(WebImageFormat.Jpeg, WebImageCodec.Sniff(data), "JPEG is recognised");
+            Check(WebImageCodec.ReadSize(data, out int w, out int h) && w == 24 && h == 16, "JPEG size from the header");
+            WebBitmap bmp = WebImageCodec.Decode(data);
+            Check(bmp != null && bmp.Width == 24 && bmp.Height == 16, "JPEG decodes");
+            Check(Near(bmp.Pixels[3 * 24 + 3], 200, 30, 40) && Near(bmp.Pixels[10 * 24 + 20], 20, 60, 220),
+                "JPEG colours: " + bmp.Pixels[3 * 24 + 3].ToString("X8") + " " + bmp.Pixels[10 * 24 + 20].ToString("X8"));
+            // Broken data never throws.
+            for (int cut = 20; cut < data.Length; cut += 97)
+            {
+                byte[] part = new byte[cut];
+                Array.Copy(data, part, cut);
+                WebImageCodec.Decode(part);
+            }
+            var rnd = new Random(7);
+            for (int i = 0; i < 40; i++)
+            {
+                byte[] bad = (byte[])data.Clone();
+                for (int k = 0; k < 6; k++) bad[rnd.Next(bad.Length)] = (byte)rnd.Next(256);
+                WebImageCodec.Decode(bad);
+            }
+        }
+        Check(true, "truncated and corrupted JPEGs decode without exceptions");
+        byte[] gif = Convert.FromBase64String(GifB64);
+        WebBitmap g = WebImageCodec.Decode(gif);
+        Check(g != null && g.Width == 4 && g.Height == 2, "GIF decodes");
+        Check(Near(g.Pixels[0], 255, 0, 0, 0) && Near(g.Pixels[1], 0, 255, 0, 0) && ((uint)g.Pixels[2] >> 24) == 0 && Near(g.Pixels[5], 0, 255, 0, 0),
+            "GIF palette and transparency");
+        Check(WebImageCodec.Decode(new byte[] { 1, 2, 3 }) == null && WebImageCodec.Decode(Encoding.ASCII.GetBytes("<svg xmlns='x'></svg>....")) == null,
+            "unknown data and SVG are not decoded");
+        byte[] huge = Convert.FromBase64String(JpegB64);
+        huge[huge.Length - 1] = huge[huge.Length - 1]; // keep the data, fake the header size:
+        int sof = 2; while (!(huge[sof] == 0xFF && huge[sof + 1] == 0xC0)) sof++;
+        huge[sof + 5] = 0x40; huge[sof + 7] = 0x40; // 16384 x 16384
+        Check(WebImageCodec.Decode(huge) == null, "an image over the pixel limit is refused before decoding");
+        int[] scaled = WebImageCodec.Scale(g, 2, 1, 0xFFFFFFFF);
+        Check(scaled.Length == 2 && ((uint)scaled[1] >> 24) == 0xFF, "scaling makes transparent pixels opaque over the background");
+
+        // Layout: declared sizes reserve space, unknown sizes show the alt text until loaded.
+        string html = "<p>before <img src=/a.jpg width=120 height=80 alt=A> after</p>" +
+                      "<p><img src=/b.gif alt=Bee></p><p><img src=/pixel.gif width=1 height=1></p>" +
+                      "<p><img src=/wide.jpg width=2000 height=1000></p><p><img src='data:image/gif;base64," + GifB64 + "' alt=inline></p>" +
+                      "<p><img src='data:image/gif;base64,AAAA' data-src=/lazy.jpg width=50 height=40></p>";
+        WebUrl.TryParse("https://img.test/dir/page.html", out WebUrl u);
+        WebPage page = WebPage.FromHtml(u, html, "utf-8", html.Length);
+        WebLayout l = page.GetLayout(640, M);
+        WebRun a = FindImage(l);
+        Check(a != null && a.Width == 120 && a.ImageHeight == 80 && a.Image.Url.ToString() == "https://img.test/a.jpg", "declared size reserves the image's box");
+        Check(LineOf(l, "before") != null && LineOf(l, "before").Height >= 80, "the line grows to the image");
+        Check(AllText(l).Contains("[Bee]") && l.WaitsForImages, "an image of unknown size shows its alt text and waits");
+        Check(!AllText(l).Contains("pixel"), "1x1 tracking pixels are left out");
+        WebRun wide = FindImage(l, 1);
+        Check(wide != null && wide.Width <= 640 - 2 * 8 && wide.ImageHeight == wide.Width / 2, "a too wide image is scaled down, keeping its shape (" + wide?.Width + "x" + wide?.ImageHeight + ")");
+        Check(wide.Image.TargetWidth == wide.Width, "the loader is told the display size");
+        WebRun lazy = FindImage(l, 2);
+        Check(lazy != null && lazy.Image.Url != null && lazy.Image.Url.ToString().EndsWith("/lazy.jpg"), "data-src wins over a placeholder src");
+        Equal(5, page.Images.Count, "images registered once each (no tracking pixel)");
+
+        // Loading: the inline GIF, then a JPEG for /b.gif, then the page lays out again with real sizes.
+        WebImage inline = null, bee = null;
+        WebImage next;
+        while ((next = page.Images.NextPending()) != null)
+        {
+            string url = next.Url?.ToString() ?? "inline";
+            if (next.InlineData != null) { inline = next; WebImageLoader.Finish(page.Images, next, next.InlineData, 0xFFFFFFFF); }
+            else if (url.EndsWith("/b.gif")) { bee = next; WebImageLoader.Finish(page.Images, next, Convert.FromBase64String(ProgressiveJpegB64), 0xFFFFFFFF); }
+            else if (url.EndsWith("/a.jpg")) WebImageLoader.Finish(page.Images, next, Convert.FromBase64String(JpegB64), 0xFFFFFFFF);
+            else WebImageLoader.Finish(page.Images, next, Encoding.ASCII.GetBytes("<svg></svg>  not an image at all"), 0xFFFFFFFF);
+        }
+        Check(inline != null && inline.State == WebImageState.Ready && inline.Width == 4, "a data: image loads without the network");
+        Check(bee.State == WebImageState.Ready && bee.NaturalWidth == 24, "a loaded image knows its natural size");
+        page.ReleaseLayout();
+        l = page.GetLayout(640, M);
+        Check(!l.WaitsForImages && !AllText(l).Contains("[Bee]"), "after loading, the alt text is replaced by the image");
+        WebRun a2 = FindImage(l);
+        int[] shown = a2.Image.PixelsAt(a2.Width, a2.ImageHeight);
+        Check(shown != null && shown.Length == 120 * 80 && Near(shown[10 * 120 + 10], 200, 30, 40) && Near(shown[40 * 120 + 100], 20, 60, 220),
+            "a small image is scaled up to its box when drawn");
+        Check(page.Images.EstimatedBytes > 120 * 80 * 4 && page.EstimatedBytes > page.Images.EstimatedBytes, "image memory counts towards the page");
+        bool failedSvg = false;
+        foreach (WebLine line in l.Lines) foreach (WebRun r in line.Runs)
+            if (r.Image != null && r.Image.State == WebImageState.Failed && r.Image.FailReason.Contains("Svg")) failedSvg = true;
+        Check(failedSvg, "a failed image with a declared size keeps its box (drawn as a frame)");
+
+        // Budget: an image that does not fit the page budget fails instead of growing memory.
+        var set = new WebImageSet();
+        WebImage first = set.Get(u, "/1.jpg");
+        first.TargetWidth = 2048; first.TargetHeight = 2048;
+        WebImage big = set.Get(u, "/2.jpg");
+        first.Pixels = new int[WebImageLoader.PagePixelBudgetBytes / 4 - 10];
+        first.State = WebImageState.Ready;
+        Check(!WebImageLoader.Finish(set, big, Convert.FromBase64String(JpegB64), 0xFFFFFFFF) && big.FailReason.Contains("budget"), "the page image budget is enforced");
+        int count = 0;
+        for (int i = 0; i < 200; i++) if (set.Get(u, "/many" + i + ".png") != null) count++;
+        Equal(WebImageSet.MaxImages - 2, count, "at most MaxImages images per page");
+    }
+
+    private static string AllText(WebLayout l)
+    {
+        var sb = new StringBuilder();
+        foreach (WebLine line in l.Lines)
+            foreach (WebRun r in line.Runs)
+                sb.Append(r.Text).Append(' ');
+        return sb.ToString();
     }
 
     private static void Robustness()

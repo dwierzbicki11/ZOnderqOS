@@ -43,6 +43,20 @@ namespace ZonderqOS.Web
         public WebTextKind Kind;
         public int LinkIndex = -1;
         public int ControlIndex = -1;   // a form control box (WebForms.Controls); Text is empty
+        public WebImage Image;          // an image: Width x ImageHeight, bottom on the line's baseline; Text is empty
+        public int ImageHeight;
+        // Page styles (only when the layout is Styled): 0 = the renderer's default for Kind.
+        public uint Color;
+        public uint Background;         // the colour behind the text (0 = the page background)
+        public bool OwnBackground;      // an inline element's background: filled behind the run
+        public CssDecoration Decoration;
+    }
+
+    /// <summary>A block element's background, drawn before the text.</summary>
+    public sealed class WebBox
+    {
+        public int X, Y, Width, Height;
+        public uint Color;
     }
 
     public sealed class WebLine
@@ -52,6 +66,8 @@ namespace ZonderqOS.Web
         public bool IsRule;       // horizontal rule (hr): drawn across RuleX..RuleX+RuleWidth
         public int RuleX;
         public int RuleWidth;
+        internal CssAlign Align;  // text-align of the block the line belongs to
+        internal int Left, Right; // that block's content edges
         public readonly List<WebRun> Runs = new List<WebRun>();
     }
 
@@ -69,6 +85,14 @@ namespace ZonderqOS.Web
         public int Width;
         public int ContentHeight;
         public bool Truncated;
+        /// <summary>An image without a declared size is still loading: lay out again once it arrives.</summary>
+        public bool WaitsForImages;
+        /// <summary>Laid out with the page's style sheets: draw with page colours on PageBackground.</summary>
+        public bool Styled;
+        public uint PageBackground = 0xFFFFFFFF;
+        public readonly List<WebBox> Boxes = new List<WebBox>();
+        /// <summary>Approximate managed memory of the layout (lines, runs, links, anchors).</summary>
+        public long EstimatedBytes;
 
         /// <summary>Index of the first line whose bottom is below <paramref name="y"/>.</summary>
         public int FirstLineAtOrBelow(int y)
@@ -159,6 +183,19 @@ namespace ZonderqOS.Web
         private WebTextKind _kind = WebTextKind.Normal;
         private int _link = -1;
         private bool _breakPending;   // a generic block ended or began: break before the next content
+        // Page styles (null in reader mode): the current element's computed style and what it means here.
+        private readonly CssCascade _css;
+        private CssComputed _style;
+        private uint _color;          // 0 = the renderer's default for the kind
+        private uint _textBg;         // opaque colour behind the text, 0 = the page background
+        private bool _ownBg;          // _textBg comes from an inline element: fill it behind runs
+        private CssDecoration _deco;
+        private CssAlign _align;
+        private int _right;           // right edge of the current block's content
+        private string _nextMarker;   // the bullet or number WalkList chose for the next li
+        private int _cell;            // depth of td/th: cells share a line, so blocks in them get no margins or boxes
+        private int _rowTop = -1;     // top of the current table row (for row backgrounds)
+        private readonly List<WebBox> _rowBoxes = new List<WebBox>();
         private int _form;            // depth of <form>: controls outside a form only work with JavaScript
         private HtmlNode _skip;       // the <main> element, already laid out first
         private readonly int[] _spaceWidth = new int[4];
@@ -167,12 +204,17 @@ namespace ZonderqOS.Web
         private readonly StringBuilder _runText = new StringBuilder(256);
         private WebRun _openRun;
 
-        private WebLayoutEngine(IWebTextMeasurer m, WebUrl baseUrl, int width, WebForms forms)
+        private readonly WebImageSet _images;
+
+        private WebLayoutEngine(IWebTextMeasurer m, WebUrl baseUrl, int width, WebForms forms, CssCascade css, WebImageSet images)
         {
+            _images = images;
             _m = m;
             _forms = forms;
             _base = baseUrl;
+            _css = css;
             _width = Math.Max(120, width);
+            _right = _width - Margin;
             _layout.Width = _width;
             _indent = Margin;
             _y = Margin;
@@ -180,16 +222,37 @@ namespace ZonderqOS.Web
                 _spaceWidth[f] = Math.Max(3, m.Width(" ", (WebFont)f));
         }
 
-        public static WebLayout Build(HtmlDocument doc, WebUrl baseUrl, int width, IWebTextMeasurer measurer, WebForms forms = null)
+        public static WebLayout Build(HtmlDocument doc, WebUrl baseUrl, int width, IWebTextMeasurer measurer, WebForms forms = null,
+            CssCascade css = null, WebImageSet images = null)
         {
-            var e = new WebLayoutEngine(measurer, baseUrl, width, forms ?? WebForms.Build(doc));
+            var e = new WebLayoutEngine(measurer, baseUrl, width, forms ?? WebForms.Build(doc), css, images);
             HtmlNode body = doc.Root.Find("body") ?? doc.Root;
+            if (css != null)
+                e.StartStyles(doc, body);
             // Content first: the page's <main> comes before its menus and sidebars,
             // which follow after a rule (a text browser has no columns).
             HtmlNode main = body.Find("main");
             if (main != null && !IsHidden(main) && HasText(main, 200))
             {
+                // The ancestor filter needs main's ancestors on its stack (and their styles).
+                var chain = new List<HtmlNode>();
+                for (HtmlNode a = main.Parent; a != null && !ReferenceEquals(a, body) && a.Tag != null; a = a.Parent)
+                    chain.Add(a);
+                CssComputed outer = e._style;
+                if (css != null)
+                {
+                    for (int k = chain.Count - 1; k >= 0; k--)
+                    {
+                        e._style = css.Compute(chain[k], e._style, false);
+                        css.Push(chain[k]);
+                    }
+                }
                 e.Element(main);
+                if (css != null)
+                {
+                    for (int k = 0; k < chain.Count; k++) css.Pop();
+                    e._style = outer;
+                }
                 e.Block(8);
                 e._layout.Lines.Add(new WebLine { Y = e._y + e._pendingMargin, Height = 9, IsRule = true, RuleX = Margin, RuleWidth = e.Right - Margin });
                 e._y += e._pendingMargin + 9;
@@ -200,10 +263,65 @@ namespace ZonderqOS.Web
             e.Walk(body);
             e.FinishLine();
             e._layout.ContentHeight = e._y + Margin;
+            e._layout.EstimatedBytes = e.EstimateLayoutBytes();
             return e._layout;
         }
 
-        private int Right => _width - Margin;
+        private int Right => _right;
+
+        /// <summary>The root and body styles: inherited by everything, and the page background.</summary>
+        private void StartStyles(HtmlDocument doc, HtmlNode body)
+        {
+            _layout.Styled = _css.RuleCount > 0;
+            // A page without <html> or <body> still has them, as in browsers: rules for
+            // :root, html and body apply to stand-ins that are not part of the tree.
+            HtmlNode html = doc.Root.Find("html") ?? HtmlNode.Element("html");
+            var initial = new CssComputed();
+            CssComputed root = _css.Compute(html, initial, true);
+            _css.Push(html);
+            HtmlNode bodyStyle = body.Tag != null && !ReferenceEquals(body, doc.Root) ? body : new HtmlNode { Tag = "body", Parent = html };
+            _style = _css.Compute(bodyStyle, root, false);
+            _css.Push(bodyStyle);
+            uint bg = _style.Background != 0 ? _style.Background : root.Background;
+            _layout.PageBackground = bg != 0 ? CssValues.Over(bg, 0xFFFFFFFF) : 0xFFFFFFFF;
+            _color = _style.Color;
+            _align = _style.Align;
+            _font = MapFont(_style.FontPx);
+            // The body's own column: max-width with auto margins (a centred reading column).
+            int avail = _right - _indent;
+            if (_style.Width >= 160 && _style.Width < avail)
+            {
+                if (_style.CenterBox) _indent += (avail - _style.Width) / 2;
+                _right = _indent + _style.Width;
+            }
+            else if (_style.Indent > 0 && _style.Indent < avail / 3)
+                _indent += _style.Indent;
+        }
+
+        /// <summary>A CSS font size mapped to the nearest of the system font's four faces.</summary>
+        internal static WebFont MapFont(float px)
+        {
+            if (px < 12f) return WebFont.Small;
+            if (px < 17.5f) return WebFont.Body;
+            if (px < 25f) return WebFont.Subheading;
+            return WebFont.Heading;
+        }
+
+        private static bool IsBlockTag(string tag)
+        {
+            switch (tag)
+            {
+                case "p": case "h1": case "h2": case "h3": case "h4": case "h5": case "h6": case "ul": case "ol":
+                case "li": case "dl": case "dt": case "dd": case "pre": case "blockquote": case "table": case "form":
+                case "hr": case "menu": case "dir": case "listing": case "xmp":
+                    return true;
+                default:
+                    return IsBlock(tag);
+            }
+        }
+
+        private static bool IsTablePart(string tag)
+            => tag == "table" || tag == "tr" || tag == "td" || tag == "th" || tag == "tbody" || tag == "thead" || tag == "tfoot" || tag == "caption";
 
         private void Walk(HtmlNode node)
         {
@@ -225,7 +343,20 @@ namespace ZonderqOS.Web
                 AddText(n.Text);
                 return;
             }
-            if (IsHidden(n) || ReferenceEquals(n, _skip) || (_form == 0 && IsCssToggleMenu(n)))
+            CssComputed cs = null;
+            if (_css != null)
+            {
+                if (n.GetAttribute("hidden") != null || n.GetAttribute("aria-hidden") == "true")
+                    return;
+                cs = _css.Compute(n, _style, false);
+                if (cs.Display == CssDisplay.None || cs.Invisible || cs.OffScreen)
+                    return;
+            }
+            else if (IsHidden(n))
+            {
+                return;
+            }
+            if (ReferenceEquals(n, _skip) || (_form == 0 && IsCssToggleMenu(n)))
                 return;
 
             string id = n.GetAttribute("id");
@@ -236,7 +367,135 @@ namespace ZonderqOS.Web
             WebTextKind savedKind = _kind;
             int savedLink = _link;
             int savedIndent = _indent;
+            CssComputed savedStyle = _style;
+            uint savedColor = _color, savedTextBg = _textBg;
+            bool savedOwnBg = _ownBg;
+            CssDecoration savedDeco = _deco;
+            CssAlign savedAlign = _align;
+            int savedRight = _right;
+            int savedPre = _pre;
 
+            bool blockLevel = false, asInline = false, asBlock = false;
+            WebBox box = null;
+            if (cs != null)
+            {
+                bool tagBlock = IsBlockTag(n.Tag);
+                asInline = cs.Display == CssDisplay.Inline && tagBlock && !IsTablePart(n.Tag);
+                asBlock = cs.Display == CssDisplay.Block && !tagBlock && !IsTablePart(n.Tag) && n.Tag != "br";
+                blockLevel = (tagBlock && !asInline) || asBlock;
+                box = ApplyStyle(n, cs, blockLevel);
+            }
+
+            if (cs != null)
+                _css.Push(n);
+            if (asInline)
+            {
+                // A block the page shows inline (menus made of list items): its content only.
+                _breakPending = false;
+                if (n.Tag == "li" || n.Tag == "ul" || n.Tag == "ol")
+                    _nextMarker = null;
+                Walk(n);
+                _pendingSpace = true;
+            }
+            else
+            {
+                if (asBlock) SoftBreak();
+                ElementCore(n);
+                if (asBlock) SoftBreak();
+            }
+            if (cs != null)
+                _css.Pop();
+
+            if (box != null)
+            {
+                FinishLine();
+                _y += cs.PadBottom;
+                box.Height = _y - box.Y;
+            }
+
+            _font = savedFont;
+            _kind = savedKind;
+            _link = savedLink;
+            _indent = savedIndent;
+            _style = savedStyle;
+            _color = savedColor;
+            _textBg = savedTextBg;
+            _ownBg = savedOwnBg;
+            _deco = savedDeco;
+            _align = savedAlign;
+            _right = savedRight;
+            _pre = savedPre;
+
+            if (cs != null && blockLevel && _cell == 0 && cs.MarginBottom > 0)
+                Block(cs.MarginBottom);
+        }
+
+        /// <summary>Applies an element's computed style to the layout state; returns its background box, if any.</summary>
+        private WebBox ApplyStyle(HtmlNode n, CssComputed cs, bool blockLevel)
+        {
+            _style = cs;
+            _color = cs.Color;
+            if (cs.Decoration != CssDecoration.Default) _deco = cs.Decoration;
+            _font = MapFont(cs.FontPx);
+            if (cs.Mono && _kind != WebTextKind.Link) _kind = WebTextKind.Code;
+            if (cs.Weight >= 600 && (_kind == WebTextKind.Normal || _kind == WebTextKind.Quote)) _kind = WebTextKind.Strong;
+            if (cs.Pre && _pre == 0) _pre++;
+
+            WebBox box = null;
+            if (blockLevel && _cell == 0)
+            {
+                _align = cs.Align;
+                if (cs.MarginTop > 0) Block(cs.MarginTop);
+                int avail = _right - _indent;
+                if (cs.Width >= 160 && cs.Width < avail)
+                {
+                    if (cs.CenterBox) _indent += (avail - cs.Width) / 2;
+                    _right = _indent + cs.Width;
+                }
+                if (cs.Background != 0)
+                {
+                    Block(0);
+                    FinishLine();
+                    _y += _pendingMargin;
+                    _pendingMargin = cs.PadTop;
+                    uint under = _textBg != 0 ? _textBg : _layout.PageBackground;
+                    box = new WebBox { X = _indent, Y = _y, Width = _right - _indent, Color = CssValues.Over(cs.Background, under) };
+                    _layout.Boxes.Add(box);
+                    _textBg = box.Color;
+                    _ownBg = false;
+                }
+                if (cs.Indent > 0 && _right - _indent - cs.Indent >= 240)
+                    _indent += cs.Indent;
+            }
+            else if (cs.Background != 0 && n.Tag == "tr" && _cell == 0)
+            {
+                // The tr case draws the row's background once the row's top is known.
+            }
+            else if (cs.Background != 0)
+            {
+                uint under = _textBg != 0 ? _textBg : _layout.PageBackground;
+                uint color = CssValues.Over(cs.Background, under);
+                if ((n.Tag == "td" || n.Tag == "th") && _cell == 0 && _rowTop >= 0 && OnlyElementChild(n))
+                {
+                    // The row's only cell (a banner or a colspan header): colour the whole row.
+                    var rowBox = new WebBox { X = _indent, Y = _rowTop, Width = _right - _indent, Color = color };
+                    _layout.Boxes.Add(rowBox);
+                    _rowBoxes.Add(rowBox);
+                    _textBg = color;
+                    _ownBg = false;
+                }
+                else
+                {
+                    _textBg = color;
+                    _ownBg = true;
+                }
+            }
+            return box;
+        }
+
+        /// <summary>The element by its tag (the HTML defaults): headings, lists, tables, links, forms ...</summary>
+        private void ElementCore(HtmlNode n)
+        {
             switch (n.Tag)
             {
                 case "head": case "title": case "meta": case "link": case "base": case "svg":
@@ -298,11 +557,23 @@ namespace ZonderqOS.Web
                     break;
 
                 case "li":
-                    // An li outside a list: a bullet item at the current indent.
+                {
+                    // In a list WalkList chose the marker; an li outside a list gets a bullet.
+                    string marker = _nextMarker ?? "•";
+                    _nextMarker = null;
                     Block(2);
-                    ListItem(n, "•");
+                    if (_css != null && _style.ListNone)
+                    {
+                        Walk(n);
+                        FinishLine();
+                    }
+                    else
+                    {
+                        ListItem(n, marker);
+                    }
                     Block(2);
                     break;
+                }
 
                 case "dl":
                     Block(8);
@@ -328,16 +599,37 @@ namespace ZonderqOS.Web
                     Block(8);
                     break;
                 case "tr":
+                {
                     Block(3);
+                    int mark = _rowBoxes.Count;
+                    int savedTop = _rowTop;
+                    _rowTop = CurrentTop();
+                    if (_css != null && _style.Background != 0 && _cell == 0)
+                    {
+                        uint under = _textBg != 0 ? _textBg : _layout.PageBackground;
+                        var rowBox = new WebBox { X = _indent, Y = _rowTop, Width = _right - _indent, Color = CssValues.Over(_style.Background, under) };
+                        _layout.Boxes.Add(rowBox);
+                        _rowBoxes.Add(rowBox);
+                        _textBg = rowBox.Color;
+                        _ownBg = false;
+                    }
                     Walk(n);
+                    FinishLine();
+                    for (int k = mark; k < _rowBoxes.Count; k++)
+                        _rowBoxes[k].Height = Math.Max(0, _y - _rowBoxes[k].Y);
+                    _rowBoxes.RemoveRange(mark, _rowBoxes.Count - mark);
+                    _rowTop = savedTop;
                     Block(3);
                     break;
+                }
                 case "td": case "th":
                     _breakPending = false; // cells of a row sit side by side
                     if (_line != null && _line.Runs.Count > 0)
                         _pendingGap = CellGap;
                     if (n.Tag == "th") _kind = WebTextKind.Strong;
+                    _cell++;
                     Walk(n);
+                    _cell--;
                     _pendingSpace = false;
                     break;
                 case "caption":
@@ -374,12 +666,14 @@ namespace ZonderqOS.Web
                     break;
 
                 case "small": case "sub": case "sup":
-                    if (_font == WebFont.Body) _font = WebFont.Small;
+                    if (_css == null && _font == WebFont.Body) _font = WebFont.Small;
                     Walk(n);
                     break;
 
                 case "img":
                 {
+                    if (_images != null && LayoutImage(n))
+                        break;
                     string alt = n.GetAttribute("alt");
                     if (!string.IsNullOrWhiteSpace(alt))
                         Label("[" + WebText.CollapseWhitespace(alt) + "]", WebTextKind.Muted);
@@ -425,11 +719,6 @@ namespace ZonderqOS.Web
                     }
                     break;
             }
-
-            _font = savedFont;
-            _kind = savedKind;
-            _link = savedLink;
-            _indent = savedIndent;
         }
 
         private void Heading(HtmlNode n, WebFont font, int margin)
@@ -437,7 +726,7 @@ namespace ZonderqOS.Web
             WebFont f = _font;
             WebTextKind k = _kind;
             Block(margin);
-            _font = font;
+            if (_css == null) _font = font;   // with page styles the size comes from the cascade
             if (_kind != WebTextKind.Link) _kind = WebTextKind.Heading;
             Walk(n);
             Block(margin / 2);
@@ -453,11 +742,11 @@ namespace ZonderqOS.Web
             for (int i = 0; i < list.Children.Count; i++)
             {
                 HtmlNode c = list.Children[i];
-                if (!c.IsText && c.Tag == "li" && !IsHidden(c))
+                if (!c.IsText && c.Tag == "li")
                 {
-                    Block(2);
-                    ListItem(c, ordered ? number + "." : (_indent > Margin + ListIndent ? "–" : "•"));
-                    Block(2);
+                    _nextMarker = ordered ? number + "." : (_indent > Margin + ListIndent ? "–" : "•");
+                    Element(c);
+                    _nextMarker = null;
                     number++;
                 }
                 else
@@ -479,7 +768,9 @@ namespace ZonderqOS.Web
                 X = Math.Max(Margin, _indent - mw - 7),
                 Width = mw,
                 Font = f,
-                Kind = WebTextKind.Marker
+                Kind = WebTextKind.Marker,
+                Color = _color,
+                Background = _textBg
             });
             Walk(li);
             FinishLine(); // an empty item still ends its bullet's line
@@ -531,10 +822,91 @@ namespace ZonderqOS.Web
             else
                 gap = Math.Max(gap, 4);
             _x += gap;
-            _line.Runs.Add(new WebRun { Text = string.Empty, X = _x, Width = w, Font = WebFont.Body, Kind = WebTextKind.Normal, ControlIndex = c.Index });
+            _line.Runs.Add(new WebRun { Text = string.Empty, X = _x, Width = w, Font = WebFont.Body, Kind = WebTextKind.Normal, ControlIndex = c.Index, Background = _textBg });
             _x += w;
             _pendingSpace = true;
             _pendingGap = 0;
+        }
+
+        /// <summary>
+        /// An &lt;img&gt; whose size is known (declared, or from the loaded image) becomes an image
+        /// run. False: show the alt text instead (no source, failed, or size unknown yet).
+        /// </summary>
+        private bool LayoutImage(HtmlNode n)
+        {
+            int aw = PixelAttribute(n, "width"), ah = PixelAttribute(n, "height");
+            if ((aw > 0 && aw <= 2) || (ah > 0 && ah <= 2))
+                return true; // a tracking pixel: nothing to show
+            string src = n.GetAttribute("data-src");
+            if (string.IsNullOrWhiteSpace(src))
+                src = n.GetAttribute("src");
+            WebImage img = _images.Get(_base, src);
+            if (img == null)
+                return false;
+            int nw = 0, nh = 0;
+            if (img.State == WebImageState.Ready)
+            {
+                nw = img.NaturalWidth;
+                nh = img.NaturalHeight;
+            }
+            int w, h;
+            if (aw > 0 && ah > 0) { w = aw; h = ah; }
+            else if (aw > 0 && nw > 0) { w = aw; h = (int)((long)aw * nh / nw); }
+            else if (ah > 0 && nw > 0) { h = ah; w = (int)((long)ah * nw / nh); }
+            else if (nw > 0) { w = nw; h = nh; }
+            else
+            {
+                if (img.State == WebImageState.Pending)
+                    _layout.WaitsForImages = true;
+                return false;
+            }
+            if (img.State == WebImageState.Failed && (aw <= 0 || ah <= 0))
+                return false;
+            int max = Math.Max(16, Right - _indent);
+            if (w > max) { h = (int)((long)h * max / w); w = max; }
+            if (h > 2000) { w = (int)((long)w * 2000 / h); h = 2000; }
+            w = Math.Max(1, w);
+            h = Math.Max(1, h);
+            if (img.State == WebImageState.Pending && w > img.TargetWidth)
+            {
+                img.TargetWidth = w;
+                img.TargetHeight = h;
+            }
+
+            int gap = _pendingGap > 0 ? _pendingGap : (_pendingSpace ? _spaceWidth[(int)_font] : 0);
+            if (_line != null && _line.Runs.Count > 0 && !OnlyMarkers() && _x + gap + w > Right)
+                FinishLine();
+            EnsureLine();
+            if (_line.Runs.Count == 0)
+                gap = 0;
+            else if (OnlyMarkers())
+            {
+                gap = 0;
+                _x = Math.Max(_x, _indent);
+            }
+            _x += gap;
+            FlushRunText();
+            _line.Runs.Add(new WebRun
+            {
+                Text = string.Empty, X = _x, Width = w, ImageHeight = h, Image = img, Font = _font, Kind = _kind,
+                LinkIndex = _link, Background = _textBg
+            });
+            _x += w;
+            _pendingSpace = false;
+            _pendingGap = 0;
+            return true;
+        }
+
+        /// <summary>A width or height attribute in pixels (0 when absent or a percentage).</summary>
+        private static int PixelAttribute(HtmlNode n, string name)
+        {
+            string v = n.GetAttribute(name);
+            if (string.IsNullOrEmpty(v) || v.IndexOf('%') >= 0)
+                return 0;
+            int x = 0, i = 0;
+            v = v.Trim();
+            while (i < v.Length && v[i] >= '0' && v[i] <= '9' && x < 100000) x = x * 10 + (v[i++] - '0');
+            return x;
         }
 
         /// <summary>Inline text in a fixed style, wrapped like a word.</summary>
@@ -545,6 +917,15 @@ namespace ZonderqOS.Web
             AddWord(WebText.ToDisplayable(text));
             _pendingSpace = true;
             _kind = k;
+        }
+
+        private static bool OnlyElementChild(HtmlNode n)
+        {
+            HtmlNode p = n.Parent;
+            if (p == null) return false;
+            foreach (HtmlNode c in p.Children)
+                if (!c.IsText && !ReferenceEquals(c, n)) return false;
+            return true;
         }
 
         private static bool IsHidden(HtmlNode n)
@@ -717,9 +1098,18 @@ namespace ZonderqOS.Web
             int start = 0;
             while (start < word.Length)
             {
+                // Sum the advance of each character (the system font has no kerning):
+                // linear, and no growing substring per character.
                 int len = 1;
-                while (start + len < word.Length && _m.Width(word.Substring(start, len + 1), _font) <= avail)
+                int used = _m.Width(word[start].ToString(), _font);
+                while (start + len < word.Length)
+                {
+                    int cw = _m.Width(word[start + len].ToString(), _font);
+                    if (used + cw > avail)
+                        break;
+                    used += cw;
                     len++;
+                }
                 string part = word.Substring(start, len);
                 EnsureLine();
                 int w = _m.Width(part, _font);
@@ -740,7 +1130,8 @@ namespace ZonderqOS.Web
             if (runs.Count > 0)
             {
                 WebRun prev = runs[runs.Count - 1];
-                if (prev.Font == _font && prev.Kind == _kind && prev.LinkIndex == _link && prev.Kind != WebTextKind.Marker && prev.ControlIndex < 0)
+                if (prev.Font == _font && prev.Kind == _kind && prev.LinkIndex == _link && prev.Kind != WebTextKind.Marker && prev.ControlIndex < 0 && prev.Image == null &&
+                    prev.Color == _color && prev.Background == _textBg && prev.OwnBackground == _ownBg && prev.Decoration == _deco)
                 {
                     int between = x - (prev.X + prev.Width);
                     if (between == 0 || (between == _spaceWidth[(int)_font] && _pre == 0))
@@ -759,7 +1150,11 @@ namespace ZonderqOS.Web
                 }
             }
             FlushRunText();
-            runs.Add(new WebRun { Text = text, X = x, Width = w, Font = _font, Kind = _kind, LinkIndex = _link });
+            runs.Add(new WebRun
+            {
+                Text = text, X = x, Width = w, Font = _font, Kind = _kind, LinkIndex = _link,
+                Color = _color, Background = _textBg, OwnBackground = _ownBg, Decoration = _deco
+            });
         }
 
         private void SoftBreak()
@@ -792,7 +1187,7 @@ namespace ZonderqOS.Web
                 _y += _pendingMargin;
                 _pendingMargin = 0;
             }
-            _line = new WebLine { Y = _y };
+            _line = new WebLine { Y = _y, Align = _align, Left = _indent, Right = _right };
             _x = _indent;
         }
 
@@ -805,12 +1200,14 @@ namespace ZonderqOS.Web
             bool boxes = false;
             foreach (WebRun r in _line.Runs)
             {
-                h = Math.Max(h, _m.LineHeight(r.Font));
+                h = Math.Max(h, r.Image != null ? r.ImageHeight - 1 : _m.LineHeight(r.Font));
                 boxes |= r.ControlIndex >= 0;
             }
             if (h == 0)
                 h = _m.LineHeight(_font);
             _line.Height = h + 3 + (boxes ? BoxPad : 0);
+            if (_line.Align == CssAlign.Center || _line.Align == CssAlign.Right)
+                AlignLine(_line);
             _layout.Lines.Add(_line);
             _y += _line.Height;
             _line = null;
@@ -819,6 +1216,22 @@ namespace ZonderqOS.Web
             _pendingGap = 0;
             if (_layout.Lines.Count >= MaxLines)
                 _layout.Truncated = true;
+        }
+
+        /// <summary>text-align: shifts the line's content (not its list marker) within its block.</summary>
+        private static void AlignLine(WebLine line)
+        {
+            int end = int.MinValue;
+            foreach (WebRun r in line.Runs)
+                if (r.Kind != WebTextKind.Marker)
+                    end = Math.Max(end, r.X + r.Width);
+            int free = line.Right - end;
+            if (end == int.MinValue || free <= 0)
+                return;
+            int shift = line.Align == CssAlign.Center ? free / 2 : free;
+            foreach (WebRun r in line.Runs)
+                if (r.Kind != WebTextKind.Marker)
+                    r.X += shift;
         }
 
         /// <summary>&lt;br&gt;: ends the line; an empty line still takes a line's height.</summary>
@@ -842,6 +1255,22 @@ namespace ZonderqOS.Web
             FinishLine();
             if (_layout.Lines.Count > 0 || _y > Margin)
                 _pendingMargin = Math.Max(_pendingMargin, margin);
+        }
+
+        private long EstimateLayoutBytes()
+        {
+            long total = 64 + _layout.Lines.Capacity * 8L + _layout.Links.Capacity * 8L;
+            foreach (WebLine line in _layout.Lines)
+            {
+                total += 48 + 32 + line.Runs.Capacity * 8L; // line, its run list
+                foreach (WebRun r in line.Runs)
+                    total += 72 + HtmlNode.StringBytes(r.Text);
+            }
+            foreach (WebLink l in _layout.Links)
+                total += 32 + 120; // link and its resolved WebUrl (Href is shared with the DOM)
+            total += _layout.Boxes.Count * 48L;
+            total += _layout.Anchors.Count * 48L;
+            return total;
         }
 
         private bool OnlyMarkers()

@@ -13,6 +13,8 @@ namespace ZonderqOS.Web
         public List<HtmlNode> Children;
         public HtmlNode Parent;
         private List<KeyValuePair<string, string>> _attributes;
+        /// <summary>The CSS engine's lookup keys (tag, "#id", ".class"), built on first use.</summary>
+        internal string[] CssKeys;
 
         public bool IsText => Tag == null;
 
@@ -36,6 +38,43 @@ namespace ZonderqOS.Web
             }
             _attributes.Add(new KeyValuePair<string, string>(name, value));
         }
+
+        /// <summary>
+        /// Approximate bytes this subtree holds on a 64-bit managed heap: node objects,
+        /// child and attribute lists, and string data (shared strings, like the single
+        /// " " of blank text, are counted each time, so this errs on the high side).
+        /// </summary>
+        public long EstimateBytes()
+        {
+            long total = 0;
+            var stack = new List<HtmlNode> { this };
+            while (stack.Count > 0)
+            {
+                HtmlNode n = stack[stack.Count - 1];
+                stack.RemoveAt(stack.Count - 1);
+                total += 56; // object header, 5 fields
+                if (n.IsText)
+                {
+                    total += StringBytes(n.Text);
+                    continue;
+                }
+                if (n._attributes != null)
+                {
+                    total += 32 + n._attributes.Capacity * 16;
+                    for (int i = 0; i < n._attributes.Count; i++)
+                        total += StringBytes(n._attributes[i].Value);
+                }
+                if (n.Children != null)
+                {
+                    total += 32 + n.Children.Capacity * 8;
+                    for (int i = 0; i < n.Children.Count; i++)
+                        stack.Add(n.Children[i]);
+                }
+            }
+            return total;
+        }
+
+        internal static long StringBytes(string s) => s == null ? 0 : 24 + 2L * s.Length;
 
         public string GetAttribute(string name)
         {
@@ -86,6 +125,13 @@ namespace ZonderqOS.Web
         }
     }
 
+    /// <summary>A style sheet of the page, in document order: inline &lt;style&gt; text or a &lt;link&gt;ed address.</summary>
+    public sealed class HtmlStyleSource
+    {
+        public string Text;     // <style> contents, or null
+        public string Href;     // <link rel=stylesheet href>, or null
+    }
+
     public sealed class HtmlDocument
     {
         public HtmlNode Root { get; }
@@ -94,12 +140,23 @@ namespace ZonderqOS.Web
         /// <summary>The charset named by a meta tag, if any (lower case).</summary>
         public string MetaCharset { get; }
 
-        public HtmlDocument(HtmlNode root, string metaCharset)
+        /// <summary>Approximate managed memory the tree holds (objects, lists, strings).</summary>
+        public long EstimatedBytes { get; }
+
+        /// <summary>The page's style sheets (screen media only), in document order.</summary>
+        public List<HtmlStyleSource> StyleSources { get; }
+
+        public HtmlDocument(HtmlNode root, string metaCharset, List<HtmlStyleSource> styles = null)
         {
             Root = root;
             MetaCharset = metaCharset;
+            StyleSources = styles ?? new List<HtmlStyleSource>();
             HtmlNode title = root.Find("title");
             Title = title != null ? title.InnerText() : string.Empty;
+            long css = 0;
+            foreach (HtmlStyleSource src in StyleSources)
+                css += 32 + HtmlNode.StringBytes(src.Text) + HtmlNode.StringBytes(src.Href);
+            EstimatedBytes = root.EstimateBytes() + css;
         }
     }
 
@@ -134,6 +191,7 @@ namespace ZonderqOS.Web
             HtmlNode root = HtmlNode.Element("#document");
             var stack = new List<HtmlNode> { root };
             string metaCharset = null;
+            var styles = new List<HtmlStyleSource>();
             int nodes = 0;
             int i = 0;
             int n = html.Length;
@@ -201,8 +259,26 @@ namespace ZonderqOS.Web
                 if (tag == "meta" && metaCharset == null)
                     metaCharset = CharsetFromMeta(element);
 
+                if (tag == "style" && !selfClosed)
+                {
+                    // Kept for the CSS engine, not as a node of the tree.
+                    int bodyEnd = FindEndTag(html, i, "style", out int afterStyle);
+                    if (ScreenMedia(element.GetAttribute("media")) && styles.Count < MaxStyleSources)
+                        styles.Add(new HtmlStyleSource { Text = html.Substring(i, bodyEnd - i) });
+                    i = afterStyle;
+                    continue;
+                }
+                if (tag == "link" && styles.Count < MaxStyleSources)
+                {
+                    string rel = element.GetAttribute("rel");
+                    string href = element.GetAttribute("href");
+                    if (rel != null && href != null && HasToken(rel, "stylesheet") && !HasToken(rel, "alternate") &&
+                        ScreenMedia(element.GetAttribute("media")))
+                        styles.Add(new HtmlStyleSource { Href = href });
+                }
+
                 // noscript is rendered: this browser runs no JavaScript.
-                if (tag == "script" || tag == "style" || tag == "template")
+                if (tag == "script" || tag == "template")
                 {
                     // Raw text we do not render: skip to the end tag.
                     i = SkipRawText(html, i, tag);
@@ -224,7 +300,7 @@ namespace ZonderqOS.Web
             }
 
             FlushText(text, stack, ref nodes);
-            return new HtmlDocument(root, metaCharset);
+            return new HtmlDocument(root, metaCharset, styles);
         }
 
         private static void FlushText(StringBuilder text, List<HtmlNode> stack, ref int nodes)
@@ -404,8 +480,30 @@ namespace ZonderqOS.Web
         private static readonly string[] KeptAttributes =
         {
             "href", "id", "name", "type", "value", "alt", "style", "hidden", "aria-hidden", "action", "method",
-            "checked", "selected", "disabled", "placeholder", "size", "start", "charset", "http-equiv", "content"
+            "checked", "selected", "disabled", "placeholder", "size", "start", "charset", "http-equiv", "content",
+            "class", "rel", "media", "bgcolor", "color", "align", "text", "src", "data-src", "width", "height"
         };
+
+        public const int MaxStyleSources = 64;
+
+        /// <summary>True for a media attribute that applies to a screen (absent, all, screen, or a query without "print").</summary>
+        private static bool ScreenMedia(string media)
+        {
+            if (string.IsNullOrWhiteSpace(media))
+                return true;
+            string m = media.Trim().ToLowerInvariant();
+            if (m == "print" || m == "speech" || m == "aural" || m == "braille")
+                return false;
+            return !m.StartsWith("print", StringComparison.Ordinal);
+        }
+
+        private static bool HasToken(string list, string token)
+        {
+            foreach (string t in list.Split(' ', '\t', '\n'))
+                if (t.Equals(token, StringComparison.OrdinalIgnoreCase))
+                    return true;
+            return false;
+        }
 
         private static readonly string[] CommonTags =
         {

@@ -7,7 +7,9 @@ using System.Threading;
 using Cosmos.Kernel.System.Graphics;
 using ZonderqOS.GUI.Icons;
 using ZonderqOS.SystemCore;
+using ZonderqOS.SystemCore.Networking;
 using ZonderqOS.Web;
+using CosmosGc = Cosmos.Kernel.Core.Memory.GarbageCollector.GarbageCollector;
 
 namespace ZonderqOS.GUI.Apps
 {
@@ -22,16 +24,7 @@ namespace ZonderqOS.GUI.Apps
         private const int StatusHeight = 22;
         private const int ScrollbarWidth = 12;
         private const int ButtonW = 34;
-        private const int MaxCachedPages = 6;
         private const string HomeUrl = "about:home";
-
-        private sealed class HistoryEntry
-        {
-            public WebUrl Url;
-            public WebPage Page;     // null when dropped from the cache
-            public int ScrollY;
-            public string PostBody;  // a form POST: sent again on reload
-        }
 
         private sealed class FontMeasurer : IWebTextMeasurer
         {
@@ -41,9 +34,34 @@ namespace ZonderqOS.GUI.Apps
 
         private static readonly FontMeasurer Measurer = new FontMeasurer();
 
+        static WebBrowserApp()
+        {
+            // PNG comes from Cosmos' managed decoder; JPEG and GIF are decoded by the web engine.
+            WebImageCodec.DecodePng = data =>
+            {
+                var png = new Png(data);
+                return new WebBitmap { Width = (int)png.Width, Height = (int)png.Height, Pixels = png.RawData };
+            };
+        }
+
+        // ---- images: one background thread per page ----
+        private HttpCancellation imageCancel;
+        private WebPage imagesPage;          // the page the image thread works for
+        private volatile bool imagesRunning;
+        private volatile bool imagesDirty;   // an image arrived: redraw (and lay out again if sizes changed)
+        private bool imagesStopped;          // Esc stopped this page's images
+        private int imagesSeenVersion = -1;
+        private bool imageFramePending;      // images changed since the last frame
+        private long lastImageLayoutTicks;
+        private const long ImageRelayoutMs = 1500;
+
         private readonly Action closeCallback;
-        private readonly List<HistoryEntry> history = new List<HistoryEntry>();
-        private int historyIndex = -1;
+        // Back/forward list; loaded pages are kept within a byte budget.
+        private readonly WebHistory history = new WebHistory();
+
+        // "Send the form again?" question: the history step it is for (0 = reload).
+        private bool resendPending;
+        private int resendDelta;
 
         private WebPage page;
         private WebLayout layout;
@@ -68,6 +86,9 @@ namespace ZonderqOS.GUI.Apps
         private WebUrl loadingUrl;
         private bool loadingAddsHistory;
         private string loadingPostBody;
+        private bool loadingPostHadPassword;
+        // One load at a time: a new navigation, Stop or Close cancels the previous one.
+        private HttpCancellation loadCancel;
         private int loadingRestoreScroll;
         private string statusText = "Ready";
         private int spinner;
@@ -97,18 +118,155 @@ namespace ZonderqOS.GUI.Apps
 
         public override bool NeedsContinuousRedraw =>
             loadedPage != null || draggingThumb ||
+            (imageFramePending && (Stopwatch.GetTimestamp() - lastFrameTicks) * 1000 / Stopwatch.Frequency >= LoadingFrameMs) ||
             (loading && (Stopwatch.GetTimestamp() - lastFrameTicks) * 1000 / Stopwatch.Frequency >= LoadingFrameMs);
 
         public override void Close()
         {
-            loadSequence++; // ignore a load still in flight
+            CancelLoad();
+            // Free the pages now: a cancelled load thread keeps this object alive
+            // until its current network read returns.
+            history.Clear();
+            page = null;
+            layout = null;
+            loadedPage = null;
             base.Close();
             closeCallback?.Invoke();
+            CollectGarbage("close");
+        }
+
+        /// <summary>
+        /// The Cosmos GC collects only when an allocation finds no free space, so the
+        /// heap would grow by the garbage of every page load (download buffers, decoded
+        /// text) until RAM runs out, then stop for one long collection. Collecting after
+        /// each load and on close keeps the heap at the size of what is really in use,
+        /// with short pauses. Logs the pause and the live heap (to the system log and,
+        /// on x64, to the serial port for the QEMU memory test).
+        /// </summary>
+        private static void CollectGarbage(string reason)
+        {
+            try
+            {
+                long t0 = Stopwatch.GetTimestamp();
+                GC.Collect();
+                long ms = (Stopwatch.GetTimestamp() - t0) * 1000 / Stopwatch.Frequency;
+                ulong heapKb = CosmosGc.GetHeapSizeBytes() / 1024;
+                ulong freeKb = CosmosGc.GetFragmentedBytes() / 1024;
+                ulong liveKb = heapKb > freeKb ? heapKb - freeKb : 0;
+                string line = "[WEB_GC] reason=" + reason + " pause_ms=" + ms + " live_kb=" + liveKb +
+                    " heap_kb=" + heapKb + " free_kb=" + freeKb + " collections=" + CosmosGc.GetCollectionIndex();
+                SystemLogger.Log(SystemLogLevel.Info, "WEB", line);
+#if !ZONDERQ_ARCH_ARM64
+                global::ZonderqOS.Platform.X64.SerialMemoryTelemetry.WriteAscii(line + "\n");
+#endif
+            }
+            catch
+            {
+                // Diagnostics and a best-effort collection: never fail the browser.
+            }
+        }
+
+        private void CancelLoad()
+        {
+            loadSequence++;
+            loading = false;
+            loadCancel?.Cancel();
+            loadCancel = null;
+            StopImages();
+        }
+
+        private void StopImages()
+        {
+            imageCancel?.Cancel();
+            imageCancel = null;
+            imagesPage = null;
+            imagesRunning = false;
+        }
+
+        /// <summary>Starts loading the current page's waiting images (one thread, document order).</summary>
+        private void StartImages()
+        {
+            WebPage p = page;
+            if (p == null || p.IsError || imagesStopped || loading || (imagesRunning && ReferenceEquals(imagesPage, p)) || !p.Images.HasPending)
+                return;
+            StopImages();
+            var cancel = new HttpCancellation();
+            imageCancel = cancel;
+            imagesPage = p;
+            imagesRunning = true;
+            uint background = layout != null && layout.Styled ? layout.PageBackground : 0xFFFFFFFF;
+            try
+            {
+                var thread = new Thread(() =>
+                {
+                    try
+                    {
+                        WebFetcher.LoadImages(p, background, cancel, () => imagesDirty = true);
+                    }
+                    catch (Exception ex)
+                    {
+                        SystemLogger.Log(SystemLogLevel.Warning, "WEB", "images: " + ex.Message);
+                    }
+                    if (!cancel.IsCancelled)
+                    {
+                        imagesRunning = false;
+                        imagesDirty = true;
+                    }
+                });
+                thread.IsBackground = true;
+                thread.Name = "web-images";
+                thread.Start();
+            }
+            catch (Exception)
+            {
+                imagesRunning = false;
+            }
+        }
+
+        /// <summary>GUI thread: react to images that arrived (redraw, lay out again when sizes became known).</summary>
+        private void PollImages()
+        {
+            WebPage p = page;
+            if (p == null)
+                return;
+            int version = p.Images.Version;
+            bool finished = !imagesRunning;
+            if (version != imagesSeenVersion)
+            {
+                long now = Stopwatch.GetTimestamp();
+                bool due = finished || (now - lastImageLayoutTicks) * 1000 / Stopwatch.Frequency >= ImageRelayoutMs;
+                if (layout != null && layout.WaitsForImages && due)
+                {
+                    // Sizes of images without width/height are known now: lay out again, keeping the place.
+                    int keep = scrollY;
+                    p.ReleaseLayout();
+                    layout = null;
+                    EnsureLayout();
+                    scrollY = keep;
+                    ClampScroll();
+                    lastImageLayoutTicks = now;
+                }
+                imageFramePending = true;
+                if (layout == null || !layout.WaitsForImages || due)
+                    imagesSeenVersion = version;
+            }
+            if (finished && imagesDirty)
+            {
+                imagesDirty = false;
+                string summary = WebFetcher.ImageSummary;
+                if (!string.IsNullOrEmpty(summary) && !loading && statusText.StartsWith("Done", StringComparison.Ordinal) && statusText.IndexOf("images", StringComparison.Ordinal) < 0)
+                    statusText += ", " + summary;
+                CollectGarbage("images");
+            }
+            else if (!finished)
+                imagesDirty = false;
+            // A new layout may have asked for more images (another width, F7).
+            StartImages();
         }
 
         // ---- navigation -------------------------------------------------------
 
-        private void Navigate(WebUrl url, bool addToHistory, int restoreScroll, string postBody = null)
+        private void Navigate(WebUrl url, bool addToHistory, int restoreScroll, string postBody = null, bool postHadPassword = false)
         {
             if (url == null)
             {
@@ -116,12 +274,16 @@ namespace ZonderqOS.GUI.Apps
                 return;
             }
             focusedControl = -1;
+            resendPending = false;
 
             // Same document, only the fragment differs: scroll, no reload.
             if (postBody == null && page != null && url.Fragment != null && url.DocumentUrl == page.Url.DocumentUrl && !loading)
             {
                 if (addToHistory)
-                    PushHistory(url, page);
+                {
+                    history.SaveScroll(scrollY);
+                    history.Push(url, page);
+                }
                 ScrollToFragment(url.Fragment);
                 addressText = url.ToString();
                 return;
@@ -133,19 +295,25 @@ namespace ZonderqOS.GUI.Apps
             loadingAddsHistory = addToHistory;
             loadingRestoreScroll = restoreScroll;
             loadingPostBody = postBody;
+            loadingPostHadPassword = postHadPassword;
             hoverLink = -1;
             hoverControl = -1;
 
+            CancelLoad();
+            if (addToHistory)
+                history.SaveScroll(scrollY); // the page being left, while it is still current
             if (url.IsAbout)
             {
                 // Built-in pages need no network: load them now.
-                loadSequence++;
                 FinishLoad(WebPage.About(url));
                 return;
             }
 
-            int seq = ++loadSequence;
+            int seq = loadSequence;
             int layoutWidth = ViewW;
+            bool styled = !readerView;
+            var cancel = new HttpCancellation();
+            loadCancel = cancel;
             loading = true;
             statusText = "Connecting to " + url.Host + " ...";
             try
@@ -155,17 +323,21 @@ namespace ZonderqOS.GUI.Apps
                     WebPage result;
                     try
                     {
-                        result = WebFetcher.Load(url, postBody);
+                        result = WebFetcher.Load(url, postBody, cancel);
+                        if (result == null || cancel.IsCancelled)
+                            return; // superseded: drop it without laying it out
                         // Lay the page out here too, so a big page does not freeze
                         // the desktop while the GUI thread would compute it.
                         long ls = Stopwatch.GetTimestamp();
-                        result.GetLayout(layoutWidth, Measurer);
+                        result.GetLayout(layoutWidth, Measurer, styled);
                         result.LayoutMs = (Stopwatch.GetTimestamp() - ls) * 1000 / Stopwatch.Frequency;
                     }
                     catch (Exception ex)
                     {
                         result = WebPage.Error(url, "Could not load the page", ex.Message);
                     }
+                    if (cancel.IsCancelled)
+                        return;
                     loadedSequence = seq;
                     loadedPage = result;
                 });
@@ -182,6 +354,7 @@ namespace ZonderqOS.GUI.Apps
 
         public override void Update()
         {
+            PollImages();
             WebPage arrived = loadedPage;
             if (arrived == null)
                 return;
@@ -194,22 +367,34 @@ namespace ZonderqOS.GUI.Apps
 
         private void FinishLoad(WebPage newPage)
         {
+            if (!ReferenceEquals(page, newPage))
+            {
+                StopImages();
+                imagesStopped = false;
+                imagesSeenVersion = -1;
+            }
             page = newPage;
             layout = null;
             scrollY = 0;
             focusedControl = -1;
             hoverControl = -1;
-            addressText = newPage.Url != null ? newPage.Url.ToString() : addressText;
+            // Never overwrite an address the user is typing while the page arrives.
+            if (!addressFocused && newPage.Url != null)
+                addressText = newPage.Url.ToString();
             cachedTitle = newPage.Title;
             Window.Title = newPage.Title + " - Web Browser";
 
             if (loadingAddsHistory)
             {
-                PushHistory(newPage.Url ?? loadingUrl, newPage);
-                history[historyIndex].PostBody = loadingPostBody;
+                history.Push(newPage.Url ?? loadingUrl, newPage, loadingPostBody, loadingPostHadPassword);
             }
-            else if (historyIndex >= 0 && historyIndex < history.Count)
-                history[historyIndex].Page = newPage;
+            else
+            {
+                history.SetCurrentPage(newPage);
+            }
+            loadingAddsHistory = false;
+            loadingPostBody = null;
+            loadingPostHadPassword = false;
 
             long layoutStart = Stopwatch.GetTimestamp();
             EnsureLayout();
@@ -230,40 +415,32 @@ namespace ZonderqOS.GUI.Apps
                 statusText += "  in " + timing;
                 SystemLogger.Log(SystemLogLevel.Info, "WEB", (newPage.Url?.ToString() ?? "?") + " " + FormatSize(newPage.Bytes) + " in " + timing);
                 newPage.LoadMs = 0;
-            }
-        }
-
-        private void PushHistory(WebUrl url, WebPage p)
-        {
-            if (historyIndex >= 0 && historyIndex < history.Count)
-                history[historyIndex].ScrollY = scrollY;
-            if (historyIndex < history.Count - 1)
-                history.RemoveRange(historyIndex + 1, history.Count - historyIndex - 1);
-            history.Add(new HistoryEntry { Url = url, Page = p });
-            historyIndex = history.Count - 1;
-
-            // Keep only the most recent pages in memory.
-            int kept = 0;
-            for (int i = history.Count - 1; i >= 0; i--)
-            {
-                if (history[i].Page == null) continue;
-                if (++kept > MaxCachedPages) history[i].Page = null;
+                // A network load leaves megabytes of buffers behind: free them now.
+                CollectGarbage("load");
             }
         }
 
         private void GoHistory(int delta)
         {
-            int target = historyIndex + delta;
-            if (target < 0 || target >= history.Count)
+            WebHistoryEntry e = history.Peek(delta);
+            if (e == null)
                 return;
-            if (historyIndex >= 0 && historyIndex < history.Count)
-                history[historyIndex].ScrollY = scrollY;
-            historyIndex = target;
-            HistoryEntry e = history[target];
+            if (e.Page == null && e.IsPost)
+            {
+                AskResend(delta);
+                return;
+            }
+            history.SaveScroll(scrollY);
+            history.Go(delta);
+            ShowEntry(e);
+        }
+
+        /// <summary>Shows a history entry: from memory when cached, else loads it again (GET).</summary>
+        private void ShowEntry(WebHistoryEntry e)
+        {
             if (e.Page != null)
             {
-                loadSequence++;
-                loading = false;
+                CancelLoad();
                 loadingAddsHistory = false;
                 loadingRestoreScroll = e.ScrollY;
                 FinishLoad(e.Page);
@@ -271,25 +448,80 @@ namespace ZonderqOS.GUI.Apps
                 ClampScroll();
                 return;
             }
-            Navigate(e.Url, false, e.ScrollY, e.PostBody);
+            Navigate(e.Url, false, e.ScrollY);
         }
 
         private void Reload()
         {
-            if (historyIndex >= 0 && historyIndex < history.Count)
+            WebHistoryEntry e = history.Current;
+            if (e == null)
+                return;
+            if (e.IsPost)
             {
-                HistoryEntry e = history[historyIndex];
-                e.Page = null;
-                Navigate(e.Url, false, scrollY, e.PostBody);
+                AskResend(0);
+                return;
             }
+            Navigate(e.Url, false, scrollY);
+        }
+
+        /// <summary>A page that came from a form: ask before sending the form again.</summary>
+        private void AskResend(int delta)
+        {
+            WebHistoryEntry e = history.Peek(delta);
+            if (e == null)
+                return;
+            if (!e.CanResend)
+            {
+                // The form held a password: it is never kept, so it cannot be sent again.
+                history.SaveScroll(scrollY);
+                if (delta != 0)
+                    history.Go(delta);
+                CancelLoad();
+                loadingAddsHistory = false;
+                loadingRestoreScroll = 0;
+                FinishLoad(WebPage.Error(e.Url, "Form not sent again",
+                    "This page was the answer to a form with a password. For your safety the browser does not keep or resend such forms. Open the page that has the form and send it again."));
+                return;
+            }
+            resendPending = true;
+            resendDelta = delta;
+            focusedControl = -1;
+            statusText = "This page came from a form: Enter sends it again, Esc cancels";
+        }
+
+        private void AnswerResend(bool send)
+        {
+            if (!resendPending)
+                return;
+            resendPending = false;
+            if (!send)
+            {
+                statusText = "Form not sent again";
+                return;
+            }
+            WebHistoryEntry e = history.Peek(resendDelta);
+            if (e == null)
+                return;
+            int restore = resendDelta == 0 ? scrollY : e.ScrollY;
+            history.SaveScroll(scrollY);
+            if (resendDelta != 0)
+                history.Go(resendDelta);
+            Navigate(e.Url, false, restore, e.PostBody);
         }
 
         private void Stop()
         {
             if (!loading)
+            {
+                if (imagesRunning)
+                {
+                    StopImages();
+                    imagesStopped = true;
+                    statusText = "Images stopped";
+                }
                 return;
-            loadSequence++;
-            loading = false;
+            }
+            CancelLoad();
             statusText = "Stopped";
             addressText = page?.Url?.ToString() ?? addressText;
         }
@@ -337,7 +569,21 @@ namespace ZonderqOS.GUI.Apps
         {
             if (page == null)
                 return;
-            layout = page.GetLayout(ViewW, Measurer);
+            layout = page.GetLayout(ViewW, Measurer, !readerView);
+        }
+
+        // F7: the reader view ignores the page's style sheets (the browser's dark theme).
+        private bool readerView;
+
+        private void ToggleReaderView()
+        {
+            readerView = !readerView;
+            int keep = scrollY;
+            layout = null;
+            EnsureLayout();
+            scrollY = keep;
+            ClampScroll();
+            statusText = readerView ? "Reader view (F7: page style)" : "Page style (F7: reader view)";
         }
 
         private int MaxScroll => layout == null ? 0 : Math.Max(0, layout.ContentHeight - ViewH);
@@ -356,9 +602,20 @@ namespace ZonderqOS.GUI.Apps
             bool alt = (key.Modifiers & ConsoleModifiers.Alt) != 0;
             bool shift = (key.Modifiers & ConsoleModifiers.Shift) != 0;
 
+            if (resendPending)
+            {
+                if (key.Key == ConsoleKeyEx.Enter || key.Key == ConsoleKeyEx.NumEnter) { AnswerResend(true); return; }
+                if (key.Key == ConsoleKeyEx.Escape) { AnswerResend(false); return; }
+            }
+
             if ((ctrl && key.Key == ConsoleKeyEx.L) || key.Key == ConsoleKeyEx.F6)
             {
                 FocusAddress();
+                return;
+            }
+            if (key.Key == ConsoleKeyEx.F7)
+            {
+                ToggleReaderView();
                 return;
             }
             if (key.Key == ConsoleKeyEx.F5 || (ctrl && key.Key == ConsoleKeyEx.R))
@@ -558,7 +815,7 @@ namespace ZonderqOS.GUI.Apps
                 statusText = "This form cannot be sent";
                 return;
             }
-            Navigate(sub.Url, true, 0, sub.PostBody);
+            Navigate(sub.Url, true, 0, sub.PostBody, sub.HasPassword);
         }
 
         private void HandleFieldKey(KeyEvent key, WebControl c)
@@ -636,6 +893,14 @@ namespace ZonderqOS.GUI.Apps
                         scrollY = (int)((long)(mouseY - dragOffset - ViewY) * MaxScroll / track);
                     ClampScroll();
                 }
+                return;
+            }
+
+            // "Send the form again?" bar
+            if (resendPending && press && mouseY >= ViewY && mouseY < ViewY + ResendBarH)
+            {
+                if (mouseX >= ResendSendX && mouseX < ResendSendX + ResendSendW) AnswerResend(true);
+                else if (mouseX >= ResendCancelX && mouseX < ResendCancelX + ResendCancelW) AnswerResend(false);
                 return;
             }
 
@@ -745,6 +1010,7 @@ namespace ZonderqOS.GUI.Apps
                 return;
             base.Render(canvas);
             lastFrameTicks = Stopwatch.GetTimestamp();
+            imageFramePending = false;
 
             EnsureLayout();
             ClampScroll();
@@ -754,6 +1020,8 @@ namespace ZonderqOS.GUI.Apps
 
             DrawToolbar(canvas);
             DrawPage(canvas);
+            if (resendPending)
+                DrawResendBar(canvas);
             DrawScrollbar(canvas);
             DrawStatus(canvas);
         }
@@ -762,8 +1030,8 @@ namespace ZonderqOS.GUI.Apps
         {
             UiComponents.DrawToolbarStrip(canvas, ContentX + 2, ContentY + 2, ContentW - 4, ToolbarHeight - 4);
             int y = ContentY + 5;
-            bool canBack = historyIndex > 0;
-            bool canFwd = historyIndex >= 0 && historyIndex < history.Count - 1;
+            bool canBack = history.CanGoBack;
+            bool canFwd = history.CanGoForward;
             DrawToolButton(canvas, 0, "<", canBack, y);
             DrawToolButton(canvas, 1, ">", canFwd, y);
             DrawToolButton(canvas, 2, loading ? "X" : "R", true, y);
@@ -821,31 +1089,68 @@ namespace ZonderqOS.GUI.Apps
                 enabled ? UiButtonVariant.Secondary : UiButtonVariant.Ghost, enabled && hoverButton == index);
         }
 
+        private const int ResendBarH = 40;
+        private const int ResendSendW = 110;
+        private const int ResendCancelW = 80;
+        private int ResendCancelX => ViewX + ViewW - ResendCancelW - 8;
+        private int ResendSendX => ResendCancelX - ResendSendW - 8;
+
+        private void DrawResendBar(Canvas canvas)
+        {
+            Color bg = SystemTheme.PanelSurface;
+            canvas.DrawFilledRectangle(bg, ViewX, ViewY, ViewW, ResendBarH);
+            canvas.DrawFilledRectangle(SystemTheme.Accent, ViewX, ViewY + ResendBarH - 2, ViewW, 2);
+            ModernFontAtlas.DrawTextClipped(canvas, "This page came from a form. Send the form again?",
+                ViewX + 12, ViewY + 12, Math.Max(10, ResendSendX - ViewX - 20), ModernFontSize.Body, SystemTheme.PrimaryText, bg);
+            UiControls.DrawButton(canvas, ResendSendX, ViewY + 6, ResendSendW, 28, "Send again", null, UiButtonVariant.Primary, false);
+            UiControls.DrawButton(canvas, ResendCancelX, ViewY + 6, ResendCancelW, 28, "Cancel", null, UiButtonVariant.Secondary, false);
+        }
+
         private void DrawPage(Canvas canvas)
         {
-            Color bg = SystemTheme.Surface;
+            bool styled = layout != null && layout.Styled;
+            Color bg = styled ? Argb(layout.PageBackground) : SystemTheme.Surface;
             canvas.DrawFilledRectangle(bg, ViewX, ViewY, ViewW, ViewH);
             if (layout == null)
                 return;
 
             int top = scrollY;
             int bottom = scrollY + ViewH;
-            int first = layout.FirstLineAtOrBelow(top);
             int right = ViewX + ViewW;
 
+            // Block backgrounds first (outer boxes were added first), clipped to the view.
+            if (styled)
+            {
+                foreach (WebBox box in layout.Boxes)
+                {
+                    int y0 = Math.Max(box.Y, top), y1 = Math.Min(box.Y + box.Height, bottom);
+                    int x0 = ViewX + box.X, x1 = Math.Min(right, ViewX + box.X + box.Width);
+                    if (y1 > y0 && x1 > x0)
+                        canvas.DrawFilledRectangle(Argb(box.Color), x0, ViewY + y0 - top, x1 - x0, y1 - y0);
+                }
+            }
+
+            int first = layout.FirstLineAtOrBelow(top);
             for (int i = first; i < layout.Lines.Count; i++)
             {
                 WebLine line = layout.Lines[i];
                 if (line.Y >= bottom)
                     break;
-                // Only whole lines are drawn, so nothing spills over the toolbar or status bar.
+                // Only whole lines are drawn, so nothing spills over the toolbar or status bar;
+                // images in a partly visible line are drawn clipped.
                 if (line.Y < top || line.Y + line.Height > bottom)
+                {
+                    int psy = ViewY + line.Y - top;
+                    foreach (WebRun ir in line.Runs)
+                        if (ir.Image != null && ViewX + ir.X < right - 4)
+                            DrawImageRun(canvas, ir, ViewX + ir.X, psy + line.Height - 2 - ir.ImageHeight, right, ViewY, ViewY + ViewH);
                     continue;
+                }
                 int sy = ViewY + line.Y - top;
 
                 if (line.IsRule)
                 {
-                    canvas.DrawFilledRectangle(SystemTheme.Border, ViewX + line.RuleX, sy + 4,
+                    canvas.DrawFilledRectangle(styled ? Argb(0xFFA2A9B1) : SystemTheme.Border, ViewX + line.RuleX, sy + 4,
                         Math.Max(1, Math.Min(line.RuleWidth, ViewW - line.RuleX)), 1);
                     continue;
                 }
@@ -856,22 +1161,34 @@ namespace ZonderqOS.GUI.Apps
                     int sx = ViewX + run.X;
                     if (sx >= right - 4)
                         continue;
-                    if (run.ControlIndex >= 0)
+                    Color runBg = styled && run.Background != 0 ? Argb(run.Background) : bg;
+                    if (run.Image != null)
                     {
-                        DrawControl(canvas, ControlByIndex(run.ControlIndex), sx, sy + 2, Math.Min(run.Width, right - sx - 2), line.Height - 5, bg);
+                        DrawImageRun(canvas, run, sx, sy + line.Height - 2 - run.ImageHeight, right, ViewY, ViewY + ViewH);
                         continue;
                     }
+                    if (run.ControlIndex >= 0)
+                    {
+                        DrawControl(canvas, ControlByIndex(run.ControlIndex), sx, sy + 2, Math.Min(run.Width, right - sx - 2), line.Height - 5, runBg);
+                        continue;
+                    }
+                    int maxW = right - sx - 2;
+                    if (styled && run.OwnBackground)
+                        canvas.DrawFilledRectangle(runBg, sx, sy, Math.Max(0, Math.Min(run.Width, maxW)), line.Height);
                     ModernFontSize size = (ModernFontSize)run.Font;
                     int ty = sy + (line.Height - 3 - ModernFontAtlas.LineHeight(size));
                     bool hovered = run.LinkIndex >= 0 && run.LinkIndex == hoverLink;
-                    Color fg = RunColor(run.Kind, hovered);
-                    int maxW = right - sx - 2;
+                    Color fg = styled ? StyledRunColor(run, hovered, styled && run.Background != 0 ? run.Background : layout.PageBackground)
+                                      : RunColor(run.Kind, hovered);
                     if (run.Width <= maxW)
-                        ModernFontAtlas.DrawText(canvas, run.Text, sx, ty, size, fg, bg);
+                        ModernFontAtlas.DrawText(canvas, run.Text, sx, ty, size, fg, runBg);
                     else
-                        ModernFontAtlas.DrawTextClipped(canvas, run.Text, sx, ty, maxW, size, fg, bg);
+                        ModernFontAtlas.DrawTextClipped(canvas, run.Text, sx, ty, maxW, size, fg, runBg);
 
-                    if (run.LinkIndex >= 0)
+                    bool underline = styled
+                        ? run.Decoration == CssDecoration.Underline || (run.LinkIndex >= 0 && (hovered || run.Decoration == CssDecoration.Default))
+                        : run.LinkIndex >= 0;
+                    if (underline)
                     {
                         int uw = Math.Min(run.Width, maxW);
                         if (uw > 0)
@@ -882,6 +1199,72 @@ namespace ZonderqOS.GUI.Apps
 
             if (loading && (page == null || page.Url == null || layout.Lines.Count == 0))
                 ModernFontAtlas.DrawText(canvas, "Loading ...", ViewX + 16, ViewY + 16, ModernFontSize.Body, SystemTheme.MutedText, bg);
+        }
+
+        private static Color Argb(uint argb) => Color.FromArgb((int)(argb | 0xFF000000));
+
+        private int[] imageRow = new int[0];
+
+        /// <summary>An image run, clipped to the page view (rows above/below and columns past the right edge).</summary>
+        private void DrawImageRun(Canvas canvas, WebRun run, int x, int y, int right, int clipTop, int clipBottom)
+        {
+            int w = run.Width, h = run.ImageHeight;
+            int[] px = run.Image.PixelsAt(w, h);
+            int visibleW = Math.Min(w, right - x - 2);
+            if (visibleW <= 0)
+                return;
+            int top = Math.Max(y, clipTop), bottom = Math.Min(y + h, clipBottom);
+            if (bottom <= top)
+                return;
+            if (px == null)
+            {
+                // Still loading or failed: a light frame where the image goes.
+                Color frame = SystemTheme.Border;
+                canvas.DrawFilledRectangle(Argb(0xFFF0F1F3), x, top, visibleW, bottom - top);
+                if (y >= clipTop) canvas.DrawFilledRectangle(frame, x, y, visibleW, 1);
+                if (y + h <= clipBottom) canvas.DrawFilledRectangle(frame, x, y + h - 1, visibleW, 1);
+                canvas.DrawFilledRectangle(frame, x, top, 1, bottom - top);
+                if (visibleW == w) canvas.DrawFilledRectangle(frame, x + w - 1, top, 1, bottom - top);
+                return;
+            }
+            if (visibleW == w)
+            {
+                canvas.DrawArray(px, x, top, w, bottom - top, (top - y) * w);
+                return;
+            }
+            // Wider than the view: copy the visible part of each row.
+            if (imageRow.Length < visibleW)
+                imageRow = new int[visibleW];
+            for (int row = top; row < bottom; row++)
+            {
+                Array.Copy(px, (row - y) * w, imageRow, 0, visibleW);
+                canvas.DrawArray(imageRow, x, row, visibleW, 1);
+            }
+        }
+
+        /// <summary>
+        /// A run's colour on a styled page: the page's colour, else a light-theme default
+        /// for its kind; replaced by black or white when it would be hard to read.
+        /// </summary>
+        private static Color StyledRunColor(WebRun run, bool hovered, uint background)
+        {
+            uint c = run.Color;
+            if (c == 0)
+            {
+                switch (run.Kind)
+                {
+                    case WebTextKind.Link: c = 0xFF0645AD; break;
+                    case WebTextKind.Muted: case WebTextKind.Quote: c = 0xFF54595D; break;
+                    case WebTextKind.Code: c = 0xFF101418; break;
+                    case WebTextKind.Heading: case WebTextKind.Strong: c = 0xFF000000; break;
+                    default: c = 0xFF202122; break;
+                }
+            }
+            if (hovered)
+                c = CssValues.Over(0x60000000, c); // a little darker under the mouse
+            if (CssValues.Contrast(c, background) < 2.5)
+                c = CssValues.Luminance(background) > 0.35 ? 0xFF000000 : 0xFFFFFFFF;
+            return Argb(c);
         }
 
         private void DrawControl(Canvas canvas, WebControl c, int x, int y, int w, int h, Color pageBg)
