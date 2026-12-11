@@ -179,6 +179,7 @@ internal static class Program
         Images();
         Floats();
         Robustness();
+        CookieTests.Run(Check);
         Console.WriteLine(_failures == 0
             ? "WebEngineSmoke: PASS (" + _checks + " checks)"
             : "WebEngineSmoke: FAIL (" + _failures + " of " + _checks + " checks)");

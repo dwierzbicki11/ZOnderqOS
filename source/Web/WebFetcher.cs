@@ -13,6 +13,12 @@ namespace ZonderqOS.Web
     /// </summary>
     public static class WebFetcher
     {
+        static WebFetcher()
+        {
+            // Cookie diagnostics (names and reasons, never values) go to the system log.
+            WebCookieJar.LogSink = msg => global::ZonderqOS.SystemLogger.LogBuffered(global::ZonderqOS.SystemLogLevel.Debug, "WEB-COOKIE", msg);
+        }
+
         public const long MaxPageBytes = 3L * 1024 * 1024;
         public const string UserAgent = "Mozilla/5.0 (compatible; ZonderqOS-Web/0.1; text browser)";
 
@@ -39,6 +45,7 @@ namespace ZonderqOS.Web
                 // Dns fallback in HttpStreamClient does not resolve on Cosmos.
                 DnsResolver = global::ZonderqOS.Network.ResolveDns,
                 IsTopLevelNavigation = kind == RequestKind.Page,
+                Cookies = WebCookieJar.Shared,
                 SiteForCookies = kind == RequestKind.Page ? null : pageUrl?.Host
             };
             if (kind == RequestKind.Image)
