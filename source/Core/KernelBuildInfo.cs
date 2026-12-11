@@ -7,7 +7,7 @@ namespace ZonderqOS.SystemCore
     /// - DisplayVersion ("v2.1.1-alpha") is the ZonderqOS Alpha release line displayed across GUI/About/Sysinfo.
     /// - KernelVersion ("1.0.2") preserves wire/manifest compatibility with existing OTA manifests and
     ///   historical update records. KernelBuild is raised for every release (3120 = v2.0.0/v2.1.0,
-    ///   3121 = v2.1.1-alpha) because UpdateManager.IsNewerVersion compares the build number when
+    ///   3121 = v2.1.1-alpha, 3122 = first OTA package over GitHub, web browser line) because UpdateManager.IsNewerVersion compares the build number when
     ///   KernelVersion is equal.
     /// </summary>
     public static class KernelBuildInfo
@@ -23,7 +23,7 @@ namespace ZonderqOS.SystemCore
         public const string DisplayTitle = "ZonderqOS " + DisplayVersion;
 
         public const string KernelVersion = "1.0.2";
-        public const int KernelBuild = 3121;
+        public const int KernelBuild = 3122;
         #if ZONDERQ_ARCH_ARM64
         public const string Architecture = "arm64";
 #else
