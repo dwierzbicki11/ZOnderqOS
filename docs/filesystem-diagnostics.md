@@ -64,4 +64,6 @@ QEMU 11.1.2, maszyna Q35, TCG, 512 MiB RAM. Gość uruchomił się na obrazie wy
 | Poprawny 1 GiB | `info` pokazało geometrię, UUID i FSInfo. Pełny przebieg odczytał 32 768 sektorów pliku 16 MiB, użył mapy 195 647 bajtów i zakończył się z 0 błędów i 0 ostrzeżeń. Powtórny skan metadanych osiągnął 100% z wynikiem 0/0. | 49 493 odczyty, 0 zapisów |
 | Uszkodzony 128 MiB | 10 błędów i 3 ostrzeżenia. Raport zawierał niezgodność backup BPB, pętlę, wspólny łańcuch, 1 osierocony klaster, 1 sektor różniący kopie FAT, błędne wpisy katalogowe i niespójny FSInfo. Wykryto też flagi brudnego zamknięcia i wcześniejszego błędu I/O. | 4 152 odczyty, 0 zapisów |
 
-Porównanie SHA-256 przed i po uruchomieniu potwierdziło identyczną zawartość obu obrazów.
+W drugim przebiegu powtórzono oba powyższe wyniki i dodano niezależny obraz 128 MiB ze wstrzykniętym przez `blkdebug` błędem EIO. QEMU zarejestrował nieudaną operację odczytu. Disk Doctor podał `READ_IO | active FAT at partition LBA 52: SATA Fatal error: Command aborted` i zakończył ten skan jako `incomplete`. Na obrazie z błędem wykonano 188 udanych odczytów i 0 zapisów.
+
+Porównanie SHA-256 przed i po uruchomieniu potwierdziło identyczną zawartość wszystkich badanych obrazów w obu przebiegach.
