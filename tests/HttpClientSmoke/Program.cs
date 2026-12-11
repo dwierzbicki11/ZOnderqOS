@@ -12,7 +12,7 @@ using ZonderqOS.SystemCore.Networking;
 /// <summary>
 /// Host tests of HttpStreamClient's persistent connections: framing, the bounded pool, stale detection,
 /// the single transparent retry, timeouts, cancellation, concurrency, and (when the internet is reachable)
-/// real HTTPS keep-alive and TLS session resumption. Everything runs against local servers written here.
+/// real HTTPS keep-alive. Everything runs against local servers written here.
 ///   cd tests/HttpClientSmoke && dotnet run -c Release [-- --no-network] [-- --no-idle-wait]
 /// </summary>
 internal static class Program
@@ -758,14 +758,13 @@ internal static class Program
 
     private static void TestNetwork()
     {
-        Section("real HTTPS: keep-alive and TLS session resumption");
+        Section("real HTTPS: keep-alive");
         IPAddress ip = null;
         try { foreach (IPAddress a in Dns.GetHostAddresses("en.wikipedia.org")) if (a.AddressFamily == AddressFamily.InterNetwork) { ip = a; break; } }
         catch { }
         if (ip == null) { Console.WriteLine("   (offline: skipped)"); return; }
 
         HttpConnectionPool.CloseAll();
-        TlsSessionCache.Clear();
         long c0 = HttpConnectionPool.TcpConnects, f0 = HttpConnectionPool.TlsFullHandshakes, r0 = HttpConnectionPool.TlsResumedHandshakes, u0 = HttpConnectionPool.ReusedConnections;
         string[] urls = { "https://en.wikipedia.org/wiki/WebP", "https://en.wikipedia.org/wiki/PNG", "https://en.wikipedia.org/wiki/Poland" };
         var o = new HttpDownloadOptions { ReuseConnections = true, ComputeSha256 = false, TimeoutMs = 20000, MaxBytes = 3L * 1024 * 1024, UserAgent = "Mozilla/5.0 (compatible; HttpClientSmoke)", DnsResolver = h => ip.ToString() };
@@ -781,37 +780,6 @@ internal static class Program
         Check(HttpConnectionPool.TlsFullHandshakes - f0 == 1, "3 HTTPS requests: 1 TLS handshake", "" + (HttpConnectionPool.TlsFullHandshakes - f0));
         Check(HttpConnectionPool.ReusedConnections - u0 == 2, "2 requests reused the connection");
 
-        // Resumption after the pooled connection is gone (a new connection to the same host).
-        HttpConnectionPool.CloseAll();
-        Console.WriteLine("   session cache entries: " + TlsSessionCache.Count);
-        long r1 = HttpConnectionPool.TlsResumedHandshakes;
-        var tm2 = new HttpTimings();
-        o.Timings = tm2;
-        var rr = Get(urls[0], o, out byte[] d2);
-        Check(rr.Success && d2.Length > 1000, "HTTPS GET on a new connection", rr.Error);
-        Console.WriteLine("   second connection: tls " + tm2.TlsHandshakes + " resumed " + tm2.TlsResumed + " (" + TlsMs(tm2) + " ms TLS)");
-        Check(tm2.TlsHandshakes == 1, "a new TLS handshake happened");
-        Check(tm2.TlsResumed == 1 && HttpConnectionPool.TlsResumedHandshakes - r1 == 1, "...and it resumed the earlier session (abbreviated handshake, no certificate re-check)");
-
-        // The cache is keyed by the exact host name: another name must do a full, verified handshake.
-        HttpConnectionPool.CloseAll();
-        bool threw = false;
-        try
-        {
-            using (var tcp = new TcpClient())
-            {
-                tcp.Connect(ip, 443);
-                using (var tls = ManagedTlsConnection.Connect(tcp.GetStream(), "example.org", null, true))
-                {
-                    Check(!tls.Resumed, "wrong host: not resumed");
-                }
-            }
-        }
-        catch { threw = true; }
-        Check(threw, "a session cached for en.wikipedia.org is never used for example.org (full verification fails the host check)");
-        Check(TlsSessionCache.Take("example.org") == null, "nothing is cached for the failed host");
-        TlsSessionCache.Clear();
-        Check(TlsSessionCache.Count == 0, "cache cleared");
     }
 
     private static long TlsMs(HttpTimings t) { return t.TlsMs; }

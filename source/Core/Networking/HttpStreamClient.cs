@@ -446,10 +446,10 @@ namespace ZonderqOS.SystemCore.Networking
                     conn.Io = conn.Net;
                     if (target.IsHttps)
                     {
-                        conn.Tls = ManagedTlsConnection.Connect(conn.Net, target.Host, opts.ExtraTrustedRoot, pooled);
+                        conn.Tls = ManagedTlsConnection.Connect(conn.Net, target.Host, opts.ExtraTrustedRoot);
                         conn.Io = conn.Tls.Stream;
-                        HttpConnectionPool.CountTls(conn.Tls.Resumed);
-                        if (tm != null) { tm.TlsHandshakes++; if (conn.Tls.Resumed) tm.TlsResumed++; }
+                        HttpConnectionPool.CountTls(false);
+                        if (tm != null) tm.TlsHandshakes++;
                         if (tm != null) tm.TlsMs += Lap(ref t0);
                         opts.Cancellation?.ThrowIfCancelled();
                     }
