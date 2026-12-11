@@ -180,7 +180,7 @@ def main():
             time.sleep(0.5)
         time.sleep(4.0)
         subprocess.run(["python3", str(ROOT / "tools/qmp-gui-login.py"), str(qmp), "first"], check=True)
-        time.sleep(20.0)
+        time.sleep(75.0)  # TCG: first-boot setup, desktop, welcome window
 
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
             conn.settimeout(60)
@@ -216,6 +216,11 @@ def main():
                 gui.send_keys(ch, "alt", "f4", delay=2.0)
 
             if "files" in scenarios:
+                # Many entries in "/" so the file view needs scrolling (created from the terminal).
+                open_app(ch, "term")
+                for i in range(1, 31):
+                    type_text(ch, f"touch a{i:02d}", delay=0.1)
+                    gui.send_keys(ch, "ret", delay=0.5)
                 open_app(ch, "file")
                 a = shot(ch, out, "files_1_open")
                 wheel(ch, 4, "down")
@@ -226,6 +231,7 @@ def main():
                 compare("files", a, b, "down vs open")
                 compare("files", a, c, "up vs open (expect ~0)")
                 gui.send_keys(ch, "alt", "f4", delay=2.0)
+                gui.send_keys(ch, "alt", "f4", delay=2.0)  # the helper terminal
 
             if "log" in scenarios:
                 open_app(ch, "log")
