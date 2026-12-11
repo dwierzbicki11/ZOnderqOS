@@ -17,6 +17,7 @@ namespace ZonderqOS.Web
         private const int MinContainerWidth = 40;
         private const int MeasureUnknown = 1200;   // max-content of a subtree too big to measure
         private const int MaxGridTracks = 64;
+        private const int MeasureItemBudget = 200;
 
         private int _flexDepth;
         private HtmlNode _flexItem;                // the item being laid out: the container fixed its width
@@ -297,10 +298,15 @@ namespace ZonderqOS.Web
         {
             if (it.IsText)
                 return _m.Width(WebText.CollapseWhitespace(it.Node.Text).Trim(), MapFont(_style != null ? _style.FontPx : 16));
+            // Each item may look at a few hundred nodes only; a bigger subtree counts as wide
+            // (it then shrinks to the free space). This keeps pages with huge items fast.
+            int saved = _measureBudget, local = Math.Min(saved, MeasureItemBudget);
+            _measureBudget = local;
             _css.Push(it.Node);
             int w;
             try { w = MeasureContent(it.Node, it.Cs, 0); }
             finally { _css.Pop(); }
+            _measureBudget = saved - (local - Math.Max(0, _measureBudget));
             return w + it.PadL + it.PadR;
         }
 

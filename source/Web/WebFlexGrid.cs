@@ -37,134 +37,142 @@ namespace ZonderqOS.Web
 
         public const int MaxGap = 200;
 
-        private static readonly string[] Keys =
+        private static readonly HashSet<string> Keys = new HashSet<string>(StringComparer.Ordinal)
         {
             "flex", "flex-flow", "flex-direction", "flex-wrap", "flex-grow", "flex-shrink", "flex-basis", "order",
             "justify-content", "align-items", "align-self", "align-content", "justify-items", "justify-self",
             "place-items", "place-content", "place-self", "gap", "row-gap", "column-gap", "grid-gap",
             "grid-template-columns", "grid-template-rows", "grid-template-areas", "grid-template", "grid-auto-flow",
             "grid-auto-rows", "grid-auto-columns", "grid-column", "grid-row", "grid-area",
-            "grid-column-start", "grid-column-end", "grid-row-start", "grid-row-end", "box-sizing"
+            "grid-column-start", "grid-column-end", "grid-row-start", "grid-row-end"
         };
 
-        /// <summary>True when the declarations hold any flex or grid property.</summary>
+        /// <summary>True when the declarations hold any flex or grid property (walks the few declared ones).</summary>
         public static bool HasFlexKey(Dictionary<string, string> p)
         {
-            foreach (string k in Keys)
-                if (p.ContainsKey(k)) return true;
+            foreach (KeyValuePair<string, string> kv in p)
+                if (Keys.Contains(kv.Key)) return true;
             return false;
         }
 
         public static CssFlexData Parse(Dictionary<string, string> p, CssComputed s)
         {
             var d = new CssFlexData();
-            float fp = s.FontPx;
+            // Shorthands first, so the longhands of the same element win; one walk over the few
+            // declared properties instead of a lookup per possible property.
+            foreach (KeyValuePair<string, string> kv in p)
+                if (IsShorthand(kv.Key)) d.Set(kv.Key, kv.Value, s.FontPx);
+            foreach (KeyValuePair<string, string> kv in p)
+                if (!IsShorthand(kv.Key)) d.Set(kv.Key, kv.Value, s.FontPx);
+            // grid-column/-row from start/end longhands.
             string v;
-
-            if (p.TryGetValue("flex-flow", out v))
-                foreach (string t in v.Split(' '))
-                {
-                    SetDir(d, t);
-                    SetWrap(d, t);
-                }
-            if (p.TryGetValue("flex-direction", out v)) SetDir(d, v);
-            if (p.TryGetValue("flex-wrap", out v)) SetWrap(d, v);
-            if (p.TryGetValue("justify-content", out v)) d.Justify = Content(v, 0);
-            if (p.TryGetValue("place-content", out v))
-            {
-                string[] q = v.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-                if (q.Length > 0) { d.AlignContent = Content(q[0], 6); d.Justify = Content(q[q.Length > 1 ? 1 : 0], 0); }
-            }
-            if (p.TryGetValue("align-content", out v)) d.AlignContent = Content(v, 6);
-            if (p.TryGetValue("place-items", out v))
-            {
-                string[] q = v.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-                if (q.Length > 0) { d.AlignItems = Align(q[0], 0); d.JustifyItems = Align(q[q.Length > 1 ? 1 : 0], 0); }
-            }
-            if (p.TryGetValue("align-items", out v)) d.AlignItems = Align(v, 0);
-            if (p.TryGetValue("justify-items", out v)) d.JustifyItems = Align(v, 0);
-            if (p.TryGetValue("place-self", out v))
-            {
-                string[] q = v.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-                if (q.Length > 0) { d.AlignSelf = Align(q[0], 255); d.JustifySelf = Align(q[q.Length > 1 ? 1 : 0], 255); }
-            }
-            if (p.TryGetValue("align-self", out v)) d.AlignSelf = Align(v, 255);
-            if (p.TryGetValue("justify-self", out v)) d.JustifySelf = Align(v, 255);
-
-            if (p.TryGetValue("gap", out v) || p.TryGetValue("grid-gap", out v))
-            {
-                string[] q = v.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-                if (q.Length > 0)
-                {
-                    d.RowGap = Gap(q[0], fp);
-                    d.ColGap = q.Length > 1 ? Gap(q[1], fp) : d.RowGap;
-                }
-            }
-            if (p.TryGetValue("row-gap", out v) || p.TryGetValue("grid-row-gap", out v)) d.RowGap = Gap(v, fp);
-            if (p.TryGetValue("column-gap", out v) || p.TryGetValue("grid-column-gap", out v)) d.ColGap = Gap(v, fp);
-
-            if (p.TryGetValue("flex", out v)) ParseFlexShorthand(d, v);
-            if (p.TryGetValue("flex-grow", out v) && CssValues.Number(v, out float g)) d.Grow = Math.Max(0, Math.Min(g, 1000));
-            if (p.TryGetValue("flex-shrink", out v) && CssValues.Number(v, out float sh)) d.Shrink = Math.Max(0, Math.Min(sh, 1000));
-            if (p.TryGetValue("flex-basis", out v)) d.Basis = v;
-            if (p.TryGetValue("order", out v) && CssValues.Number(v, out float o)) d.Order = (int)Math.Max(-1000, Math.Min(o, 1000));
-
-            p.TryGetValue("width", out d.Width);
-            p.TryGetValue("min-width", out d.MinWidth);
-            p.TryGetValue("max-width", out d.MaxWidth);
-            p.TryGetValue("height", out d.Height);
-            p.TryGetValue("min-height", out d.MinHeight);
-            p.TryGetValue("max-height", out d.MaxHeight);
-            d.BorderBox = p.TryGetValue("box-sizing", out v) && v == "border-box";
-            d.AbsPos = p.TryGetValue("position", out v) && (v == "absolute" || v == "fixed");
-
-            // Margins and padding: left/right in px, auto flags for centering and pushing items.
-            if (p.TryGetValue("margin", out v))
-            {
-                string[] q = Sides(v);
-                d.AutoT = q[0] == "auto"; d.AutoR = q[1] == "auto"; d.AutoB = q[2] == "auto"; d.AutoL = q[3] == "auto";
-                d.MarginR = Px(q[1], fp); d.MarginL = Px(q[3], fp);
-            }
-            if (p.TryGetValue("margin-left", out v)) { d.AutoL = v == "auto"; d.MarginL = Px(v, fp); }
-            if (p.TryGetValue("margin-right", out v)) { d.AutoR = v == "auto"; d.MarginR = Px(v, fp); }
-            if (p.TryGetValue("margin-top", out v)) d.AutoT = v == "auto";
-            if (p.TryGetValue("margin-bottom", out v)) d.AutoB = v == "auto";
-            if (p.TryGetValue("padding", out v))
-            {
-                string[] q = Sides(v);
-                d.PadR = Px(q[1], fp); d.PadL = Px(q[3], fp);
-            }
-            if (p.TryGetValue("padding-left", out v)) d.PadL = Px(v, fp);
-            if (p.TryGetValue("padding-right", out v)) d.PadR = Px(v, fp);
-
-            // Grid.
-            p.TryGetValue("grid-template-columns", out d.Columns);
-            p.TryGetValue("grid-template-rows", out d.Rows);
-            p.TryGetValue("grid-template-areas", out d.Areas);
-            p.TryGetValue("grid-auto-rows", out d.AutoRows);
-            p.TryGetValue("grid-auto-columns", out d.AutoColumns);
-            if (p.TryGetValue("grid-template", out v))
-            {
-                int slash = v.IndexOf('/');
-                if (slash > 0 && d.Rows == null && d.Columns == null && v.IndexOf('"') < 0)
-                {
-                    d.Rows = v.Substring(0, slash).Trim();
-                    d.Columns = v.Substring(slash + 1).Trim();
-                }
-            }
-            if (p.TryGetValue("grid-auto-flow", out v))
-            {
-                d.AutoFlowColumn = v.StartsWith("column", StringComparison.Ordinal);
-                d.AutoFlowDense = v.IndexOf("dense", StringComparison.Ordinal) >= 0;
-            }
-            p.TryGetValue("grid-area", out d.GridArea);
-            p.TryGetValue("grid-column", out d.GridColumn);
-            p.TryGetValue("grid-row", out d.GridRow);
             if (p.TryGetValue("grid-column-start", out v)) d.GridColumn = v + (p.TryGetValue("grid-column-end", out string e) ? " / " + e : string.Empty);
             else if (p.TryGetValue("grid-column-end", out v)) d.GridColumn = "auto / " + v;
             if (p.TryGetValue("grid-row-start", out v)) d.GridRow = v + (p.TryGetValue("grid-row-end", out string e2) ? " / " + e2 : string.Empty);
             else if (p.TryGetValue("grid-row-end", out v)) d.GridRow = "auto / " + v;
             return d;
+        }
+
+        private static bool IsShorthand(string k)
+        {
+            switch (k)
+            {
+                case "flex-flow": case "flex": case "place-content": case "place-items": case "place-self": case "gap": case "grid-gap":
+                case "margin": case "padding": case "grid-template":
+                    return true;
+            }
+            return false;
+        }
+
+        private void Set(string k, string v, float fp)
+        {
+            string[] q;
+            switch (k)
+            {
+                case "flex-flow":
+                    foreach (string t in v.Split(' ')) { SetDir(this, t); SetWrap(this, t); }
+                    break;
+                case "flex-direction": SetDir(this, v); break;
+                case "flex-wrap": SetWrap(this, v); break;
+                case "justify-content": Justify = Content(v, 0); break;
+                case "place-content":
+                    q = v.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                    if (q.Length > 0) { AlignContent = Content(q[0], 6); Justify = Content(q[q.Length > 1 ? 1 : 0], 0); }
+                    break;
+                case "align-content": AlignContent = Content(v, 6); break;
+                case "place-items":
+                    q = v.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                    if (q.Length > 0) { AlignItems = Align(q[0], 0); JustifyItems = Align(q[q.Length > 1 ? 1 : 0], 0); }
+                    break;
+                case "align-items": AlignItems = Align(v, 0); break;
+                case "justify-items": JustifyItems = Align(v, 0); break;
+                case "place-self":
+                    q = v.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                    if (q.Length > 0) { AlignSelf = Align(q[0], 255); JustifySelf = Align(q[q.Length > 1 ? 1 : 0], 255); }
+                    break;
+                case "align-self": AlignSelf = Align(v, 255); break;
+                case "justify-self": JustifySelf = Align(v, 255); break;
+                case "gap": case "grid-gap":
+                    q = v.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                    if (q.Length > 0)
+                    {
+                        RowGap = Gap(q[0], fp);
+                        ColGap = q.Length > 1 ? Gap(q[1], fp) : RowGap;
+                    }
+                    break;
+                case "row-gap": case "grid-row-gap": RowGap = Gap(v, fp); break;
+                case "column-gap": case "grid-column-gap": ColGap = Gap(v, fp); break;
+                case "flex": ParseFlexShorthand(this, v); break;
+                case "flex-grow": if (CssValues.Number(v, out float g)) Grow = Math.Max(0, Math.Min(g, 1000)); break;
+                case "flex-shrink": if (CssValues.Number(v, out float sh)) Shrink = Math.Max(0, Math.Min(sh, 1000)); break;
+                case "flex-basis": Basis = v; break;
+                case "order": if (CssValues.Number(v, out float o)) Order = (int)Math.Max(-1000, Math.Min(o, 1000)); break;
+                case "width": Width = v; break;
+                case "min-width": MinWidth = v; break;
+                case "max-width": MaxWidth = v; break;
+                case "height": Height = v; break;
+                case "min-height": MinHeight = v; break;
+                case "max-height": MaxHeight = v; break;
+                case "box-sizing": BorderBox = v == "border-box"; break;
+                case "position": AbsPos = v == "absolute" || v == "fixed"; break;
+                case "margin":
+                    q = Sides(v);
+                    AutoT = q[0] == "auto"; AutoR = q[1] == "auto"; AutoB = q[2] == "auto"; AutoL = q[3] == "auto";
+                    MarginR = Px(q[1], fp); MarginL = Px(q[3], fp);
+                    break;
+                case "margin-left": AutoL = v == "auto"; MarginL = Px(v, fp); break;
+                case "margin-right": AutoR = v == "auto"; MarginR = Px(v, fp); break;
+                case "margin-top": AutoT = v == "auto"; break;
+                case "margin-bottom": AutoB = v == "auto"; break;
+                case "padding":
+                    q = Sides(v);
+                    PadR = Px(q[1], fp); PadL = Px(q[3], fp);
+                    break;
+                case "padding-left": PadL = Px(v, fp); break;
+                case "padding-right": PadR = Px(v, fp); break;
+                case "grid-template-columns": Columns = v; break;
+                case "grid-template-rows": Rows = v; break;
+                case "grid-template-areas": Areas = v; break;
+                case "grid-auto-rows": AutoRows = v; break;
+                case "grid-auto-columns": AutoColumns = v; break;
+                case "grid-template":
+                {
+                    int slash = v.IndexOf('/');
+                    if (slash > 0 && v.IndexOf('"') < 0)
+                    {
+                        Rows = v.Substring(0, slash).Trim();
+                        Columns = v.Substring(slash + 1).Trim();
+                    }
+                    break;
+                }
+                case "grid-auto-flow":
+                    AutoFlowColumn = v.StartsWith("column", StringComparison.Ordinal);
+                    AutoFlowDense = v.IndexOf("dense", StringComparison.Ordinal) >= 0;
+                    break;
+                case "grid-area": GridArea = v; break;
+                case "grid-column": GridColumn = v; break;
+                case "grid-row": GridRow = v; break;
+            }
         }
 
         private static void SetDir(CssFlexData d, string t)

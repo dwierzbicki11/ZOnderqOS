@@ -1372,6 +1372,10 @@ namespace ZonderqOS.Web
                     break;
                 default:
                     // Box and position properties are combined in FinishBox (margin + padding, position + offsets).
+                    // Item-only properties matter just inside a flex or grid container (or in one).
+                    if (!(parent.Flex || parent.Grid || s.Flex || s.Grid) &&
+                        (prop == "min-width" || prop == "min-height" || prop == "max-height" || prop == "padding-right" || prop == "box-sizing"))
+                        break;
                     (box ??= _box)[prop] = lv;
                     break;
             }
