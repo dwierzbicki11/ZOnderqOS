@@ -13,7 +13,10 @@ namespace ZonderqOS.Commands
             HardwareSnapshot info = HardwareSnapshot.Capture();
 
             CommandIO.WriteLine("=== ZonderqOS System Information ===");
-            CommandIO.WriteLine("  OS Name:         ZonderqOS Gen 3");
+            CommandIO.WriteLine("  OS:              " + KernelBuildInfo.DisplayVersion +
+                                " (build " + KernelBuildInfo.KernelBuild + ")");
+            CommandIO.WriteLine("  Cosmos SDK:      " + KernelBuildInfo.CosmosVersion);
+            CommandIO.WriteLine("  Uptime:          " + (long)BootTelemetry.UptimeSeconds + " s");
             CommandIO.WriteLine("  Architecture:    " + info.Architecture);
             CommandIO.WriteLine("  CPU:             " + info.CpuBrand);
             CommandIO.WriteLine("  CPU topology:    " + info.PhysicalCores + "C / " +

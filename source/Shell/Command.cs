@@ -40,6 +40,7 @@ namespace ZonderqOS
             Register(new CmdLsblk()); Register(new CmdMount()); Register(new CmdUmount());
             Register(new CmdStat()); Register(new CmdHexdump()); Register(new CmdViewLog());
             Register(new CmdDmesg()); Register(new CmdClear()); Register(new CmdSysInfo());
+            Register(new CmdSysReport()); Register(new CmdSysReport("diagnostics")); Register(new CmdCrashInfo());
             Register(new CmdLscpu()); Register(new CmdNproc()); Register(new CmdRecovery());
             Register(new CmdGrep()); Register(new CmdHead()); Register(new CmdEcho());
             Register(new CmdWhoami()); Register(new CmdTty()); Register(new CmdGui());

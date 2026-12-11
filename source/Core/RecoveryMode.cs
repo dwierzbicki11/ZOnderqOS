@@ -23,8 +23,9 @@ namespace ZonderqOS
             string safeReason = string.IsNullOrEmpty(reason) ? "RECOVERY" : reason;
             string currentPath = "/";
 
-            SystemLogger.Log(SystemLogLevel.Warning, "RECOVERY",
-                "Recovery mode entered: " + safeReason + (authenticatedAdmin ? " [admin]" : " [diagnostic-only]"));
+            if (cause == null)
+                SystemLogger.Log(SystemLogLevel.Warning, "RECOVERY",
+                    "Recovery mode entered: " + safeReason + (authenticatedAdmin ? " [admin]" : " [diagnostic-only]"));
 
             DrawBanner(safeReason, cause, authenticatedAdmin);
 
@@ -285,7 +286,8 @@ namespace ZonderqOS
             {
                 SystemLogEntry entry;
                 if (SystemLogger.TryGetRecent(offset, out entry))
-                    Console.WriteLine(SystemLogger.Format(entry));
+                    Console.WriteLine(SecurityContext.IsAuthenticated && SecurityContext.CurrentUid == 0
+                        ? SystemLogger.Format(entry) : SystemLogger.FormatMetadata(entry));
             }
         }
 

@@ -96,6 +96,7 @@ namespace ZonderqOS.SystemCore
 
                             if (freePages > totalPages)
                                 freePages = totalPages;
+                            CrashReportStore.SampleMemory(totalPages, freePages);
 
                             ulong freePercent = totalPages == 0
                                 ? 0

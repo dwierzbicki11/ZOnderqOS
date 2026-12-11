@@ -1,112 +1,129 @@
 using System;
 using System.IO;
 using System.Text;
-using Cosmos.Kernel.Core.Memory;
-using Cosmos.Kernel.System.Diagnostics;
-using Cosmos.Kernel.System.Storage;
+using System.Threading;
 
 namespace ZonderqOS.SystemCore
 {
-    /// <summary>
-    /// Best-effort persistent panic report. Failures are intentionally contained:
-    /// crash reporting must never become a second crash path.
-    /// </summary>
+    internal enum CrashPhase { Boot = 1, Runtime = 2 }
+    internal enum CrashKind { Unknown, Managed, OutOfMemory, InvalidOperation, Io }
+
+    internal struct CrashSnapshot
+    {
+        public CrashPhase Phase;
+        public CrashKind Kind;
+        public int ErrorCode;
+        public long SampleUptime;
+        public ulong TotalPages;
+        public ulong FreePages;
+    }
+
     public static class CrashReportStore
     {
         public const string CrashDirectory = "/var/crash";
         public const string LastCrashPath = CrashDirectory + "/last-panic.txt";
-        private const string TempCrashPath = CrashDirectory + "/last-panic.txt.new";
-        private const string BackupCrashPath = CrashDirectory + "/last-panic.txt.bak";
+        private static int gate;
+        private static CrashSnapshot snapshot;
+        private static long sampleUptime;
+        private static ulong totalPages;
+        private static ulong freePages;
 
-        private const int MaxRecentLogs = 24;
-        private const int MaxMessageLength = 512;
-        private const int MaxReportChars = 16 * 1024;
-
-        public static bool TryPersist(Exception? exception, string phase, out string error)
+        // Called from normal boot and the existing guardian cycle. Keep the last complete sample.
+        internal static void SampleMemory(ulong total, ulong free)
         {
-            error = string.Empty;
+            long uptime = (long)BootTelemetry.UptimeSeconds;
+            if (Interlocked.CompareExchange(ref gate, 1, 0) != 0)
+                return;
+            totalPages = total;
+            freePages = free;
+            sampleUptime = uptime;
+            Volatile.Write(ref gate, 0);
+        }
 
-            try
+        // Critical context: one non-waiting attempt, fixed scalar storage, no formatting or I/O.
+        internal static void Capture(Exception? exception, CrashPhase phase)
+        {
+            if (Interlocked.CompareExchange(ref gate, 1, 0) != 0)
+                return;
+            snapshot = new CrashSnapshot
             {
-                if (!Directory.Exists("/var"))
-                    Directory.CreateDirectory("/var");
-                if (!Directory.Exists(CrashDirectory))
-                    Directory.CreateDirectory(CrashDirectory);
-
-                string report = BuildReport(exception, phase);
-                if (report.Length > MaxReportChars)
-                    report = report.Substring(0, MaxReportChars) + "\n[TRUNCATED]\n";
-
-                if (File.Exists(TempCrashPath))
-                    File.Delete(TempCrashPath);
-
-                File.WriteAllText(TempCrashPath, report);
-
-                if (File.Exists(BackupCrashPath))
-                    File.Delete(BackupCrashPath);
-
-                if (File.Exists(LastCrashPath))
-                    File.Move(LastCrashPath, BackupCrashPath);
-
-                try
+                Phase = phase,
+                Kind = exception switch
                 {
-                    File.Move(TempCrashPath, LastCrashPath);
-                }
-                catch
-                {
-                    if (!File.Exists(LastCrashPath) && File.Exists(BackupCrashPath))
-                        File.Move(BackupCrashPath, LastCrashPath);
-                    throw;
-                }
+                    OutOfMemoryException => CrashKind.OutOfMemory,
+                    InvalidOperationException => CrashKind.InvalidOperation,
+                    IOException => CrashKind.Io,
+                    null => CrashKind.Unknown,
+                    _ => CrashKind.Managed
+                },
+                ErrorCode = exception == null ? 0 : exception.HResult,
+                SampleUptime = sampleUptime,
+                TotalPages = totalPages,
+                FreePages = freePages
+            };
+            Volatile.Write(ref gate, 0);
+        }
 
-                PermissionManager.SetPermission(LastCrashPath, "root", 600);
-
-                if (File.Exists(BackupCrashPath))
-                    File.Delete(BackupCrashPath);
-
-                return true;
-            }
-            catch (Exception ex)
-            {
-                try
-                {
-                    if (File.Exists(TempCrashPath))
-                        File.Delete(TempCrashPath);
-                    PermissionManager.RemovePermission(TempCrashPath);
-                }
-                catch { }
-
-                error = Safe(ex.Message, 180);
+        internal static bool TryGetSnapshot(out CrashSnapshot value)
+        {
+            value = default;
+            if (Interlocked.CompareExchange(ref gate, 1, 0) != 0)
                 return false;
-            }
+            value = snapshot;
+            Volatile.Write(ref gate, 0);
+            return value.Phase != 0;
+        }
+
+        internal static void AppendSnapshot(StringBuilder output, CrashSnapshot value)
+        {
+            output.AppendLine("Phase=" + value.Phase);
+            output.AppendLine("ExceptionKind=" + value.Kind);
+            output.AppendLine("HResult=0x" + unchecked((uint)value.ErrorCode).ToString("X8"));
+            output.AppendLine("SampleUptimeSeconds=" + value.SampleUptime);
+            output.AppendLine("SampleFreePages=" + value.FreePages);
+            output.AppendLine("SampleTotalPages=" + value.TotalPages);
         }
 
         public static bool TryRead(out string report, out string error)
         {
             report = string.Empty;
             error = string.Empty;
+            if (TryGetSnapshot(out CrashSnapshot current))
+            {
+                var output = new StringBuilder(256);
+                output.AppendLine("=== Latest in-memory kernel panic ===");
+                AppendSnapshot(output, current);
+                report = output.ToString();
+                return true;
+            }
+
+            // Prior releases could persist reports containing raw exception and log text.
+            if (!SecurityContext.IsAuthenticated || SecurityContext.CurrentUid != 0)
+            {
+                error = "No in-memory panic report. Historical disk reports require root.";
+                return false;
+            }
 
             try
             {
                 if (!File.Exists(LastCrashPath))
                 {
-                    error = "No persistent crash report exists.";
+                    error = "No panic report exists.";
                     return false;
                 }
 
-                FileInfo info = new FileInfo(LastCrashPath);
-                if (info.Length < 0 || info.Length > 64 * 1024)
+                if (new FileInfo(LastCrashPath).Length > 64 * 1024)
                 {
-                    error = "Crash report size is invalid.";
+                    error = "Historical crash report size exceeds the limit.";
                     return false;
                 }
 
                 report = File.ReadAllText(LastCrashPath);
                 return true;
             }
-            catch (Exception ex)
+            catch
             {
-                error = "Cannot read crash report: " + Safe(ex.Message, 180);
+                error = "Cannot read historical crash report.";
                 return false;
             }
         }
@@ -114,172 +131,32 @@ namespace ZonderqOS.SystemCore
         public static bool TryClear(out string error)
         {
             error = string.Empty;
-
-            if (!SecurityContext.IsAuthenticated ||
-                SecurityContext.CurrentUid != 0 ||
-                !string.Equals(SecurityContext.CurrentUser, "root", StringComparison.Ordinal))
+            if (!SecurityContext.IsAuthenticated || SecurityContext.CurrentUid != 0)
             {
                 error = "Only authenticated root can clear crash reports.";
                 return false;
             }
 
+            if (Interlocked.CompareExchange(ref gate, 1, 0) != 0)
+            {
+                error = "Crash snapshot is being accessed. Try again.";
+                return false;
+            }
+            snapshot = default;
+            Volatile.Write(ref gate, 0);
+
             try
             {
                 if (File.Exists(LastCrashPath))
                     File.Delete(LastCrashPath);
-
                 PermissionManager.RemovePermission(LastCrashPath);
                 return true;
             }
-            catch (Exception ex)
+            catch
             {
-                error = "Cannot clear crash report: " + Safe(ex.Message, 180);
+                error = "Cannot clear historical crash report.";
                 return false;
             }
-        }
-
-        private static string BuildReport(Exception? exception, string phase)
-        {
-            StringBuilder text = new StringBuilder(4096);
-
-            text.AppendLine("=== ZOnderqOS Gen 3 Persistent Panic Report ===");
-            text.AppendLine("Generated=" + Timestamp());
-            text.AppendLine("Phase=" + Safe(phase, 64));
-            text.AppendLine("ExceptionType=" + Safe(exception == null ? "Exception" : exception.GetType().Name, 128));
-            text.AppendLine("Message=" + Safe(exception == null ? "Unknown fatal error." : exception.Message, MaxMessageLength));
-            text.AppendLine();
-
-            AppendMemory(text);
-            AppendScheduler(text);
-            AppendStorage(text);
-            AppendRecentLogs(text);
-
-            text.AppendLine();
-            text.AppendLine("[PRIVACY]");
-            text.AppendLine("UserIdentity=excluded");
-            text.AppendLine("CommandHistory=excluded");
-            text.AppendLine("NetworkIdentifiers=excluded");
-            text.AppendLine("SerialNumbers=excluded");
-
-            return text.ToString();
-        }
-
-        private static void AppendMemory(StringBuilder text)
-        {
-            text.AppendLine("[MEMORY]");
-            try
-            {
-                ulong total = PageAllocator.TotalPageCount;
-                ulong free = PageAllocator.FreePageCount;
-                ulong used = total >= free ? total - free : 0;
-                text.AppendLine("TotalPages=" + total);
-                text.AppendLine("UsedPages=" + used);
-                text.AppendLine("FreePages=" + free);
-                text.AppendLine("PageSize=" + PageAllocator.PageSize);
-            }
-            catch
-            {
-                text.AppendLine("State=unavailable");
-            }
-            text.AppendLine();
-        }
-
-        private static void AppendScheduler(StringBuilder text)
-        {
-            text.AppendLine("[SCHEDULER]");
-            try
-            {
-                text.AppendLine("Name=" + Safe(SchedulerInfo.SchedulerName, 96));
-                text.AppendLine("CpuCount=" + SchedulerInfo.CpuCount);
-                text.AppendLine("ThreadSlots=" + SchedulerInfo.ThreadSlotCount);
-            }
-            catch
-            {
-                text.AppendLine("State=unavailable");
-            }
-            text.AppendLine();
-        }
-
-        private static void AppendStorage(StringBuilder text)
-        {
-            text.AppendLine("[STORAGE]");
-            try
-            {
-                text.AppendLine("Devices=" + StorageManager.DeviceCount);
-                text.AppendLine("Partitions=" +
-                    (StorageManager.Partitions == null ? 0 : StorageManager.Partitions.Count));
-            }
-            catch
-            {
-                text.AppendLine("State=unavailable");
-            }
-            text.AppendLine();
-        }
-
-        private static void AppendRecentLogs(StringBuilder text)
-        {
-            text.AppendLine("[RECENT_SYSTEM_LOG]");
-            int available;
-            try
-            {
-                available = SystemLogger.Count;
-            }
-            catch
-            {
-                text.AppendLine("(unavailable)");
-                return;
-            }
-
-            int take = Math.Min(MaxRecentLogs, available);
-            for (int offset = take - 1; offset >= 0; offset--)
-            {
-                try
-                {
-                    SystemLogEntry entry;
-                    if (!SystemLogger.TryGetRecent(offset, out entry))
-                        continue;
-
-                    text.AppendLine(
-                        "#" + entry.Sequence +
-                        " [" + entry.Level + "]" +
-                        " [" + Safe(entry.Source, 16) + "] " +
-                        Safe(entry.Message, 240));
-                }
-                catch
-                {
-                    text.AppendLine("(log entry unavailable)");
-                }
-            }
-
-            if (take == 0)
-                text.AppendLine("(none)");
-        }
-
-        private static string Timestamp()
-        {
-            try
-            {
-                DateTime now = DateTime.Now;
-                return now.Year.ToString("D4") + "-" +
-                       now.Month.ToString("D2") + "-" +
-                       now.Day.ToString("D2") + " " +
-                       now.Hour.ToString("D2") + ":" +
-                       now.Minute.ToString("D2") + ":" +
-                       now.Second.ToString("D2");
-            }
-            catch
-            {
-                return "TIME_ERROR";
-            }
-        }
-
-        private static string Safe(string value, int maxLength)
-        {
-            if (string.IsNullOrEmpty(value))
-                return "n/a";
-
-            string clean = value.Replace('\r', ' ').Replace('\n', ' ').Trim();
-            return clean.Length <= maxLength ? clean : clean.Substring(0, maxLength);
         }
     }
 }

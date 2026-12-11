@@ -26,6 +26,8 @@ namespace ZonderqOS
             try
             {
                 BootTelemetry.Initialize();
+                CrashReportStore.SampleMemory(Cosmos.Kernel.Core.Memory.PageAllocator.TotalPageCount,
+                    Cosmos.Kernel.Core.Memory.PageAllocator.FreePageCount);
                 ZonderqOS.Storage.LimineBootMediaDetector.Initialize();
                 Console.Clear();
 #if ZONDERQ_READONLY_HARDWARE_PROBE
@@ -90,6 +92,8 @@ namespace ZonderqOS
                 BootSplash.Advance(90, "PREPARING SESSION");
 
                 UserManager.PrepareLogin();
+                SystemLogger.Record(SystemLogLevel.Info, SystemEventCategory.Boot,
+                    SystemEventCode.BootReady, "Kernel boot initialized.");
                 WriteMessage.WriteOK("ZonderqOS kernel successfully booted.", "SYS");
                 // A prepared login is NOT proof that the configured desktop/console works.
                 // Confirm only after the intended runtime mode is usable.
