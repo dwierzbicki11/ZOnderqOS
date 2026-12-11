@@ -486,7 +486,8 @@ namespace ZonderqOS.Web
                 else basis = ParseWidth(b, it, W);
                 if (basis < 0) basis = ItemContentWidth(it);
                 it.Min = Math.Max(0, ParseWidth(it.Fx.MinWidth, it, W));
-                if (it.Min < it.PadL + it.PadR && it.Fx.MinWidth == null) it.Min = 0;
+                // min-width:auto is the longest word in a browser; here a small floor keeps items readable.
+                if (it.Fx.MinWidth == null) it.Min = Math.Min(Math.Max(basis, 0), 48 + it.PadL + it.PadR);
                 int mx = ParseWidth(it.Fx.MaxWidth, it, W);
                 it.Max = mx < 0 ? int.MaxValue : mx;
                 it.Basis = basis;

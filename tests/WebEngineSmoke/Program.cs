@@ -179,7 +179,7 @@ internal static class Program
         Css();
         Images();
         Floats();
-        LayoutTests.Run();
+        LayoutTests.Run(Check);
         Robustness();
         Console.WriteLine(_failures == 0
             ? "WebEngineSmoke: PASS (" + _checks + " checks)"
