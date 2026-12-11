@@ -149,6 +149,8 @@ namespace ZonderqOS.Web
                         return p != 0 ? p : a.Created.CompareTo(b.Created);
                     });
                     var sb = new StringBuilder();
+                    StringBuilder names = LogSink != null ? new StringBuilder() : null;
+                    int sent = 0;
                     foreach (WebCookie c in matches)
                     {
                         int add = (c.Name.Length == 0 ? 0 : c.Name.Length + 1) + c.Value.Length + (sb.Length > 0 ? 2 : 0);
@@ -157,7 +159,11 @@ namespace ZonderqOS.Web
                         if (c.Name.Length > 0) sb.Append(c.Name).Append('=');
                         sb.Append(c.Value);
                         c.LastAccess = ++_seq;
+                        sent++;
+                        if (names != null && names.Length < 300) names.Append(names.Length > 0 ? "," : "").Append(c.Name.Length > 40 ? c.Name.Substring(0, 40) : c.Name);
                     }
+                    if (names != null && sent > 0)
+                        Log("cookie: sending " + sent + " to " + host + request.Path + " (names: " + names + ")");
                     return sb.Length == 0 ? null : sb.ToString();
                 }
             }

@@ -16,7 +16,14 @@ namespace ZonderqOS.Web
         static WebFetcher()
         {
             // Cookie diagnostics (names and reasons, never values) go to the system log.
-            WebCookieJar.LogSink = msg => global::ZonderqOS.SystemLogger.LogBuffered(global::ZonderqOS.SystemLogLevel.Debug, "WEB-COOKIE", msg);
+            WebCookieJar.LogSink = msg =>
+            {
+                global::ZonderqOS.SystemLogger.LogBuffered(global::ZonderqOS.SystemLogLevel.Debug, "WEB-COOKIE", msg);
+#if !ZONDERQ_ARCH_ARM64
+                // Also on the serial port so the QEMU tests can read it (names and reasons only, never values).
+                global::ZonderqOS.Platform.X64.SerialMemoryTelemetry.WriteAscii("[WEB_COOKIE] " + msg + "\n");
+#endif
+            };
         }
 
         public const long MaxPageBytes = 3L * 1024 * 1024;
