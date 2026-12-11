@@ -11,6 +11,12 @@ Scenarios (each starts from a fresh disk):
             picks B -> console login confirms health -> `zupdate status` shows N+1
   rollback  slot B staged, then three boots that never reach the health
             confirmation -> BootGuard falls back to A -> A reports B as FAILED
+  network   (not in "all") the same signed update, but downloaded over HTTPS:
+            the guest gets an e1000e NIC and DHCP, `zupdate set-url` points at a
+            local HTTPS server on the host (10.0.2.2), then check -> download ->
+            apply -> reboot into slot B -> HEALTHY. Needs a kernel built with
+            -p:ZonderqOtaTestRootCa=<dir>/ca.pem from `--make-test-ca <dir>`,
+            and --test-ca-dir <dir> here.
 
 Inputs are prebuilt so the test never edits the tree:
   --kernel-a   ELF of build N that trusts --public key (e.g. output-x64/ZonderqOS.elf
@@ -22,7 +28,11 @@ Inputs are prebuilt so the test never edits the tree:
 No RAM measurements; boots are TCG-safe and each phase has a deadline.
 """
 import argparse
+import functools
 import hashlib
+import http.server
+import ssl
+import threading
 import json
 import os
 import shutil
@@ -75,7 +85,7 @@ def mexists(img: Path, offset: int, src: str) -> bool:
                           capture_output=True).returncode == 0
 
 
-def build_disk(work: Path, args, kernel_a: Path, bundle: Path, script: str) -> Path:
+def build_disk(work: Path, args, kernel_a: Path, bundle: Path, script: str, dhcp=False) -> Path:
     img = work / "disk.img"
     subprocess.run(["truncate", "-s", str(DISK_BYTES), str(img)], check=True)
     table = (f"label: dos\nunit: sectors\nstart={ESP_START}, size={ESP_SECTORS}, type=ef\n"
@@ -112,7 +122,8 @@ def build_disk(work: Path, args, kernel_a: Path, bundle: Path, script: str) -> P
             "    path: fslabel(ZONDERQDATA):/boot/slot_a/ZonderqOS.elf\n\n"
             "/ZonderqOS Slot B\n    protocol: limine\n    resolution: 1366x768x32\n"
             "    path: fslabel(ZONDERQDATA):/boot/slot_b/ZonderqOS.elf\n"),
-        "settings.conf": "schema=1\nboot_gui=false\nlanguage=en-US\nauto_lock_minutes=0\nnetwork_dhcp=false\n",
+        "settings.conf": ("schema=1\nboot_gui=false\nlanguage=en-US\nauto_lock_minutes=0\n"
+                          f"network_dhcp={'true' if dhcp else 'false'}\n"),
         "run.sh": script,
     }
     tmp = work / "seed"
@@ -183,7 +194,7 @@ def read_log(img: Path, name: str) -> str:
 # ---------------------------------------------------------------- QEMU
 
 class Vm:
-    def __init__(self, work: Path, img: Path, tag: str):
+    def __init__(self, work: Path, img: Path, tag: str, net=False):
         self.serial = work / f"serial-{tag}.log"
         self.qmp_path = Path(tempfile.gettempdir()) / f"zq-ota-{tag}-{os.getpid()}.sock"
         if self.qmp_path.exists():
@@ -200,6 +211,7 @@ class Vm:
                "-device", "ich9-ahci,id=ahci0",
                "-drive", f"file={img},if=none,id=hd0,format=raw,cache=directsync",
                "-device", "ide-hd,drive=hd0,bus=ahci0.0",
+               *(["-netdev", "user,id=n0", "-device", "e1000e,netdev=n0"] if net else []),
                "-display", "none", "-serial", f"file:{self.serial}",
                "-qmp", f"unix:{self.qmp_path},server=on,wait=off", "-no-reboot"]
         self.proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -269,9 +281,9 @@ class Vm:
 KERNEL_READY = "[Kernel] Calling Run()"
 
 
-def boot_and_run(work, img, tag, first_boot, done_file, timeout):
+def boot_and_run(work, img, tag, first_boot, done_file, timeout, net=False):
     """Boot, log in on the console and run /var/log/run.sh; wait for done_file."""
-    vm = Vm(work, img, tag)
+    vm = Vm(work, img, tag, net)
     try:
         if not vm.wait_for(KERNEL_READY, 240):
             raise AssertionError(f"[{tag}] kernel never started:\n{vm.text()[-1500:]}")
@@ -392,6 +404,102 @@ def scenario_rollback(work, args, staged: Path):
     log("PASS rollback: three unconfirmed boots of B -> BootGuard fell back to A")
 
 
+# ---------------------------------------------------------------- network scenario
+
+SERVER_IP = "10.0.2.2"   # the host, as QEMU user networking shows it to the guest
+SERVER_PORT = 8443
+
+
+def make_test_ca(directory: Path):
+    """A throwaway CA for the test kernel (-p:ZonderqOtaTestRootCa=<dir>/ca.pem)."""
+    directory.mkdir(parents=True, exist_ok=True)
+    os.chmod(directory, 0o700)
+    run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes",
+         "-keyout", str(directory / "ca.key"), "-out", str(directory / "ca.pem"), "-days", "30",
+         "-subj", "/CN=ZonderqOS OTA E2E Test CA",
+         "-addext", "basicConstraints=critical,CA:TRUE", "-addext", "keyUsage=critical,keyCertSign,cRLSign"])
+    log(f"test CA written to {directory}/ca.pem (build the kernel with -p:ZonderqOtaTestRootCa={directory}/ca.pem)")
+
+
+def make_server_cert(ca_dir: Path, work: Path):
+    key, csr, crt, ext = (work / n for n in ("server.key", "server.csr", "server.pem", "server.ext"))
+    ext.write_text(f"subjectAltName=IP:{SERVER_IP}\nbasicConstraints=CA:FALSE\n"
+                   "keyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\n")
+    run(["openssl", "req", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes",
+         "-keyout", str(key), "-out", str(csr), "-subj", f"/CN={SERVER_IP}"])
+    run(["openssl", "x509", "-req", "-in", str(csr), "-CA", str(ca_dir / "ca.pem"), "-CAkey", str(ca_dir / "ca.key"),
+         "-CAcreateserial", "-out", str(crt), "-days", "7", "-extfile", str(ext)])
+    return crt, key
+
+
+class _Handler(http.server.SimpleHTTPRequestHandler):
+    requests = []
+
+    def log_message(self, fmt, *a):
+        line = f"{self.command} {self.path} -> " + (str(a[1]) if len(a) > 1 else "")
+        _Handler.requests.append(line)
+        log("server: " + line)
+
+
+def start_https_server(root: Path, crt: Path, key: Path):
+    handler = functools.partial(_Handler, directory=str(root))
+    httpd = http.server.ThreadingHTTPServer(("0.0.0.0", SERVER_PORT), handler)
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.load_cert_chain(str(crt), str(key))
+    httpd.socket = ctx.wrap_socket(httpd.socket, server_side=True)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    return httpd
+
+
+NETWORK_SCRIPT = ("net dhcp status > /var/log/n_net.txt\n"
+                  f"zupdate set-url https://{SERVER_IP}:{SERVER_PORT}\n"
+                  "zupdate check --force > /var/log/n_check.txt\n"
+                  "zupdate download > /var/log/n_download.txt\n"
+                  "zupdate apply > /var/log/n_apply.txt\n"
+                  "zupdate status > /var/log/n_status_after.txt\n"
+                  "echo DONE > /var/log/n_done.txt\n")
+
+
+def scenario_network(work, args):
+    if args.test_ca_dir is None or not (args.test_ca_dir / "ca.pem").exists():
+        raise SystemExit("scenario network needs --test-ca-dir with ca.pem/ca.key (see --make-test-ca)")
+    bundle = make_bundle(work, "served", args.kernel_b, args.version, args.build_b, args.private_key)
+    crt, key = make_server_cert(args.test_ca_dir, work)
+    httpd = start_https_server(bundle, crt, key)
+    try:
+        # No package on the disk: the only source is the HTTPS server.
+        img = build_disk(work, args, args.kernel_a, None, NETWORK_SCRIPT, dhcp=True)
+        serial = boot_and_run(work, img, "network-1", True, "n_done.txt", 1800, net=True)
+    finally:
+        httpd.shutdown()
+    outputs = {n: read_log(img, f"n_{n}.txt") for n in ("net", "check", "download", "apply")}
+    for n, text in outputs.items():
+        log(f"network {n}: " + text.strip().replace("\n", " | ")[:500])
+    assert read_log(img, "n_done.txt").strip(), "script did not finish:\n" + serial[-1500:]
+    got = " ".join(_Handler.requests)
+    assert "update.manifest " in got and "update.manifest.sig" in got, "manifest not fetched over HTTPS: " + got
+    assert "ZonderqOS.elf" in got, "kernel not downloaded from the server: " + got
+    assert "Update installed" in outputs["apply"], "apply failed:\n" + outputs["apply"] + "\n" + serial[-1500:]
+    slot_b = mread(img, DATA_START * 512, "/boot/slot_b/ZonderqOS.elf")
+    assert hashlib.sha256(slot_b).hexdigest() == sha256(args.kernel_b), "slot B ELF differs from the served kernel"
+    state = boot_state(img)
+    assert state.get("PENDING_SLOT") == "B" and state.get("ACTIVE_SLOT") == "B", state
+    log("phase 1 OK: downloaded over HTTPS, verified, slot B staged; state " + repr(state))
+
+    after = ("zupdate status > /var/log/n2_status.txt\n"
+             "echo DONE > /var/log/n2_done.txt\n")
+    (work / "seed" / "run2.sh").write_text(after)
+    mcopy(img, DATA_START * 512, work / "seed" / "run2.sh", "/var/log/run.sh")
+    serial2 = boot_and_run(work, img, "network-2", False, "n2_done.txt", 300, net=True)
+    status = read_log(img, "n2_status.txt")
+    state2 = boot_state(img)
+    log("status after reboot: " + status.strip().replace("\n", " | ")[:500])
+    assert "BootGuard: choosing slot B" in serial2, serial2[-1500:]
+    assert booted_slot(status) == "B", status
+    assert slot_status(state2, "B") == "HEALTHY" and not state2.get("PENDING_SLOT"), state2
+    log("PASS network: update downloaded over HTTPS, installed to slot B, booted and confirmed HEALTHY")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--kernel-a", type=Path, required=True)
@@ -403,8 +511,12 @@ def main():
     ap.add_argument("--foreign-private-key", type=Path, required=True)
     ap.add_argument("--iso", type=Path, default=ROOT / "output-x64/ZonderqOS.iso")
     ap.add_argument("--bootguard", type=Path, default=ROOT / "tools/bootguard/build/bootguard.efi")
-    ap.add_argument("--scenario", choices=["all", "reject", "update", "rollback"], default="all")
+    ap.add_argument("--scenario", choices=["all", "reject", "update", "rollback", "network"], default="all")
+    ap.add_argument("--test-ca-dir", type=Path, help="test CA for the network scenario (from --make-test-ca)")
     ap.add_argument("--keep", type=Path, help="keep work files (disk images, serial logs) here")
+    if "--make-test-ca" in sys.argv:
+        make_test_ca(Path(sys.argv[sys.argv.index("--make-test-ca") + 1]))
+        return 0
     args = ap.parse_args()
 
     for tool in ("qemu-system-x86_64", "mcopy", "mtype", "mmd", "sfdisk", "mkfs.vfat", "xorriso", "openssl"):
@@ -430,12 +542,15 @@ def main():
             (work / "reject").mkdir(exist_ok=True)
             scenario_reject(work / "reject", args)
         staged = None
-        if args.scenario in ("all", "update", "rollback"):
+        if args.scenario in ("all", "update", "rollback"):  # not "network"
             (work / "update").mkdir(exist_ok=True)
             staged = scenario_update(work / "update", args)
         if args.scenario in ("all", "rollback"):
             (work / "rollback").mkdir(exist_ok=True)
             scenario_rollback(work / "rollback", args, staged)
+        if args.scenario == "network":
+            (work / "network").mkdir(exist_ok=True)
+            scenario_network(work / "network", args)
         log("ALL SCENARIOS PASSED")
         return 0
     finally:

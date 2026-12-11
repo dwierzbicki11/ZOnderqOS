@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Text;
+using Org.BouncyCastle.X509;
 using ZonderqOS.SystemCore.Networking;
 
 namespace ZonderqOS.SystemCore.Updates
@@ -22,8 +23,36 @@ namespace ZonderqOS.SystemCore.Updates
     /// streams payloads directly to disk in 16 KiB chunks with incremental SHA-256,
     /// and hands off verified bundles to UpdateManager's P0 trust gate and A/B slots.
     /// </summary>
-    public static class OtaUpdateClient
+    public static partial class OtaUpdateClient
     {
+        // Test kernels only (-p:ZonderqOtaTestRootCa): an extra CA for a local HTTPS
+        // test server. A normal build has no implementation, so this stays null.
+        static partial void SupplyTestRootCaDerBase64(ref string derBase64);
+        private static X509Certificate testRootCa;
+        private static bool testRootCaLoaded;
+
+        private static X509Certificate TestRootCa()
+        {
+            if (testRootCaLoaded)
+                return testRootCa;
+            testRootCaLoaded = true;
+            string b64 = null;
+            SupplyTestRootCaDerBase64(ref b64);
+            if (string.IsNullOrEmpty(b64))
+                return null;
+            try
+            {
+                testRootCa = new X509CertificateParser().ReadCertificate(Convert.FromBase64String(b64));
+                SystemLogger.Log(SystemLogLevel.Warning, "UPDATE",
+                    "TEST BUILD: OTA downloads also trust the test CA " + testRootCa.SubjectDN);
+            }
+            catch
+            {
+                testRootCa = null;
+            }
+            return testRootCa;
+        }
+
         public const string DefaultGitHubOtaUrl =
             "https://github.com/dwierzbicki11/ZOnderqOS/releases/latest/download";
 
@@ -72,7 +101,8 @@ namespace ZonderqOS.SystemCore.Updates
                 MaxRedirects = 5,
                 MaxBytes = maxBytes,
                 AllowInsecureHttp = false,
-                DnsResolver = dnsResolverProvider
+                DnsResolver = dnsResolverProvider,
+                ExtraTrustedRoot = TestRootCa()
             };
         }
 

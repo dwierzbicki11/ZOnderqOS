@@ -189,6 +189,26 @@
     </ItemGroup>
   </Target>
 
+  <!-- OTA network tests only (-p:ZonderqOtaTestRootCa=/path/ca.pem): the kernel also
+       trusts this CA for HTTPS update downloads, so a local test server can serve a
+       signed package (tools/qemu-ota-ab-e2e.py scenario "network"). Never in a
+       release: refused together with ZonderqRequireReleaseKey=true. -->
+  <Target Name="ZonderqProvisionOtaTestRoot" BeforeTargets="CoreCompile"
+          Condition="'$(ZonderqOtaTestRootCa)' != ''">
+    <Error Condition="'$(ZonderqRequireReleaseKey)' == 'true'"
+           Text="ZonderqOtaTestRootCa is for test kernels only and cannot be used in a release build." />
+    <Error Condition="!Exists('$(ZonderqOtaTestRootCa)')" Text="OTA test root CA not found: $(ZonderqOtaTestRootCa)" />
+    <Warning Text="TEST BUILD: OTA downloads trust the extra CA $(ZonderqOtaTestRootCa)." />
+    <PropertyGroup>
+      <ZonderqOtaTestRootFile>$(IntermediateOutputPath)OtaTestTrustedRoot.g.cs</ZonderqOtaTestRootFile>
+    </PropertyGroup>
+    <Exec Command="python3 &quot;$(MSBuildProjectDirectory)/tools/provision-ota-test-root.py&quot; --ca &quot;$(ZonderqOtaTestRootCa)&quot; --output &quot;$(ZonderqOtaTestRootFile)&quot;"
+          StandardOutputImportance="low" />
+    <ItemGroup>
+      <Compile Include="$(ZonderqOtaTestRootFile)" />
+    </ItemGroup>
+  </Target>
+
   <!-- Raspberry Pi 4 diagnostic builds only (-p:ZonderqRpi4Serial=true, ARM64):
        after the Cosmos patcher has copied the kernel libraries to cosmos/ref and
        before ILC compiles them, point the early serial console at the Pi 4 PL011

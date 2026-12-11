@@ -43,7 +43,11 @@ namespace ZonderqOS.Commands
             if (subcmd == "check")
             {
                 bool force = args.Length > 2 && args[2].ToLowerInvariant() == "--force";
-                CommandIO.WriteLine("Scanning USB devices and /updates...");
+                CommandIO.WriteLine(UpdateManager.SourceMode == UpdateSourceMode.UsbOffline
+                    ? "Scanning USB devices and /updates..."
+                    : UpdateManager.SourceMode == UpdateSourceMode.CloudOnly
+                        ? "Checking " + UpdateManager.CloudServerUrl + " ..."
+                        : "Scanning USB devices and /updates, then " + UpdateManager.CloudServerUrl + " ...");
 
                 UpdatePackageInfo pkg;
                 string msg;
@@ -51,7 +55,8 @@ namespace ZonderqOS.Commands
 
                 if (found && pkg != null)
                 {
-                    WriteMessage.WriteOK("Verified USB update found!", "UPDATE");
+                    bool remote = pkg.IsRemotePendingDownload;
+                    WriteMessage.WriteOK(remote ? "Verified online update found!" : "Verified USB update found!", "UPDATE");
                     CommandIO.WriteLine("");
                     CommandIO.WriteLine("  Title:         " + pkg.Title);
                     CommandIO.WriteLine("  Target version: " + pkg.Version + " (Build " + pkg.BuildNumber + ")");
@@ -60,8 +65,15 @@ namespace ZonderqOS.Commands
                     CommandIO.WriteLine("  Release date:  " + pkg.ReleaseDate);
                     CommandIO.WriteLine("  Digital signature: " + (pkg.IsSigned ? (pkg.IsSignatureValid ? "TRUSTED (SHA-256 / Ed25519)" : "INVALID!") : "MISSING"));
                     CommandIO.WriteLine("  Kernel checksum: " + (string.IsNullOrEmpty(pkg.KernelSha256) ? "Not specified" : pkg.KernelSha256));
-                    CommandIO.WriteLine("  Kernel file:   " + (string.IsNullOrEmpty(pkg.KernelImagePath) ? "Missing from package" : pkg.KernelImagePath));
-                    CommandIO.WriteLine("  File count:    " + (pkg.Files != null ? pkg.Files.Count.ToString() : "0"));
+                    if (remote)
+                    {
+                        CommandIO.WriteLine("  Source:        " + (string.IsNullOrEmpty(pkg.RemoteBaseUrl) ? UpdateManager.CloudServerUrl : pkg.RemoteBaseUrl));
+                    }
+                    else
+                    {
+                        CommandIO.WriteLine("  Kernel file:   " + (string.IsNullOrEmpty(pkg.KernelImagePath) ? "Missing from package" : pkg.KernelImagePath));
+                        CommandIO.WriteLine("  File count:    " + (pkg.Files != null ? pkg.Files.Count.ToString() : "0"));
+                    }
                     CommandIO.WriteLine("");
                     CommandIO.WriteLine("Changelog:");
                     for (int i = 0; i < pkg.Changelog.Length; i++)
@@ -69,7 +81,9 @@ namespace ZonderqOS.Commands
                         CommandIO.WriteLine("  * " + pkg.Changelog[i]);
                     }
                     CommandIO.WriteLine("");
-                    CommandIO.WriteLine("Run 'zupdate verify' to check SHA-256 or 'zupdate install' to install.");
+                    CommandIO.WriteLine(remote
+                        ? "Run 'zupdate download' to fetch and verify it, then 'zupdate install'."
+                        : "Run 'zupdate verify' to check SHA-256 or 'zupdate install' to install.");
                 }
                 else
                 {
