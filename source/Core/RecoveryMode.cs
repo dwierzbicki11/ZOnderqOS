@@ -136,12 +136,12 @@ namespace ZonderqOS
                     else if (command == "reboot")
                     {
                         SystemLogger.Log(SystemLogLevel.Warning, "RECOVERY", "Reboot requested from recovery mode.");
-                        Cosmos.Kernel.System.Power.Reboot();
+                        ZonderqOS.Platform.PlatformPower.Reboot();
                     }
                     else if (command == "shutdown" || command == "poweroff")
                     {
                         SystemLogger.Log(SystemLogLevel.Warning, "RECOVERY", "Shutdown requested from recovery mode.");
-                        Cosmos.Kernel.System.Power.Shutdown();
+                        ZonderqOS.Platform.PlatformPower.ShutdownOrHalt();
                     }
                     else
                     {

@@ -263,7 +263,7 @@ namespace ZonderqOS.SystemCore
             SystemLogger.Log(SystemLogLevel.Warning, "POWER", "Controlled reboot requested.");
             SecurityLogger.Flush();
             SystemLogger.Flush();
-            Cosmos.Kernel.System.Power.Reboot();
+            ZonderqOS.Platform.PlatformPower.Reboot();
         }
 
         public static void Shutdown(string reason = "shutdown")
@@ -301,7 +301,7 @@ namespace ZonderqOS.SystemCore
 #else
             try
             {
-                Cosmos.Kernel.System.Power.Shutdown();
+                ZonderqOS.Platform.PlatformPower.TryPowerOff();
             }
             catch { }
 #endif
@@ -357,7 +357,7 @@ namespace ZonderqOS.SystemCore
 
                 if (shouldReboot)
                 {
-                    Cosmos.Kernel.System.Power.Reboot();
+                    ZonderqOS.Platform.PlatformPower.Reboot();
                 }
 
                 Cosmos.Kernel.System.Power.Halt();

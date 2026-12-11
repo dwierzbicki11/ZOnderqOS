@@ -112,12 +112,12 @@ namespace ZonderqOS
                     if (key == ConsoleKey.R)
                     {
                         SystemLogger.Log(SystemLogLevel.Warning, "PANIC", "Reboot requested from panic screen.");
-                        Cosmos.Kernel.System.Power.Reboot();
+                        ZonderqOS.Platform.PlatformPower.Reboot();
                     }
                     else if (key == ConsoleKey.S)
                     {
                         SystemLogger.Log(SystemLogLevel.Warning, "PANIC", "Shutdown requested from panic screen.");
-                        Cosmos.Kernel.System.Power.Shutdown();
+                        ZonderqOS.Platform.PlatformPower.ShutdownOrHalt();
                     }
                     else if (allowContinue && key == ConsoleKey.C)
                     {
@@ -138,9 +138,9 @@ namespace ZonderqOS
                     {
                         ConsoleKey key = Console.ReadKey(true).Key;
                         if (key == ConsoleKey.R)
-                            Cosmos.Kernel.System.Power.Reboot();
+                            ZonderqOS.Platform.PlatformPower.Reboot();
                         else if (key == ConsoleKey.S)
-                            Cosmos.Kernel.System.Power.Shutdown();
+                            ZonderqOS.Platform.PlatformPower.ShutdownOrHalt();
                     }
                 }
                 catch
