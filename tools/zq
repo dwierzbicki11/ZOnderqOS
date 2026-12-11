@@ -1,0 +1,175 @@
+#!/usr/bin/env bash
+# zq - the shared queue for heavy ZonderqOS work on one machine.
+#
+# Everything that uses the shared Cosmos cache (~/.cache/zonderqos-cosmos-3095, NuGet, the
+# Cosmos SDK) runs under ONE build lock, and every QEMU VM runs under ONE qemu lock, so several
+# people/agents/worktrees can develop in parallel while builds and VMs queue instead of
+# corrupting each other. The locks are plain flock(2) files, so anything that uses them
+# (this tool, `flock` in a script, CI helpers) excludes each other:
+#
+#   /tmp/zonderq-build.lock     kernel builds, restore/publish/compile of ZonderqOS.csproj
+#   /tmp/zonderq-qemu.lock      every qemu-system-* run (e2e scripts, boot tests, soak tests)
+#
+# Usage (run from any checkout or git worktree of ZonderqOS; paths are resolved from the
+# CURRENT directory's git root, not from where this file lives):
+#
+#   zq build [TARGET] [ARGS...]    TARGET: x64 (default) | rpi4 | arm64 | local3095
+#                                         | compile-x64 | compile-arm64
+#   zq build -- COMMAND...         any command that touches the Cosmos cache, e.g.
+#                                  zq build -- dotnet publish ZonderqOS.csproj -c Debug ...
+#   zq dotnet ARGS...              shorthand for: zq build -- dotnet ARGS...
+#   zq qemu COMMAND...             any command that starts QEMU, e.g.
+#                                  zq qemu python3 tools/qemu-web-browser-e2e.py ...
+#   zq list                        which targets exist in this checkout
+#   zq status                      who holds / waits for each lock, load, memory, VMs
+#   zq install                     copy zq (+ zbuild, zqemu) into ~/.local/bin
+#
+# Environment: ZQ_BUILD_LOCK, ZQ_QEMU_LOCK (lock files), ZQ_BUILD_TIMEOUT (default 3600 s),
+# ZQ_QEMU_TIMEOUT (default 7200 s). Exit code 75 = timed out waiting for the lock.
+# Rules and background: docs/BUILD-AND-QEMU-LOCKING.md
+set -uo pipefail
+
+BUILD_LOCK="${ZQ_BUILD_LOCK:-/tmp/zonderq-build.lock}"
+QEMU_LOCK="${ZQ_QEMU_LOCK:-/tmp/zonderq-qemu.lock}"
+BUILD_TIMEOUT="${ZQ_BUILD_TIMEOUT:-3600}"
+QEMU_TIMEOUT="${ZQ_QEMU_TIMEOUT:-7200}"
+SELF="$(readlink -f "${BASH_SOURCE[0]}")"
+
+die() { printf '[zq] ERROR: %s\n' "$*" >&2; exit 2; }
+note() { printf '[zq] %s\n' "$*" >&2; }
+
+repo_root() {
+  git rev-parse --show-toplevel 2>/dev/null || die "not inside a git checkout of ZonderqOS (cwd: $PWD)"
+}
+
+owner_text() {   # $1 = owner file; prints the live holder or nothing
+  local f="$1" pid
+  [[ -r "$f" ]] || return 1
+  pid="$(sed -n 's/^pid=\([0-9]*\) .*/\1/p' "$f" | head -n1)"
+  [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null || return 1
+  cat "$f"
+}
+
+# locked_run KIND LOCKFILE TIMEOUT COMMAND...   (replaces this process)
+locked_run() {
+  local kind="$1" lock="$2" timeout="$3"; shift 3
+  [[ $# -gt 0 ]] || die "nothing to run (usage: zq $kind ...)"
+  local held="ZQ_${kind^^}_LOCK_HELD"
+  if [[ "${!held:-}" == 1 ]]; then
+    exec "$@"                      # already inside this lock (nested call): do not queue behind ourselves
+  fi
+  if [[ "$kind" == qemu && "${ZQ_BUILD_LOCK_HELD:-}" == 1 ]] || [[ "$kind" == build && "${ZQ_QEMU_LOCK_HELD:-}" == 1 ]]; then
+    die "never nest the build lock and the qemu lock (deadlock risk): run the build first, then the VM, as two commands"
+  fi
+  if [[ ! -e "$lock" ]]; then
+    : > "$lock" 2>/dev/null || die "cannot create $lock"
+    chmod 666 "$lock" 2>/dev/null || true
+  fi
+  if ! flock -n "$lock" true 2>/dev/null; then
+    local who; who="$(owner_text "$lock.owner" || true)"
+    note "$kind lock is busy${who:+ (held by: $who)}; queued, waiting up to ${timeout}s ..."
+  fi
+  exec flock -o -w "$timeout" -E 75 "$lock" "$SELF" __run "$kind" "$lock" "$@"
+}
+
+# Runs inside the lock (flock -o: the lock fd is NOT inherited by the command, so a daemon the
+# command leaves behind cannot hold the queue; the lock ends when the command ends).
+run_inside() {
+  local kind="$1" lock="$2"; shift 2
+  local owner="$lock.owner"
+  printf 'pid=%s user=%s cwd=%s since=%s cmd=%s\n' "$$" "${USER:-?}" "$PWD" "$(date +%H:%M:%S)" "$*" > "$owner" 2>/dev/null || true
+  chmod 666 "$owner" 2>/dev/null || true
+  export "ZQ_${kind^^}_LOCK_HELD=1"
+  "$@"
+  local rc=$?
+  rm -f "$owner"
+  exit "$rc"
+}
+
+compile_gate() {   # $1 = x64|arm64: the CI "Compile" gate (restore + msbuild -t:Compile)
+  local arch="$1" rid="linux-$1"
+  dotnet restore ZonderqOS.csproj -r "$rid" -p:CosmosArch="$arch" --force --no-cache || exit $?
+  dotnet msbuild ZonderqOS.csproj -t:Compile -p:Configuration=Release -p:RuntimeIdentifier="$rid" \
+    -p:CosmosArch="$arch" -p:GeneratePackageOnBuild=false
+}
+
+first_existing() { local f; for f in "$@"; do [[ -x "$f" ]] && { echo "$f"; return 0; }; done; return 1; }
+
+cmd_build() {
+  local root; root="$(repo_root)"
+  local target="x64"
+  case "${1:-}" in
+    x64|rpi4|arm64|local3095|compile-x64|compile-arm64) target="$1"; shift ;;
+    --) shift; cd "$root" || exit 2; locked_run build "$BUILD_LOCK" "$BUILD_TIMEOUT" "$@" ;;
+  esac
+  cd "$root" || exit 2
+  case "$target" in
+    x64)        locked_run build "$BUILD_LOCK" "$BUILD_TIMEOUT" "$root/tools/build-cosmos-x64.sh" "$@" ;;
+    rpi4)       locked_run build "$BUILD_LOCK" "$BUILD_TIMEOUT" "$root/tools/build-rpi4-diag.sh" "$@" ;;
+    local3095)  locked_run build "$BUILD_LOCK" "$BUILD_TIMEOUT" "$root/tools/build-cosmos-3095-local.sh" "$@" ;;
+    compile-x64|compile-arm64)
+                locked_run build "$BUILD_LOCK" "$BUILD_TIMEOUT" "$SELF" __compile "${target#compile-}" ;;
+    arm64)
+      local s
+      s="$(first_existing "$root/tools/build-cosmos-arm64.sh" "$root/tools/build-arm64.sh" "$root/tools/build-arm64-iso.sh")" \
+        || die "this checkout has no ARM64 image build script yet. Use 'zq build compile-arm64' (compile gate), 'zq build rpi4' (Pi 4 diag image) or 'zq build -- <your arm64 command>'"
+      locked_run build "$BUILD_LOCK" "$BUILD_TIMEOUT" "$s" "$@" ;;
+  esac
+}
+
+cmd_list() {
+  local root; root="$(repo_root)"
+  printf 'checkout: %s\n' "$root"
+  local t f
+  for t in "x64:tools/build-cosmos-x64.sh" "rpi4:tools/build-rpi4-diag.sh" "local3095:tools/build-cosmos-3095-local.sh"; do
+    f="${t#*:}"; [[ -x "$root/$f" ]] && printf '  %-14s %s\n' "${t%%:*}" "$f" || printf '  %-14s (missing: %s)\n' "${t%%:*}" "$f"
+  done
+  f="$(first_existing "$root/tools/build-cosmos-arm64.sh" "$root/tools/build-arm64.sh" "$root/tools/build-arm64-iso.sh" || true)"
+  [[ -n "$f" ]] && printf '  %-14s %s\n' arm64 "${f#"$root"/}" || printf '  %-14s (no ARM64 image script in this checkout)\n' arm64
+  printf '  %-14s dotnet restore + msbuild -t:Compile (CI gate)\n' compile-x64
+  printf '  %-14s dotnet restore + msbuild -t:Compile (CI gate)\n' compile-arm64
+  printf '  %-14s any command under the build lock\n' '-- CMD...'
+}
+
+cmd_status() {
+  local kind lock
+  for kind in build qemu; do
+    lock="$BUILD_LOCK"; [[ "$kind" == qemu ]] && lock="$QEMU_LOCK"
+    if [[ ! -e "$lock" ]] || flock -n "$lock" true 2>/dev/null; then
+      printf '%-6s lock %s: free\n' "$kind" "$lock"
+    else
+      printf '%-6s lock %s: BUSY - %s\n' "$kind" "$lock" "$(owner_text "$lock.owner" || echo 'holder unknown (started without zq?)')"
+    fi
+  done
+  local waiting
+  waiting="$(pgrep -af "flock .*(zonderq-build|zonderq-qemu)\.lock" 2>/dev/null | grep -v " -n " | grep -v pgrep || true)"
+  if [[ -n "$waiting" ]]; then echo "waiting/holding flock processes:"; echo "$waiting" | cut -c1-200 | sed 's/^/  /'; fi
+  printf 'load average: %s | free memory: %s\n' "$(cut -d' ' -f1-3 /proc/loadavg)" "$(awk '/^MemAvailable:/ {a=$2} /^MemTotal:/ {t=$2} END {printf "%d MB available of %d MB", a/1024, t/1024}' /proc/meminfo)"
+  local vms; vms="$(pgrep -af '^qemu-system' 2>/dev/null | cut -c1-110 || true)"
+  if [[ -n "$vms" ]]; then echo "running QEMU VMs:"; echo "$vms" | sed 's/^/  /'; else echo "running QEMU VMs: none"; fi
+}
+
+cmd_install() {
+  local dir="${ZQ_INSTALL_DIR:-$HOME/.local/bin}"
+  mkdir -p "$dir" || die "cannot create $dir"
+  install -m 755 "$SELF" "$dir/zq.new" && mv -f "$dir/zq.new" "$dir/zq"
+  printf '#!/usr/bin/env bash\nexec "$(dirname "$(readlink -f "$0")")/zq" build "$@"\n' > "$dir/zbuild.new"
+  printf '#!/usr/bin/env bash\nexec "$(dirname "$(readlink -f "$0")")/zq" qemu "$@"\n' > "$dir/zqemu.new"
+  chmod 755 "$dir/zbuild.new" "$dir/zqemu.new"
+  mv -f "$dir/zbuild.new" "$dir/zbuild"; mv -f "$dir/zqemu.new" "$dir/zqemu"
+  echo "installed: $dir/zq  $dir/zbuild  $dir/zqemu"
+  case ":$PATH:" in *":$dir:"*) ;; *) echo "note: $dir is not on PATH in this shell" ;; esac
+}
+
+case "${1:-}" in
+  build)     shift; cmd_build "$@" ;;
+  dotnet)    shift; cd "$(repo_root)" || exit 2; locked_run build "$BUILD_LOCK" "$BUILD_TIMEOUT" dotnet "$@" ;;
+  qemu)      shift; locked_run qemu "$QEMU_LOCK" "$QEMU_TIMEOUT" "$@" ;;
+  list)      cmd_list ;;
+  status)    cmd_status ;;
+  install)   cmd_install ;;
+  __run)     shift; run_inside "$@" ;;
+  __compile) shift; compile_gate "$1" ;;
+  ""|-h|--help|help) sed -n '2,/^set -uo/p' "$SELF" | sed '$d' | sed 's/^# \{0,1\}//' ;;
+  *) die "unknown command '$1' (try: zq --help)" ;;
+esac
