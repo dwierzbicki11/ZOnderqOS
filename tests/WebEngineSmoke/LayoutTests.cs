@@ -110,6 +110,14 @@ internal static class LayoutTests
         l = Lay(G + "<style>@media (max-width:500px){.r{grid-template-columns:1fr !important}}</style><div class='g r' style='grid-template-columns:1fr 1fr'><div>a</div><div>b</div></div>", 400);
         Check(true, "media query page lays out");
 
+        // grid-template-areas and grid-area.
+        l = Lay(G + "<div class=g style='grid-template-columns:100px 1fr;grid-template-areas:\"head head\" \"side main\" \"foot foot\"'>" +
+                "<div style='grid-area:main'>MAIN</div><div style='grid-area:head'>HEAD</div><div style='grid-area:foot'>FOOT</div><div style='grid-area:side'>SIDE</div></div>", 600);
+        Check(Y(l, "HEAD") < Y(l, "SIDE") && Y(l, "SIDE") == Y(l, "MAIN") && Y(l, "FOOT") > Y(l, "SIDE") && Run(l, "MAIN").X >= 112 && Run(l, "SIDE").X < 30,
+            "grid-template-areas places head/side/main/foot (" + Y(l, "HEAD") + "," + Y(l, "SIDE") + "," + Y(l, "MAIN") + "," + Y(l, "FOOT") + " x " + Run(l, "MAIN").X + ")");
+        l = Lay(G + "<div class=g style='grid-template-columns:1fr 1fr 1fr'><div style='grid-area:2 / 2 / 3 / 4'>BOX</div></div>", 600);
+        Check(Run(l, "BOX").X > 190 && Run(l, "BOX").X < 215, "grid-area with four line numbers (" + Run(l, "BOX").X + "," + Y(l, "BOX") + ")");
+
         // Resize: the same page at several widths, never wider than the window.
         string page = F + "<div class=f style='flex-wrap:wrap;gap:8px'>" + string.Join("", System.Linq.Enumerable.Repeat("<div style='width:200px'>item</div>", 6)) + "</div>";
         foreach (int w in new[] { 300, 500, 840, 1400 })
