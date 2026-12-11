@@ -51,7 +51,9 @@ namespace ZonderqOS.SystemCore
         public static string DescribeDevice(ushort vendor, ushort device, byte subclass)
         {
             if (vendor == 0x10EC && device == 0x8136)
-                return "Realtek RTL810xE PCIe Fast Ethernet (driver not loaded)";
+                return "Realtek RTL810xE PCIe Fast Ethernet (RealtekEthernetDriver)";
+            if (vendor == 0x10EC && (device == 0x8168 || device == 0x8161))
+                return "Realtek RTL8111/8168 PCIe Gigabit Ethernet (RealtekEthernetDriver)";
             if (vendor == 0x10EC && device == 0xB723)
                 return "Realtek RTL8723BE Wi-Fi PCIe (driver not loaded)";
             if (vendor == 0x8086 && device == 0x100E)

@@ -1630,6 +1630,8 @@ namespace ZonderqOS
                     return n;
                 if (vendor == 0x1AF4 && (device == 0x1000 || device == 0x1041) && n.IndexOf("virtio", StringComparison.OrdinalIgnoreCase) >= 0)
                     return n;
+                if (IsRealtekEthernet(vendor, device) && n.IndexOf("rtl", StringComparison.OrdinalIgnoreCase) >= 0)
+                    return n;
             }
             return null;
         }
@@ -1788,6 +1790,14 @@ namespace ZonderqOS
             string usbDiag = ZonderqOS.Hardware.UsbTethering.UsbTetheringDriver.GetDiagnosticsSummary();
             if (!string.IsNullOrEmpty(usbDiag))
                 CommandIO.WriteLine("      USB Tethering: " + usbDiag);
+            string rtlDiag = ZonderqOS.Drivers.Realtek.RealtekEthernetDriver.LastProbeSummary;
+            if (!string.IsNullOrEmpty(rtlDiag))
+                CommandIO.WriteLine("      Realtek Ethernet: " + rtlDiag + " | rx " +
+                    ZonderqOS.Drivers.Realtek.RealtekEthernetState.FramesReceived + " tx " +
+                    ZonderqOS.Drivers.Realtek.RealtekEthernetState.FramesTransmitted + " rx-err " +
+                    ZonderqOS.Drivers.Realtek.RealtekEthernetState.ReceiveErrors + " tx-full " +
+                    ZonderqOS.Drivers.Realtek.RealtekEthernetState.TransmitRingFull + " irq " +
+                    ZonderqOS.Drivers.Realtek.RealtekEthernetState.Interrupts);
 
             // Stage 2: Link & MAC
             NetworkDeviceInfo dev = activeDevice;
@@ -2001,6 +2011,12 @@ namespace ZonderqOS
             return true;
         }
 
+        /// <summary>Realtek PCIe Ethernet served by ZonderqOS.Drivers.Realtek (RTL810x, RTL8111/8168).</summary>
+        private static bool IsRealtekEthernet(ushort vendor, ushort device)
+        {
+            return vendor == 0x10EC && (device == 0x8136 || device == 0x8168 || device == 0x8161 || device == 0x8139);
+        }
+
         private static string DescribeHardwareModelForAdapter(string rawName, out string pciAddr, out string vidPid)
         {
             pciAddr = "--";
@@ -2026,7 +2042,9 @@ namespace ZonderqOS
                                        rawName.IndexOf("e1000", StringComparison.OrdinalIgnoreCase) >= 0;
                     bool matchVirtio = d.VendorId == 0x1AF4 && (d.DeviceId == 0x1000 || d.DeviceId == 0x1041) &&
                                        rawName.IndexOf("virtio", StringComparison.OrdinalIgnoreCase) >= 0;
-                    if (matchE1000e || matchVirtio)
+                    bool matchRealtek = IsRealtekEthernet(d.VendorId, d.DeviceId) &&
+                                        rawName.IndexOf("rtl", StringComparison.OrdinalIgnoreCase) >= 0;
+                    if (matchE1000e || matchVirtio || matchRealtek)
                     {
                         pciAddr = d.Id.Address ?? "--";
                         vidPid = d.VendorId.ToString("X4") + ":" + d.DeviceId.ToString("X4");
@@ -2039,6 +2057,8 @@ namespace ZonderqOS
                 return "Intel 82574L Gigabit Ethernet (E1000E)";
             if (rawName.IndexOf("virtio", StringComparison.OrdinalIgnoreCase) >= 0)
                 return "Red Hat VirtIO-Net Paravirtual Ethernet";
+            if (rawName.IndexOf("rtl", StringComparison.OrdinalIgnoreCase) >= 0)
+                return "Realtek PCIe Ethernet";
             return rawName;
         }
 

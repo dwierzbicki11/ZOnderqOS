@@ -486,7 +486,10 @@ namespace ZonderqOS.GUI.Apps
             AddDriver("Cosmos.UsbXhciHid", "USB Bus", "RUNNING", "xHCI Root Hub", "USB 2.0/3.0 HID & Bulk Pipes");
             AddDriver("Zonderq.PcSpeakerPcm", "Audio", "RUNNING", "PIT Channel 2 / Port 0x61", "Square-Wave & Melody Synth");
             AddDriver("Zonderq.IntelHdaProbe", "Audio (PCI)", "EXPERIMENTAL (PROBE)", "PCI Class 04:03", "PCI BAR & Codec Discovery Only");
-            AddDriver("Zonderq.Realtek810xEProbe", "Network (PCI)", "DIAGNOSTIC (UNBOUND)", "PCI 10EC:8136", "MMIO Register Snapshot (Use USB Tether)");
+            string rtl = global::ZonderqOS.Drivers.Realtek.RealtekEthernetDriver.LastProbeSummary;
+            AddDriver("Zonderq.RealtekEthernet", "Network (PCI)",
+                string.IsNullOrEmpty(rtl) ? "NO DEVICE" : (rtl.IndexOf("mac ", StringComparison.Ordinal) >= 0 ? "RUNNING" : "FAILED"),
+                "PCI 10EC:8136 / 8168 / 8161", string.IsNullOrEmpty(rtl) ? "RTL810x Fast + RTL8111/8168 Gigabit" : rtl);
         }
 
         public bool RunLiveDiagnostics()
@@ -608,10 +611,11 @@ namespace ZonderqOS.GUI.Apps
         private static string ResolvePciDriverBinding(ushort vendor, ushort device, byte classCode, byte subclass, out string status)
         {
             // Never claim a device is supported solely because it was detected on PCI!
-            if (vendor == 0x10EC && device == 0x8136)
+            if (vendor == 0x10EC && (device == 0x8136 || device == 0x8168 || device == 0x8161))
             {
-                status = "DETECTED (NO TX/RX DRIVER)";
-                return "Realtek810xEProbe (Diag Only)";
+                string rtl = global::ZonderqOS.Drivers.Realtek.RealtekEthernetDriver.LastProbeSummary;
+                status = !string.IsNullOrEmpty(rtl) && rtl.IndexOf("mac ", StringComparison.Ordinal) >= 0 ? "BOUND & READY" : "DETECTED (DRIVER DID NOT BIND)";
+                return "Zonderq.RealtekEthernet";
             }
             if (vendor == 0x10EC && device == 0xB723)
             {
