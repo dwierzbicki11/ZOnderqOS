@@ -100,7 +100,7 @@ namespace ZonderqOS.Web
             "font-family", "font", "text-align", "text-decoration", "text-decoration-line", "margin", "margin-top",
             "margin-bottom", "margin-left", "margin-right", "padding", "padding-left", "padding-top", "padding-bottom",
             "white-space", "list-style", "list-style-type", "width", "max-width", "position", "clip", "clip-path",
-            "left", "top", "opacity", "height", "overflow"
+            "left", "top", "opacity", "height", "overflow", "float", "clear", "flex-direction", "flex-flow"
         };
 
         public const int MaxRules = 20000;
@@ -834,6 +834,7 @@ namespace ZonderqOS.Web
     public enum CssDisplay : byte { Default, None, Inline, Block }
     public enum CssAlign : byte { Default, Left, Center, Right }
     public enum CssDecoration : byte { Default, None, Underline }
+    public enum CssFloat : byte { None, Left, Right }
 
     /// <summary>The computed values the layout uses for one element.</summary>
     public sealed class CssComputed
@@ -860,6 +861,10 @@ namespace ZonderqOS.Web
         public bool CenterBox;          // margin-left/right: auto
         public CssDecoration Decoration;
         public bool OffScreen;          // positioned away or clipped: text for screen readers only
+        public CssFloat Float;
+        public bool Flex;               // display:flex or inline-flex
+        public bool FlexColumn;         // flex-direction: column
+        public bool Clear;              // clear: left, right or both: start below floats
 
         public CssComputed InheritFrom()
         {
@@ -1068,7 +1073,13 @@ namespace ZonderqOS.Web
             attr = n.Tag == "font" ? n.GetAttribute("color") : n.Tag == "body" ? n.GetAttribute("text") : null;
             if (attr != null && LegacyColor(attr, out c)) s.Color = c;
             attr = n.GetAttribute("align");
-            if (attr != null && n.Tag != "img" && n.Tag != "table" && n.Tag != "input")
+            if (attr != null && (n.Tag == "img" || n.Tag == "table"))
+            {
+                string a = attr.Trim().ToLowerInvariant();
+                if (a == "right") s.Float = CssFloat.Right;
+                else if (a == "left") s.Float = CssFloat.Left;
+            }
+            else if (attr != null && n.Tag != "input")
             {
                 switch (attr.Trim().ToLowerInvariant())
                 {
@@ -1298,8 +1309,17 @@ namespace ZonderqOS.Web
                             s.Display = CssDisplay.Block; break;
                         default: s.Display = CssDisplay.Default; break;
                     }
+                    s.Flex = lv == "flex" || lv == "inline-flex";
                     break;
                 case "visibility": s.Invisible = lv == "hidden" || lv == "collapse"; break;
+                case "float":
+                    s.Float = lv == "right" || lv == "inline-end" ? CssFloat.Right : lv == "left" || lv == "inline-start" ? CssFloat.Left : CssFloat.None;
+                    break;
+                case "flex-direction":
+                case "flex-flow":
+                    s.FlexColumn = lv.StartsWith("column", StringComparison.Ordinal);
+                    break;
+                case "clear": s.Clear = lv == "both" || lv == "left" || lv == "right" || lv == "inline-start" || lv == "inline-end"; break;
                 case "opacity": if (CssValues.Number(lv, out float op) && op <= 0.01f) s.Invisible = true; break;
                 case "color":
                     if (lv == "currentcolor") break;

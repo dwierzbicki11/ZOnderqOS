@@ -94,17 +94,25 @@ namespace ZonderqOS.Web
         /// <summary>Approximate managed memory of the layout (lines, runs, links, anchors).</summary>
         public long EstimatedBytes;
 
-        /// <summary>Index of the first line whose bottom is below <paramref name="y"/>.</summary>
+        /// <summary>The tallest line (lines beside a float overlap it, so lookups look this far back).</summary>
+        public int MaxLineHeight = 1;
+
+        /// <summary>
+        /// Index of the first line that may reach below <paramref name="y"/>. Lines are in
+        /// order of their top; beside a float they overlap, so later lines can end higher.
+        /// </summary>
         public int FirstLineAtOrBelow(int y)
         {
             int lo = 0, hi = Lines.Count - 1, found = Lines.Count;
+            long limit = (long)y - MaxLineHeight;
             while (lo <= hi)
             {
                 int mid = (lo + hi) >> 1;
-                WebLine l = Lines[mid];
-                if (l.Y + l.Height > y) { found = mid; hi = mid - 1; }
+                if (Lines[mid].Y > limit) { found = mid; hi = mid - 1; }
                 else lo = mid + 1;
             }
+            while (found < Lines.Count && Lines[found].Y + Lines[found].Height <= y && Lines[found].Height >= MaxLineHeight)
+                found++;
             return found;
         }
 
@@ -124,16 +132,16 @@ namespace ZonderqOS.Web
 
         private WebRun RunAt(int x, int y)
         {
-            int i = FirstLineAtOrBelow(y);
-            if (i >= Lines.Count)
-                return null;
-            WebLine line = Lines[i];
-            if (y < line.Y)
-                return null;
-            foreach (WebRun r in line.Runs)
+            for (int i = FirstLineAtOrBelow(y); i < Lines.Count && Lines[i].Y <= y; i++)
             {
-                if (x >= r.X && x < r.X + r.Width)
-                    return r;
+                WebLine line = Lines[i];
+                if (y >= line.Y + line.Height)
+                    continue;
+                foreach (WebRun r in line.Runs)
+                {
+                    if (x >= r.X && x < r.X + r.Width)
+                        return r;
+                }
             }
             return null;
         }
@@ -262,12 +270,250 @@ namespace ZonderqOS.Web
             }
             e.Walk(body);
             e.FinishLine();
+            e.ClearFloats();
+            e.SortLines();
             e._layout.ContentHeight = e._y + Margin;
             e._layout.EstimatedBytes = e.EstimateLayoutBytes();
             return e._layout;
         }
 
-        private int Right => _right;
+        // ---- floats ------------------------------------------------------------
+        // A float gets its own rectangle at the left or right edge; lines of the normal
+        // flow that start beside it are shortened. Floats inside floats, table cells and
+        // preformatted text are laid out in the flow.
+
+        private sealed class FloatArea
+        {
+            public int Top, Bottom, Left, Right;
+            public bool IsRight;
+        }
+
+        private const int FloatGap = 12;
+        private const int MinFlowWidth = 120;
+        private readonly List<FloatArea> _floats = new List<FloatArea>();
+        private int _floatDepth;
+        private bool _floatsUsed;
+
+        private int LineTop => _line != null ? _line.Y : _y + _pendingMargin;
+
+        /// <summary>The right edge for text at the current line: the block's edge, or left of a float beside it.</summary>
+        private int Right => _floats.Count == 0 || _floatDepth > 0 ? _right : FloatEdges(LineTop, 1, _indent, _right, out _, true);
+
+        /// <summary>The left edge for text at the current line.</summary>
+        private int Left => _floats.Count == 0 || _floatDepth > 0 ? _indent : FloatEdges(LineTop, 1, _indent, _right, out _, false);
+
+        /// <summary>The free span [left, right) between the floats overlapping rows y..y+h of the block [l, r).</summary>
+        private int FloatEdges(int y, int h, int l, int r, out int left, bool wantRight)
+        {
+            left = l;
+            int right = r;
+            foreach (FloatArea f in _floats)
+            {
+                if (y >= f.Bottom || y + h <= f.Top)
+                    continue;
+                if (f.IsRight)
+                {
+                    if (f.Left < right && f.Right > l) right = Math.Max(l, f.Left - FloatGap);
+                }
+                else if (f.Right > left && f.Left < r)
+                {
+                    left = Math.Min(r, f.Right + FloatGap);
+                }
+            }
+            return wantRight ? right : left;
+        }
+
+        /// <summary>The lowest bottom of the floats overlapping row y (or y when none does).</summary>
+        private int NextFloatBottom(int y)
+        {
+            int next = int.MaxValue;
+            foreach (FloatArea f in _floats)
+                if (y >= f.Top && y < f.Bottom && f.Bottom < next)
+                    next = f.Bottom;
+            return next == int.MaxValue ? y : next;
+        }
+
+        /// <summary>clear: the flow continues below every float.</summary>
+        private void ClearFloats()
+        {
+            if (_floats.Count == 0 || _floatDepth > 0)
+                return;
+            FinishLine();
+            int bottom = 0;
+            foreach (FloatArea f in _floats) bottom = Math.Max(bottom, f.Bottom);
+            if (bottom > _y + _pendingMargin)
+            {
+                _y = bottom;
+                _pendingMargin = 0;
+            }
+            _floats.Clear();
+        }
+
+        /// <summary>The width a float takes: its CSS or attribute width, else its widest sized image.</summary>
+        private int FloatWidth(HtmlNode n, CssComputed cs, int avail)
+        {
+            int w = cs.Width;
+            if (w <= 0)
+            {
+                w = PixelAttribute(n, "width");
+                if (w <= 0)
+                {
+                    int budget = 400;
+                    w = WidestImage(n, ref budget);
+                    if (w > 0 && HasText(n, 1))
+                    {
+                        // Images and text (a figure with a caption, page indicators): shrink to
+                        // fit a short text; a long text makes it a block in the flow instead.
+                        if (!HasText(n, ShortItemChars))
+                            w = Math.Max(w, _m.Width(WebText.CollapseWhitespace(CollectText(n)), _font) + 8);
+                        else if (w < 160)
+                            w = -1;
+                    }
+                    if (w > 0) w += 8;
+                }
+            }
+            if (w <= 0)
+                return -1;
+            return w + Math.Min(cs.Indent, 48);
+        }
+
+        private static string CollectText(HtmlNode n)
+        {
+            var sb = new StringBuilder();
+            AppendText(n, sb);
+            return sb.ToString();
+        }
+
+        private static void AppendText(HtmlNode n, StringBuilder sb)
+        {
+            foreach (HtmlNode c in n.Children)
+            {
+                if (sb.Length > 400) return;
+                if (c.IsText) sb.Append(c.Text).Append(' ');
+                else if (c.Tag != "script" && c.Tag != "style") AppendText(c, sb);
+            }
+        }
+
+        private static int WidestImage(HtmlNode n, ref int budget)
+        {
+            int widest = 0;
+            foreach (HtmlNode c in n.Children)
+            {
+                if (c.IsText || --budget < 0)
+                    continue;
+                if (c.Tag == "img")
+                    widest = Math.Max(widest, PixelAttribute(c, "width"));
+                else
+                    widest = Math.Max(widest, WidestImage(c, ref budget));
+            }
+            return widest;
+        }
+
+        /// <summary>
+        /// Lays a floated element out in its own rectangle beside the flow. False when it
+        /// does not fit (narrow window, unknown width): it is then laid out in the flow.
+        /// </summary>
+        private HtmlNode _floatingNow;
+
+        private const int ShortItemChars = 60;
+
+        /// <summary>True when the element holds a list, table, heading, form field, image with a size or paragraph.</summary>
+        private static bool HasBlockContent(HtmlNode n)
+        {
+            int budget = 60;
+            return HasBlockContent(n, ref budget);
+        }
+
+        private static bool HasBlockContent(HtmlNode n, ref int budget)
+        {
+            foreach (HtmlNode c in n.Children)
+            {
+                if (c.IsText || --budget < 0)
+                    continue;
+                switch (c.Tag)
+                {
+                    case "ul": case "ol": case "table": case "p": case "h1": case "h2": case "h3": case "h4": case "h5": case "h6":
+                    case "form": case "textarea": case "select": case "pre": case "blockquote": case "dl": case "nav":
+                        return true;
+                }
+                if (HasBlockContent(c, ref budget))
+                    return true;
+            }
+            return false;
+        }
+
+        private bool LayoutFloatOnce(HtmlNode n, CssComputed cs)
+        {
+            HtmlNode outer = _floatingNow;
+            _floatingNow = n;
+            try { return LayoutFloat(n, cs); }
+            finally { _floatingNow = outer; }
+        }
+
+        private bool LayoutFloat(HtmlNode n, CssComputed cs)
+        {
+            int avail = _right - _indent;
+            int w = FloatWidth(n, cs, avail);
+            if (w < 24 || w > avail - MinFlowWidth || w * 10 > avail * 7)
+                return false;
+
+            FinishLine();
+            int top = _y + _pendingMargin;
+            int left = 0;
+            for (int guard = 0; guard < 64; guard++)
+            {
+                int free = FloatEdges(top, 1, _indent, _right, out int l, true);
+                if (free - l >= w)
+                {
+                    left = cs.Float == CssFloat.Right ? free - w : l;
+                    break;
+                }
+                int next = NextFloatBottom(top);
+                if (next <= top) { left = cs.Float == CssFloat.Right ? _right - w : _indent; break; }
+                top = next;
+            }
+
+            // Lay the element out as a block of width w at (left, top), then return to the flow.
+            int savedY = _y, savedPending = _pendingMargin, savedIndent = _indent, savedRight = _right;
+            bool savedSpace = _pendingSpace;
+            int savedGap = _pendingGap;
+            _y = top;
+            _pendingMargin = 0;
+            _indent = left;
+            _right = left + w;
+            _floatDepth++;
+            Element(n);
+            FinishLine();
+            _floatDepth--;
+            int bottom = _y + _pendingMargin;
+            _y = savedY;
+            _pendingMargin = savedPending;
+            _indent = savedIndent;
+            _right = savedRight;
+            _pendingSpace = savedSpace;
+            _pendingGap = savedGap;
+            if (bottom > top)
+                _floats.Add(new FloatArea { Top = top, Bottom = bottom + 4, Left = left, Right = left + w, IsRight = cs.Float == CssFloat.Right });
+            _floatsUsed = true;
+            return true;
+        }
+
+        /// <summary>Lines are made in document order; beside floats that is not top-to-bottom order.</summary>
+        private void SortLines()
+        {
+            List<WebLine> lines = _layout.Lines;
+            int max = 1;
+            foreach (WebLine l in lines) max = Math.Max(max, l.Height);
+            _layout.MaxLineHeight = max;
+            if (!_floatsUsed)
+                return;
+            // Stable: equal tops keep their order.
+            var keyed = new KeyValuePair<long, WebLine>[lines.Count];
+            for (int i = 0; i < lines.Count; i++)
+                keyed[i] = new KeyValuePair<long, WebLine>(((long)lines[i].Y << 24) | (uint)i, lines[i]);
+            Array.Sort(keyed, (a, b) => a.Key.CompareTo(b.Key));
+            for (int i = 0; i < keyed.Length; i++) lines[i] = keyed[i].Value;
+        }
 
         /// <summary>The root and body styles: inherited by everything, and the page background.</summary>
         private void StartStyles(HtmlDocument doc, HtmlNode body)
@@ -351,6 +597,17 @@ namespace ZonderqOS.Web
                 cs = _css.Compute(n, _style, false);
                 if (cs.Display == CssDisplay.None || cs.Invisible || cs.OffScreen)
                     return;
+                if (cs.Clear && _floatDepth == 0 && _cell == 0)
+                    ClearFloats();
+                if (cs.Float != CssFloat.None && _floatDepth == 0 && _cell == 0 && _pre == 0 &&
+                    !ReferenceEquals(n, _floatingNow) && LayoutFloatOnce(n, cs))
+                    return;
+                // Menus and tabs: short items floated without a width, or in a flex row,
+                // sit side by side on one line.
+                if (cs.Display != CssDisplay.Inline && !IsTablePart(n.Tag) && n.Tag != "br" &&
+                    ((cs.Float != CssFloat.None && cs.Width <= 0) || (_style != null && _style.Flex && !_style.FlexColumn)) &&
+                    !HasText(n, ShortItemChars) && !HasBlockContent(n))
+                    cs.Display = CssDisplay.Inline;
             }
             else if (IsHidden(n))
             {
@@ -806,7 +1063,7 @@ namespace ZonderqOS.Web
                         w = Math.Max(w, 320);
                     break;
             }
-            w = Math.Max(16, Math.Min(w, Right - _indent));
+            w = Math.Max(16, Math.Min(w, Right - Left));
 
             int gap = _pendingGap > 0 ? _pendingGap : (_pendingSpace ? _spaceWidth[(int)WebFont.Body] : 0);
             if (_line != null && _line.Runs.Count > 0 && !OnlyMarkers() && _x + gap + w > Right)
@@ -817,7 +1074,7 @@ namespace ZonderqOS.Web
             else if (OnlyMarkers())
             {
                 gap = 0;
-                _x = Math.Max(_x, _indent);
+                _x = Math.Max(_x, Left);
             }
             else
                 gap = Math.Max(gap, 4);
@@ -862,7 +1119,7 @@ namespace ZonderqOS.Web
             }
             if (img.State == WebImageState.Failed && (aw <= 0 || ah <= 0))
                 return false;
-            int max = Math.Max(16, Right - _indent);
+            int max = Math.Max(16, Right - Left);
             if (w > max) { h = (int)((long)h * max / w); w = max; }
             if (h > 2000) { w = (int)((long)w * 2000 / h); h = 2000; }
             w = Math.Max(1, w);
@@ -882,7 +1139,7 @@ namespace ZonderqOS.Web
             else if (OnlyMarkers())
             {
                 gap = 0;
-                _x = Math.Max(_x, _indent);
+                _x = Math.Max(_x, Left);
             }
             _x += gap;
             FlushRunText();
@@ -1075,11 +1332,11 @@ namespace ZonderqOS.Web
             else if (OnlyMarkers())
             {
                 gap = 0;
-                _x = Math.Max(_x, _indent);
+                _x = Math.Max(_x, Left);
             }
 
-            int avail = Right - _indent;
-            if (w > avail && _x == _indent)
+            int avail = Right - Left;
+            if (w > avail && _x == Left)
             {
                 // A word wider than the column (long URL): break it by characters.
                 BreakLongWord(word, avail);
@@ -1187,8 +1444,23 @@ namespace ZonderqOS.Web
                 _y += _pendingMargin;
                 _pendingMargin = 0;
             }
-            _line = new WebLine { Y = _y, Align = _align, Left = _indent, Right = _right };
-            _x = _indent;
+            if (_floats.Count > 0 && _floatDepth == 0)
+            {
+                // Too little room beside the floats: continue below the lowest one in the way.
+                for (int guard = 0; guard < 64; guard++)
+                {
+                    int r = FloatEdges(_y, 1, _indent, _right, out int l, true);
+                    if (r - l >= MinFlowWidth || r - l >= _right - _indent)
+                        break;
+                    int next = NextFloatBottom(_y);
+                    if (next <= _y) break;
+                    _y = next;
+                }
+            }
+            _line = new WebLine { Y = _y, Align = _align };
+            _line.Left = Left;
+            _line.Right = Right;
+            _x = _line.Left;
         }
 
         private void FinishLine()

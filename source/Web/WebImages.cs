@@ -185,7 +185,7 @@ namespace ZonderqOS.Web
             else if ((long)nw * nh > WebImageCodec.MaxDecodePixels)
                 reason = "too large (" + nw + "x" + nh + ")";
             else if ((bmp = WebImageCodec.Decode(data)) == null)
-                reason = format == WebImageFormat.Png && WebImageCodec.DecodePng == null ? "PNG is not supported" : "could not decode";
+                reason = "could not decode";
 
             if (bmp == null)
             {

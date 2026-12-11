@@ -55,6 +55,26 @@ internal static class Program
                 WebBitmap bmp = WebImageCodec.Decode(data);
                 long ms = sw.ElapsedMilliseconds;
                 if (bmp == null) { Console.WriteLine($"{Path.GetFileName(f)}: NOT DECODED"); continue; }
+                if (File.Exists(f + ".rgba"))
+                {
+                    byte[] rgba = File.ReadAllBytes(f + ".rgba");
+                    if (rgba.Length != bmp.Width * bmp.Height * 4) { Console.WriteLine($"{Path.GetFileName(f)}: {bmp.Width}x{bmp.Height} size differs from the reference"); continue; }
+                    long s4 = 0; int m4 = 0;
+                    for (int i = 0; i < bmp.Width * bmp.Height; i++)
+                    {
+                        uint p = (uint)bmp.Pixels[i];
+                        int[] mine = { (int)((p >> 16) & 0xFF), (int)((p >> 8) & 0xFF), (int)(p & 0xFF), (int)(p >> 24) };
+                        int a = rgba[i * 4 + 3];
+                        for (int ch = 0; ch < 4; ch++)
+                        {
+                            if (ch < 3 && a == 0) continue; // colour under full transparency does not matter
+                            int diff = Math.Abs(mine[ch] - rgba[i * 4 + ch]);
+                            s4 += diff; if (diff > m4) m4 = diff;
+                        }
+                    }
+                    Console.WriteLine($"{Path.GetFileName(f)}: {bmp.Width}x{bmp.Height} {ms} ms mean={s4 / (4.0 * bmp.Width * bmp.Height):F3} max={m4}");
+                    continue;
+                }
                 byte[] rgb = File.Exists(f + ".rgb") ? File.ReadAllBytes(f + ".rgb") : null;
                 if (rgb == null || rgb.Length != bmp.Width * bmp.Height * 3) { Console.WriteLine($"{Path.GetFileName(f)}: {bmp.Width}x{bmp.Height} no/odd reference"); continue; }
                 long sum = 0; int max = 0, transparent = 0;
@@ -157,6 +177,7 @@ internal static class Program
         History();
         Css();
         Images();
+        Floats();
         Robustness();
         Console.WriteLine(_failures == 0
             ? "WebEngineSmoke: PASS (" + _checks + " checks)"
@@ -728,6 +749,8 @@ internal static class Program
     // 24x16: left half red (200,30,40), right half blue (20,60,220).
     private const string JpegB64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAIBAQEBAQIBAQECAgICAgQDAgICAgUEBAMEBgUGBgYFBgYGBwkIBgcJBwYGCAsICQoKCgoKBggLDAsKDAkKCgr/2wBDAQICAgICAgUDAwUKBwYHCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgr/wAARCAAQABgDAREAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwD5Hr8fP9UDn/HX/Lr/AMD/APZa/t76G3/M8/7lv/dg/hX6an/Mh/7mv/dc5+v7eP4VPQK/xDP91Dn/AB1/y6/8D/8AZa/t76G3/M8/7lv/AHYP4V+mp/zIf+5r/wB1zn6/t4/hU//Z";
     private const string ProgressiveJpegB64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAIBAQEBAQIBAQECAgICAgQDAgICAgUEBAMEBgUGBgYFBgYGBwkIBgcJBwYGCAsICQoKCgoKBggLDAsKDAkKCgr/2wBDAQICAgICAgUDAwUKBwYHCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgr/wgARCAAQABgDASIAAhEBAxEB/8QAFgABAQEAAAAAAAAAAAAAAAAABQAH/8QAFgEBAQEAAAAAAAAAAAAAAAAACAMH/9oADAMBAAIQAxAAAAHIz0D77afUpyh//8QAFhABAQEAAAAAAAAAAAAAAAAABBAA/9oACAEBAAEFAs6un//EABoRAAAHAAAAAAAAAAAAAAAAAAIEBxA2grP/2gAIAQMBAT8BUuEmqaAb/8QAGhEAAAcAAAAAAAAAAAAAAAAAAgQHEDaCs//aAAgBAgEBPwFOJmVvmNv/xAAWEAEBAQAAAAAAAAAAAAAAAAACEAD/2gAIAQEABj8Cxpn/xAAWEAEBAQAAAAAAAAAAAAAAAADBEAD/2gAIAQEAAT8hzlcn/9oADAMBAAIAAwAAABAMD//EABQRAQAAAAAAAAAAAAAAAAAAABD/2gAIAQMBAT8QDv/EABQRAQAAAAAAAAAAAAAAAAAAABD/2gAIAQIBAT8QFv/EABQQAQAAAAAAAAAAAAAAAAAAACD/2gAIAQEAAT8QRF//2Q==";
+    // 10x3 PNG, 2-bit palette: white, crimson, blue, transparent black.
+    private const string PngB64 = "iVBORw0KGgoAAAANSUhEUgAAAAoAAAADAgMAAADXU3bmAAAADFBMVEX////cFDwAAP8AAABDiEZmAAAABHRSTlP///8AQCqp9AAAABRJREFUeJxjlGb4ymLF8JvxCcMfABQnBCyFBwctAAAAAElFTkSuQmCC";
     // 4x2 GIF: red, green, blue(transparent), red / blue, green, red, blue.
     private const string GifB64 = "R0lGODlhBAACAIEAAP8AAAD/AAAA/wAAACH5BAEAAAIALAAAAAAEAAIAAAgLAAEEEABAQICCAQEAOw==";
 
@@ -775,6 +798,28 @@ internal static class Program
         Check(g != null && g.Width == 4 && g.Height == 2, "GIF decodes");
         Check(Near(g.Pixels[0], 255, 0, 0, 0) && Near(g.Pixels[1], 0, 255, 0, 0) && ((uint)g.Pixels[2] >> 24) == 0 && Near(g.Pixels[5], 0, 255, 0, 0),
             "GIF palette and transparency");
+        // PNG: a 2-bit palette 10 pixels wide (rows end mid-byte) with a transparent entry.
+        byte[] png = Convert.FromBase64String(PngB64);
+        WebBitmap pb = WebImageCodec.Decode(png);
+        Check(pb != null && pb.Width == 10 && pb.Height == 3, "a 2-bit palette PNG decodes");
+        Check(Near(pb.Pixels[1], 220, 20, 60, 0) && Near(pb.Pixels[2], 0, 0, 255, 0) && ((uint)pb.Pixels[3] >> 24) == 0 &&
+              Near(pb.Pixels[19], 220, 20, 60, 0) && Near(pb.Pixels[21], 0, 0, 255, 0) && Near(pb.Pixels[29], 0, 0, 255, 0),
+            "PNG rows that end mid-byte stay aligned (the Cosmos decoder shears them)");
+        for (int cut = 8; cut < png.Length; cut += 7)
+        {
+            byte[] part = new byte[cut];
+            Array.Copy(png, part, cut);
+            WebImageCodec.Decode(part);
+        }
+        var prng = new Random(11);
+        for (int i = 0; i < 200; i++)
+        {
+            byte[] bad = (byte[])png.Clone();
+            for (int k = 0; k < 3; k++) bad[33 + prng.Next(bad.Length - 33)] = (byte)prng.Next(256);
+            WebImageCodec.Decode(bad);
+        }
+        Check(true, "truncated and corrupted PNGs decode without exceptions");
+
         Check(WebImageCodec.Decode(new byte[] { 1, 2, 3 }) == null && WebImageCodec.Decode(Encoding.ASCII.GetBytes("<svg xmlns='x'></svg>....")) == null,
             "unknown data and SVG are not decoded");
         byte[] huge = Convert.FromBase64String(JpegB64);
@@ -842,6 +887,73 @@ internal static class Program
         int count = 0;
         for (int i = 0; i < 200; i++) if (set.Get(u, "/many" + i + ".png") != null) count++;
         Equal(WebImageSet.MaxImages - 2, count, "at most MaxImages images per page");
+    }
+
+    private static void Floats()
+    {
+        string words = string.Join(" ", System.Linq.Enumerable.Repeat("lorem ipsum dolor", 60));
+        WebLayout l = Styled("<style>.box{float:right;width:200px;background:#eeeeee} .clr{clear:both}</style>" +
+                             "<div class=box><p>side note</p><a href=/x>boxlink</a><p>more side text here</p></div>" +
+                             "<p>" + words + "</p><p class=clr>after clear</p>", 640);
+        WebRun side = FindRun(l, "side note");
+        Check(side != null && side.X >= 640 - 12 - 200 - 2, "float:right sits at the right edge (x=" + side?.X + ")");
+        WebLine first = LineOf(l, "lorem");
+        Check(first != null && first.Y <= LineOf(l, "side note").Y + 20, "the text starts beside the float, not below it (" + first?.Y + " vs " + LineOf(l, "side note").Y + ")");
+        int maxBeside = 0, maxBelow = 0, floatBottom = 0;
+        foreach (WebLine line in l.Lines)
+            foreach (WebRun r in line.Runs)
+                if (r.X >= 400) floatBottom = Math.Max(floatBottom, line.Y + line.Height);
+        foreach (WebLine line in l.Lines)
+            foreach (WebRun r in line.Runs)
+                if (r.Text.Contains("lorem") || r.Text.Contains("dolor"))
+                {
+                    if (line.Y + line.Height <= floatBottom) maxBeside = Math.Max(maxBeside, r.X + r.Width);
+                    else if (line.Y > floatBottom + 8) maxBelow = Math.Max(maxBelow, r.X + r.Width);
+                }
+        Check(maxBeside > 0 && maxBeside <= 640 - 12 - 200 - 12, "lines beside the float are shortened (" + maxBeside + ")");
+        Check(maxBelow > 640 - 12 - 200, "lines below the float use the full width (" + maxBelow + ")");
+        Check(LineOf(l, "after clear").Y >= floatBottom, "clear:both starts below the float");
+        for (int i = 1; i < l.Lines.Count; i++)
+            if (l.Lines[i].Y < l.Lines[i - 1].Y) { Check(false, "lines sorted by their top"); break; }
+        WebRun link = FindRun(l, "boxlink");
+        WebLine linkLine = LineOf(l, "boxlink");
+        Check(l.LinkAt(link.X + 2, linkLine.Y + 3) == link.LinkIndex && link.LinkIndex >= 0, "links inside a float can be clicked");
+        WebRun lorem = FindRun(l, "lorem");
+        Check(l.LinkAt(lorem.X + 2, LineOf(l, "lorem").Y + 3) < 0 && l.FirstLineAtOrBelow(LineOf(l, "lorem").Y) <= l.Lines.IndexOf(LineOf(l, "lorem")),
+            "the line lookup finds lines beside a float");
+        Check(l.Boxes.Exists(b => b.Color == 0xFFEEEEEE && b.X >= 640 - 12 - 200 - 2 && b.Width <= 200), "the float's background box is in its rectangle");
+
+        // Two left floats side by side (a gallery), text after them below.
+        l = Styled("<style>.t{float:left;width:150px}</style><div class=t>one</div><div class=t>two</div><p style='clear:left'>text</p>", 640);
+        Check(FindRun(l, "two").X > FindRun(l, "one").X + 150 && LineOf(l, "two").Y == LineOf(l, "one").Y, "left floats line up side by side");
+        Check(FindRun(l, "text").X < 100 && LineOf(l, "text").Y > LineOf(l, "one").Y, "clear:left goes below them");
+
+        // Menus: short floated items without a width, and items of a flex row, share a line.
+        l = Styled("<style>.tabs li{float:left} .bar{display:flex} .col{display:flex;flex-direction:column}</style>" +
+                   "<ul class=tabs><li><a href=/a>Article</a></li><li><a href=/t>Talk</a></li></ul>" +
+                   "<div class=bar><div><a href=/1>Home</a></div><div><a href=/2>News</a></div></div>" +
+                   "<div class=col><div>Up</div><div>Down</div></div>" +
+                   "<div class=bar><div><p>A long paragraph of real content that should stay a block of its own.</p></div><div>side</div></div>");
+        Check(ReferenceEquals(LineOf(l, "Article"), LineOf(l, "Talk")), "floated tabs without a width share a line");
+        Check(ReferenceEquals(LineOf(l, "Home"), LineOf(l, "News")), "short items of a flex row share a line");
+        Check(!ReferenceEquals(LineOf(l, "Up"), LineOf(l, "Down")), "a flex column stays a column");
+        Check(!ReferenceEquals(LineOf(l, "A long paragraph"), LineOf(l, "side")), "flex items with real content stay blocks");
+
+        // Page indicators (Wikipedia): float:right without a width, a small icon and a short text.
+        l = Styled("<style>.ind{float:right;display:flex}</style><div class=ind><img src=/lock.png width=20 height=20>" +
+                   "<span><a href=/c>Coordinates</a>: 52°N 20°E</span></div><p>" + words + "</p>", 840);
+        WebRun coord = FindRun(l, "Coordinates");
+        Check(coord != null && coord.X > 500 && ReferenceEquals(LineOf(l, "Coordinates"), LineOf(l, "52°N")) || FindRun(l, "52°N").X > coord.X,
+            "a small float is as wide as its short text, not as its icon (x=" + coord?.X + ")");
+        Check(LineOf(l, "lorem").Y < 60, "text flows beside a small float (y=" + LineOf(l, "lorem").Y + ")");
+
+        // A float too wide for the window stays in the flow; img align=right floats by its width.
+        l = Styled("<style>.w{float:right;width:500px}</style><div class=w>wide</div><p>next</p>", 600);
+        Check(LineOf(l, "next").Y > LineOf(l, "wide").Y && FindRun(l, "wide").X < 100, "a float wider than 70% of the column is laid out in the flow");
+        l = Styled("<style>p{color:#111}</style><img src=/i.jpg width=120 height=90 align=right><p>" + words + "</p>", 640);
+        WebRun im = FindImage(l);
+        Check(im != null && im.X >= 640 - 12 - 120 - 2 && FindRun(l, "lorem").X < 100 && LineOf(l, "lorem").Y < 60,
+            "img align=right floats with text beside it (img x=" + im?.X + ", text y=" + LineOf(l, "lorem")?.Y + ")");
     }
 
     private static string AllText(WebLayout l)

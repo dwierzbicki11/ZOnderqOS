@@ -34,16 +34,6 @@ namespace ZonderqOS.GUI.Apps
 
         private static readonly FontMeasurer Measurer = new FontMeasurer();
 
-        static WebBrowserApp()
-        {
-            // PNG comes from Cosmos' managed decoder; JPEG and GIF are decoded by the web engine.
-            WebImageCodec.DecodePng = data =>
-            {
-                var png = new Png(data);
-                return new WebBitmap { Width = (int)png.Width, Height = (int)png.Height, Pixels = png.RawData };
-            };
-        }
-
         // ---- images: one background thread per page ----
         private HttpCancellation imageCancel;
         private WebPage imagesPage;          // the page the image thread works for

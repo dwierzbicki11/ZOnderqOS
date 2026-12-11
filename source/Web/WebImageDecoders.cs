@@ -1,6 +1,6 @@
 // ZonderqOS Web - image decoding: JPEG (baseline and progressive) and GIF (first frame)
-// in plain managed code, format sniffing, header sizes and scaling. PNG decoding comes
-// from the platform (WebImageCodec.DecodePng), which on ZonderqOS is Cosmos' decoder.
+// and PNG (all colour types and bit depths, Adam7, with its own inflate) in plain
+// managed code, format sniffing, header sizes and scaling.
 using System;
 
 namespace ZonderqOS.Web
@@ -19,9 +19,6 @@ namespace ZonderqOS.Web
     {
         /// <summary>Images larger than this (in pixels, before scaling) are not decoded.</summary>
         public const int MaxDecodePixels = 3 * 1024 * 1024;
-
-        /// <summary>The platform's PNG decoder (null: PNG images are not shown).</summary>
-        public static Func<byte[], WebBitmap> DecodePng;
 
         public static WebImageFormat Sniff(byte[] d)
         {
@@ -78,7 +75,7 @@ namespace ZonderqOS.Web
                 {
                     case WebImageFormat.Jpeg: return WebJpeg.Decode(data);
                     case WebImageFormat.Gif: return WebGif.Decode(data);
-                    case WebImageFormat.Png: return DecodePng?.Invoke(data);
+                    case WebImageFormat.Png: return WebPng.Decode(data);
                     default: return null;
                 }
             }
@@ -917,6 +914,399 @@ namespace ZonderqOS.Web
                 while (sp > 0 && outPos < count) output[outPos++] = stack[--sp];
             }
             return output;
+        }
+    }
+}
+
+namespace ZonderqOS.Web
+{
+    /// <summary>PNG decoder: every colour type and bit depth, palettes with tRNS, Adam7 interlacing.</summary>
+    public static class WebPng
+    {
+        public static WebBitmap Decode(byte[] d)
+        {
+            if (d.Length < 33) return null;
+            int p = 8;
+            int width = 0, height = 0, depth = 0, color = 0, interlace = 0;
+            int[] palette = null;
+            byte[] trns = null;
+            var idat = new System.IO.MemoryStream();
+            while (p + 8 <= d.Length)
+            {
+                int len = (d[p] << 24) | (d[p + 1] << 16) | (d[p + 2] << 8) | d[p + 3];
+                if (len < 0 || p + 12 + (long)len > d.Length) break;
+                string type = ((char)d[p + 4]).ToString() + (char)d[p + 5] + (char)d[p + 6] + (char)d[p + 7];
+                int q = p + 8;
+                switch (type)
+                {
+                    case "IHDR":
+                        width = (d[q] << 24) | (d[q + 1] << 16) | (d[q + 2] << 8) | d[q + 3];
+                        height = (d[q + 4] << 24) | (d[q + 5] << 16) | (d[q + 6] << 8) | d[q + 7];
+                        depth = d[q + 8];
+                        color = d[q + 9];
+                        interlace = d[q + 12];
+                        break;
+                    case "PLTE":
+                        palette = new int[len / 3];
+                        for (int i = 0; i < palette.Length; i++)
+                            palette[i] = (int)(0xFF000000u | (uint)(d[q + i * 3] << 16) | (uint)(d[q + i * 3 + 1] << 8) | d[q + i * 3 + 2]);
+                        break;
+                    case "tRNS":
+                        trns = new byte[len];
+                        Array.Copy(d, q, trns, 0, len);
+                        break;
+                    case "IDAT":
+                        idat.Write(d, q, len);
+                        break;
+                }
+                if (type == "IEND") break;
+                p += 12 + len;
+            }
+            if (width <= 0 || height <= 0 || (long)width * height > WebImageCodec.MaxDecodePixels) return null;
+            int channels;
+            switch (color)
+            {
+                case 0: channels = 1; break;
+                case 2: channels = 3; break;
+                case 3: channels = 1; if (palette == null) return null; break;
+                case 4: channels = 2; break;
+                case 6: channels = 4; break;
+                default: return null;
+            }
+            if (depth != 1 && depth != 2 && depth != 4 && depth != 8 && depth != 16) return null;
+            if ((color == 2 || color == 4 || color == 6) && depth < 8) return null;
+            if (color == 3 && depth == 16) return null;
+            int bitsPerPixel = channels * depth;
+            int bpp = Math.Max(1, bitsPerPixel / 8); // filter step in bytes
+
+            // Size of the filtered data, pass by pass.
+            long expected = 0;
+            for (int pass = 0; pass < (interlace == 1 ? 7 : 1); pass++)
+            {
+                PassSize(interlace == 1 ? pass : -1, width, height, out int pw, out int ph);
+                if (pw > 0 && ph > 0) expected += (long)ph * (1 + ((long)pw * bitsPerPixel + 7) / 8);
+            }
+            byte[] z = idat.ToArray();
+            if (z.Length < 2) return null;
+            byte[] raw = WebInflate.Inflate(z, 2, (int)expected);
+            if (raw == null) return null;
+
+            var px = new int[width * height];
+            int pos = 0;
+            for (int pass = 0; pass < (interlace == 1 ? 7 : 1); pass++)
+            {
+                int ip = interlace == 1 ? pass : -1;
+                PassSize(ip, width, height, out int pw, out int ph);
+                if (pw <= 0 || ph <= 0) continue;
+                int rowBytes = (int)(((long)pw * bitsPerPixel + 7) / 8);
+                var prev = new byte[rowBytes];
+                var cur = new byte[rowBytes];
+                for (int y = 0; y < ph; y++)
+                {
+                    if (pos + 1 + rowBytes > raw.Length) return Finish(px, width, height);
+                    int filter = raw[pos++];
+                    Array.Copy(raw, pos, cur, 0, rowBytes);
+                    pos += rowBytes;
+                    Unfilter(filter, cur, prev, bpp);
+                    int ty = ip < 0 ? y : StartY[ip] + y * StepY[ip];
+                    for (int x = 0; x < pw; x++)
+                    {
+                        int tx = ip < 0 ? x : StartX[ip] + x * StepX[ip];
+                        px[ty * width + tx] = Pixel(cur, x, color, depth, palette, trns);
+                    }
+                    var t = prev; prev = cur; cur = t;
+                }
+            }
+            return Finish(px, width, height);
+        }
+
+        private static WebBitmap Finish(int[] px, int w, int h) => new WebBitmap { Width = w, Height = h, Pixels = px };
+
+        private static readonly int[] StartX = { 0, 4, 0, 2, 0, 1, 0 };
+        private static readonly int[] StartY = { 0, 0, 4, 0, 2, 0, 1 };
+        private static readonly int[] StepX = { 8, 8, 4, 4, 2, 2, 1 };
+        private static readonly int[] StepY = { 8, 8, 8, 4, 4, 2, 2 };
+
+        private static void PassSize(int pass, int w, int h, out int pw, out int ph)
+        {
+            if (pass < 0) { pw = w; ph = h; return; }
+            pw = (w - StartX[pass] + StepX[pass] - 1) / StepX[pass];
+            ph = (h - StartY[pass] + StepY[pass] - 1) / StepY[pass];
+            if (w <= StartX[pass]) pw = 0;
+            if (h <= StartY[pass]) ph = 0;
+        }
+
+        private static void Unfilter(int filter, byte[] cur, byte[] prev, int bpp)
+        {
+            int n = cur.Length;
+            switch (filter)
+            {
+                case 1:
+                    for (int i = bpp; i < n; i++) cur[i] = (byte)(cur[i] + cur[i - bpp]);
+                    break;
+                case 2:
+                    for (int i = 0; i < n; i++) cur[i] = (byte)(cur[i] + prev[i]);
+                    break;
+                case 3:
+                    for (int i = 0; i < n; i++) cur[i] = (byte)(cur[i] + (((i >= bpp ? cur[i - bpp] : 0) + prev[i]) >> 1));
+                    break;
+                case 4:
+                    for (int i = 0; i < n; i++)
+                    {
+                        int a = i >= bpp ? cur[i - bpp] : 0, b = prev[i], c = i >= bpp ? prev[i - bpp] : 0;
+                        int pp = a + b - c, pa = Math.Abs(pp - a), pb = Math.Abs(pp - b), pc = Math.Abs(pp - c);
+                        cur[i] = (byte)(cur[i] + (pa <= pb && pa <= pc ? a : pb <= pc ? b : c));
+                    }
+                    break;
+            }
+        }
+
+        private static int Sample(byte[] row, int index, int depth)
+        {
+            switch (depth)
+            {
+                case 8: return row[index];
+                case 16: return row[index * 2]; // the high byte
+                default:
+                    int bit = index * depth;
+                    return (row[bit >> 3] >> (8 - depth - (bit & 7))) & ((1 << depth) - 1);
+            }
+        }
+
+        private static int Pixel(byte[] row, int x, int color, int depth, int[] palette, byte[] trns)
+        {
+            switch (color)
+            {
+                case 3:
+                {
+                    int i = Sample(row, x, depth);
+                    int c = i < palette.Length ? palette[i] : unchecked((int)0xFF000000);
+                    if (trns != null && i < trns.Length) c = (c & 0xFFFFFF) | (trns[i] << 24);
+                    return c;
+                }
+                case 0:
+                {
+                    int raw = depth == 16 ? (row[x * 2] << 8) | row[x * 2 + 1] : Sample(row, x, depth);
+                    int g = depth == 16 ? raw >> 8 : raw * 255 / ((1 << depth) - 1);
+                    int a = 255;
+                    if (trns != null && trns.Length >= 2 && ((trns[0] << 8) | trns[1]) == raw) a = 0;
+                    return (a << 24) | (g << 16) | (g << 8) | g;
+                }
+                case 2:
+                {
+                    int r, g, b, a = 255;
+                    if (depth == 8) { r = row[x * 3]; g = row[x * 3 + 1]; b = row[x * 3 + 2]; }
+                    else
+                    {
+                        int r16 = (row[x * 6] << 8) | row[x * 6 + 1], g16 = (row[x * 6 + 2] << 8) | row[x * 6 + 3], b16 = (row[x * 6 + 4] << 8) | row[x * 6 + 5];
+                        r = r16 >> 8; g = g16 >> 8; b = b16 >> 8;
+                        if (trns != null && trns.Length >= 6 && ((trns[0] << 8) | trns[1]) == r16 && ((trns[2] << 8) | trns[3]) == g16 && ((trns[4] << 8) | trns[5]) == b16) a = 0;
+                    }
+                    if (depth == 8 && trns != null && trns.Length >= 6 && trns[1] == r && trns[3] == g && trns[5] == b) a = 0;
+                    return (a << 24) | (r << 16) | (g << 8) | b;
+                }
+                case 4:
+                {
+                    int g = depth == 8 ? row[x * 2] : row[x * 4], a = depth == 8 ? row[x * 2 + 1] : row[x * 4 + 2];
+                    return (a << 24) | (g << 16) | (g << 8) | g;
+                }
+                default:
+                {
+                    int r, g, b, a;
+                    if (depth == 8) { r = row[x * 4]; g = row[x * 4 + 1]; b = row[x * 4 + 2]; a = row[x * 4 + 3]; }
+                    else { r = row[x * 8]; g = row[x * 8 + 2]; b = row[x * 8 + 4]; a = row[x * 8 + 6]; }
+                    return (a << 24) | (r << 16) | (g << 8) | b;
+                }
+            }
+        }
+    }
+
+    /// <summary>DEFLATE (RFC 1951) decompression into a buffer of known size.</summary>
+    public static class WebInflate
+    {
+        private static readonly int[] LenBase = { 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258 };
+        private static readonly int[] LenExtra = { 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0 };
+        private static readonly int[] DistBase = { 1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577 };
+        private static readonly int[] DistExtra = { 0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13 };
+        private static readonly byte[] CodeLengthOrder = { 16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15 };
+
+        private sealed class Table
+        {
+            public readonly short[] Counts = new short[16];
+            public short[] Symbols;
+        }
+
+        private sealed class State
+        {
+            public byte[] In;
+            public int Pos;
+            public int Bit, BitCount;
+            public byte[] Out;
+            public int OutPos;
+
+            public int Bits(int n)
+            {
+                int v = Bit;
+                while (BitCount < n)
+                {
+                    if (Pos >= In.Length) throw new FormatException("inflate: out of input");
+                    v |= In[Pos++] << BitCount;
+                    BitCount += 8;
+                }
+                Bit = v >> n;
+                BitCount -= n;
+                return v & ((1 << n) - 1);
+            }
+
+            public int Decode(Table t)
+            {
+                int code = 0, first = 0, index = 0;
+                for (int len = 1; len < 16; len++)
+                {
+                    code |= Bits(1);
+                    int count = t.Counts[len];
+                    if (code - count < first) return t.Symbols[index + (code - first)];
+                    index += count;
+                    first += count;
+                    first <<= 1;
+                    code <<= 1;
+                }
+                throw new FormatException("inflate: bad code");
+            }
+        }
+
+        private static Table Build(byte[] lengths, int offset, int n)
+        {
+            var t = new Table { Symbols = new short[n] };
+            for (int i = 0; i < n; i++) t.Counts[lengths[offset + i]]++;
+            t.Counts[0] = 0;
+            var offs = new short[16];
+            for (int len = 1; len < 15; len++) offs[len + 1] = (short)(offs[len] + t.Counts[len]);
+            for (int i = 0; i < n; i++)
+                if (lengths[offset + i] != 0) t.Symbols[offs[lengths[offset + i]]++] = (short)i;
+            return t;
+        }
+
+        private static Table _fixedLit, _fixedDist;
+
+        /// <summary>Inflates data[start..] into exactly <paramref name="size"/> bytes (a shorter result is zero-padded). Null on broken data with nothing usable.</summary>
+        public static byte[] Inflate(byte[] data, int start, int size)
+        {
+            var s = new State { In = data, Pos = start, Out = new byte[size] };
+            try
+            {
+                int last;
+                do
+                {
+                    last = s.Bits(1);
+                    int type = s.Bits(2);
+                    if (type == 0) Stored(s);
+                    else if (type == 1) Codes(s, FixedLit(), FixedDist());
+                    else if (type == 2) Dynamic(s);
+                    else throw new FormatException("inflate: bad block type");
+                } while (last == 0 && s.OutPos < size);
+            }
+            catch (FormatException)
+            {
+                if (s.OutPos == 0) return null;
+            }
+            catch (IndexOutOfRangeException)
+            {
+                if (s.OutPos == 0) return null;
+            }
+            return s.Out;
+        }
+
+        private static void Stored(State s)
+        {
+            s.Bit = 0;
+            s.BitCount = 0;
+            if (s.Pos + 4 > s.In.Length) throw new FormatException("inflate: short stored block");
+            int len = s.In[s.Pos] | (s.In[s.Pos + 1] << 8);
+            s.Pos += 4;
+            int n = Math.Min(len, Math.Min(s.In.Length - s.Pos, s.Out.Length - s.OutPos));
+            Array.Copy(s.In, s.Pos, s.Out, s.OutPos, n);
+            s.Pos += len;
+            s.OutPos += n;
+        }
+
+        private static Table FixedLit()
+        {
+            if (_fixedLit == null)
+            {
+                var l = new byte[288];
+                for (int i = 0; i < 144; i++) l[i] = 8;
+                for (int i = 144; i < 256; i++) l[i] = 9;
+                for (int i = 256; i < 280; i++) l[i] = 7;
+                for (int i = 280; i < 288; i++) l[i] = 8;
+                _fixedLit = Build(l, 0, 288);
+            }
+            return _fixedLit;
+        }
+
+        private static Table FixedDist()
+        {
+            if (_fixedDist == null)
+            {
+                var l = new byte[30];
+                for (int i = 0; i < 30; i++) l[i] = 5;
+                _fixedDist = Build(l, 0, 30);
+            }
+            return _fixedDist;
+        }
+
+        private static void Dynamic(State s)
+        {
+            int nlen = s.Bits(5) + 257, ndist = s.Bits(5) + 1, ncode = s.Bits(4) + 4;
+            if (nlen > 286 || ndist > 30) throw new FormatException("inflate: bad counts");
+            var lengths = new byte[320];
+            for (int i = 0; i < ncode; i++) lengths[CodeLengthOrder[i]] = (byte)s.Bits(3);
+            Table lencode = Build(lengths, 0, 19);
+            Array.Clear(lengths, 0, 19);
+            int index = 0;
+            while (index < nlen + ndist)
+            {
+                int sym = s.Decode(lencode);
+                if (sym < 16) { lengths[index++] = (byte)sym; continue; }
+                int len = 0, repeat;
+                if (sym == 16)
+                {
+                    if (index == 0) throw new FormatException("inflate: repeat with no length");
+                    len = lengths[index - 1];
+                    repeat = 3 + s.Bits(2);
+                }
+                else if (sym == 17) repeat = 3 + s.Bits(3);
+                else repeat = 11 + s.Bits(7);
+                if (index + repeat > nlen + ndist) throw new FormatException("inflate: too many lengths");
+                while (repeat-- > 0) lengths[index++] = (byte)len;
+            }
+            Codes(s, Build(lengths, 0, nlen), Build(lengths, nlen, ndist));
+        }
+
+        private static void Codes(State s, Table lit, Table dist)
+        {
+            byte[] o = s.Out;
+            while (true)
+            {
+                int sym = s.Decode(lit);
+                if (sym < 256)
+                {
+                    if (s.OutPos >= o.Length) return;
+                    o[s.OutPos++] = (byte)sym;
+                    continue;
+                }
+                if (sym == 256) return;
+                sym -= 257;
+                if (sym >= 29) throw new FormatException("inflate: bad length");
+                int len = LenBase[sym] + s.Bits(LenExtra[sym]);
+                int ds = s.Decode(dist);
+                if (ds >= 30) throw new FormatException("inflate: bad distance");
+                int d = DistBase[ds] + s.Bits(DistExtra[ds]);
+                if (d > s.OutPos) throw new FormatException("inflate: distance too far");
+                int end = Math.Min(o.Length, s.OutPos + len);
+                for (int from = s.OutPos - d; s.OutPos < end; ) o[s.OutPos++] = o[from++];
+                if (s.OutPos >= o.Length) return;
+            }
         }
     }
 }
