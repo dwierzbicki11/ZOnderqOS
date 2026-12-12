@@ -95,6 +95,16 @@ internal static class LayoutTests
         l = Lay(F + "<div class=f><div style='flex:1'>a<p>para</p></div><div style='flex:1'>b</div></div>", 600);
         Check(Run(l, "b").X > 290 && Y(l, "para") > Y(l, "a"), "items hold blocks");
 
+        // inline-flex and inline-grid.
+        l = Lay("<style>p{margin:0}</style><div style='display:inline-flex;gap:30px'><span>ab</span><span>cd</span></div><p>after</p>", 600);
+        Check(Run(l, "cd").X - Run(l, "ab").X >= 14 + 30 && Y(l, "after") > Y(l, "ab"), "inline-flex alone on its line honours gap (" + (Run(l, "cd").X - Run(l, "ab").X) + ")");
+        l = Lay("<style>p{margin:0}</style><div style='display:inline-grid;grid-template-columns:100px 100px'><div>g1</div><div>g2</div></div>", 600);
+        Check(Run(l, "g2").X - Run(l, "g1").X == 100 && Y(l, "g2") == Y(l, "g1"), "inline-grid lays out its columns (" + (Run(l, "g2").X - Run(l, "g1").X) + ")");
+        l = Lay("<style>p{margin:0}</style><div style='display:inline-flex;justify-content:space-between'><span>L</span><span>R</span></div>", 600);
+        Check(Run(l, "R").X - Run(l, "L").X < 100, "an inline-flex container is as wide as its content, not the page (" + (Run(l, "R").X - Run(l, "L").X) + ")");
+        l = Lay("<style>p{margin:0}</style><p>text <span style='display:inline-flex'>in</span> more</p>", 600);
+        Check(Y(l, "text") == Y(l, "in") && Y(l, "in") == Y(l, "more"), "inline-flex next to text keeps flowing inline");
+
         // Grid.
         const string G = "<style>.g{display:grid}</style>";
         l = Lay(G + "<div class=g style='grid-template-columns:repeat(3,1fr);gap:10px'><div>a</div><div>b</div><div>c</div><div>d</div></div>", 600);

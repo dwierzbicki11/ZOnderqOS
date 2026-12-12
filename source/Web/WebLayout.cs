@@ -616,6 +616,12 @@ namespace ZonderqOS.Web
             }
             if (ReferenceEquals(n, _skip) || (_form == 0 && IsCssToggleMenu(n)))
                 return;
+            // inline-flex / inline-grid on its own: a container shrunk to its content (see TryFlexGrid).
+            if (cs != null && cs.InlineBox && cs.Display == CssDisplay.Inline && CanShrinkContainer(n, cs))
+            {
+                cs.Display = CssDisplay.Block;
+                _shrinkNode = n;
+            }
 
             string id = n.GetAttribute("id");
             if (!string.IsNullOrEmpty(id) && !_layout.Anchors.ContainsKey(id))
