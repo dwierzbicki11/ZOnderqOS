@@ -25,6 +25,10 @@
     <Compile Include="../../source/Web/WebCookieRules.cs" Link="Web/WebCookieRules.cs" />
     <Compile Include="../../source/Web/WebCookieJar.cs" Link="Web/WebCookieJar.cs" />
     <Compile Include="CookieTests.cs" />
+    <Compile Include="../../source/Web/WebFlexGrid.cs" Link="Web/WebFlexGrid.cs" />
+    <Compile Include="../../source/Web/WebFlexGridLayout.cs" Link="Web/WebFlexGridLayout.cs" />
+    <Compile Include="../../source/Web/WebGridLayout.cs" Link="Web/WebGridLayout.cs" />
     <Compile Include="Program.cs" />
+    <Compile Include="LayoutTests.cs" />
   </ItemGroup>
 </Project>

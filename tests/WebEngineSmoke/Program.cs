@@ -93,6 +93,7 @@ internal static class Program
             }
             return 0;
         }
+        if (args.Length >= 2 && args[0] == "ydump") return LayoutTests.YDump(args);
         if (args.Length >= 2 && args[0] == "dump")
         {
             byte[] data = System.IO.File.ReadAllBytes(args[1]);
@@ -178,6 +179,7 @@ internal static class Program
         Css();
         Images();
         Floats();
+        LayoutTests.Run(Check);
         Robustness();
         CookieTests.Run(Check);
         Console.WriteLine(_failures == 0
@@ -991,9 +993,9 @@ internal static class Program
                    "<div class=col><div>Up</div><div>Down</div></div>" +
                    "<div class=bar><div><p>A long paragraph of real content that should stay a block of its own.</p></div><div>side</div></div>");
         Check(ReferenceEquals(LineOf(l, "Article"), LineOf(l, "Talk")), "floated tabs without a width share a line");
-        Check(ReferenceEquals(LineOf(l, "Home"), LineOf(l, "News")), "short items of a flex row share a line");
+        Check(LineOf(l, "Home").Y == LineOf(l, "News").Y, "short items of a flex row share a line");
         Check(!ReferenceEquals(LineOf(l, "Up"), LineOf(l, "Down")), "a flex column stays a column");
-        Check(!ReferenceEquals(LineOf(l, "A long paragraph"), LineOf(l, "side")), "flex items with real content stay blocks");
+        Check(FindRun(l, "side").X > FindRun(l, "A long paragraph").X + 100, "flex items with real content are columns of the row");
 
         // Page indicators (Wikipedia): float:right without a width, a small icon and a short text.
         l = Styled("<style>.ind{float:right;display:flex}</style><div class=ind><img src=/lock.png width=20 height=20>" +
