@@ -110,7 +110,7 @@ while IFS=$'\t' read -r pr branch; do
   [[ -n "${sha_for[$branch]:-}" ]] || continue
   tag="$prefix/$branch"
   gh pr comment "$pr" --repo "$repo" --body \
-    "Zamknięte podczas porządkowania branchy. **Nie scalono tego PR-a.** Pełna historia starego brancha została zachowana pod tagiem \`$tag\` (SHA \`${sha_for[$branch]}\`). Można go odtworzyć poleceniem \`git switch -c $branch $tag\`." ||
+    "Closed during branch archival. **This PR was not merged.** The branch's full history is preserved under tag \`$tag\` (SHA \`${sha_for[$branch]}\`). Recreate it with \`git switch -c $branch $tag\`." ||
     echo "[WARN] Cannot comment PR #$pr"
   gh pr close "$pr" --repo "$repo" ||
     echo "[WARN] Cannot close PR #$pr (branch is archived)"
