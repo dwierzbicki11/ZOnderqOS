@@ -78,14 +78,14 @@ def difference(a, b):
     return changed / samples
 
 
-def viewer_title_difference(a, b):
-    # The fixture opens the fixed-size viewer at (135, 80). This title region
-    # distinguishes it from both the desktop and the command palette.
+def viewer_banner_difference(a, b):
+    # The fixture opens the viewer at (135, 80). Its content banner distinguishes
+    # it from the desktop and the palette without depending on focus decoration.
     width, height, first = a
-    assert (width, height) == b[:2] and width >= 370 and height >= 116
+    assert (width, height) == b[:2] and width >= 410 and height >= 182
     changed = total = 0
-    for y in range(85, 116, 2):
-        for x in range(140, 370, 2):
+    for y in range(126, 182, 2):
+        for x in range(150, 410, 2):
             offset = (y * width + x) * 3
             changed += any(abs(first[offset + c] - b[2][offset + c]) > 24 for c in range(3))
             total += 1
@@ -94,7 +94,7 @@ def viewer_title_difference(a, b):
 
 def wait_frame(ch, path, reference, message):
     return wait_until(lambda: capture(ch, path),
-                      lambda frame: viewer_title_difference(frame, reference) < 0.1,
+                      lambda frame: viewer_banner_difference(frame, reference) < 0.1,
                       message, seconds=12)
 
 
@@ -102,7 +102,7 @@ def window_cycle(ch, work, baseline, opened, count):
     for i in range(count):
         launch(ch, "event viewer")
         path = work / ("viewer-last.ppm" if i == count - 1 else "cycle.ppm")
-        wait_frame(ch, path, opened, f"cycle {i + 1}: viewer title did not appear")
+        wait_frame(ch, path, opened, f"cycle {i + 1}: viewer banner did not appear")
         send(ch, "esc", delay=0.6)
         wait_frame(ch, work / "cycle.ppm", baseline, f"cycle {i + 1}: desktop did not return")
     print(f"Event Viewer cycles={count}", flush=True)
@@ -137,7 +137,8 @@ def desktop_test(ch, work, disk, cycles, soak_seconds):
                         lambda s: "DiagnosticsSelfTest" in s, "Event Viewer did not export a matching event")
     assert "Matches=1" in export and "[ERROR] [Storage]" in export and "x100" in export
     assert "sample-" not in export
-    send(ch, "esc", delay=0.5)
+    send(ch, "esc", delay=0.6)
+    wait_frame(ch, work / "cycle.ppm", baseline, "Desktop did not return after filtered export")
     window_cycle(ch, work, baseline, opened, cycles)
 
     launch(ch, "terminal")
@@ -151,8 +152,9 @@ def desktop_test(ch, work, disk, cycles, soak_seconds):
     print(f"Idle Event Viewer soak started, target={soak_seconds}s", flush=True)
     # This is a timed idle guest run with zero input, not a spin loop.
     time.sleep(soak_seconds)
-    wait_frame(ch, work / "soak-end.ppm", opened, "Event Viewer title missing after soak")
+    wait_frame(ch, work / "soak-end.ppm", opened, "Event Viewer banner missing after soak")
     send(ch, "esc", delay=0.6)
+    wait_frame(ch, work / "soak-closed.ppm", baseline, "Desktop did not return after soak")
     launch(ch, "terminal")
     type_text(ch, "sh /var/log/gui-soak.sh\n")
     soak = wait_until(lambda: guest_read(disk, "gui-soak.txt"),
