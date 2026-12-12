@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Static guard: no local SMP/SMT code in the active project tree."""
+"""Static guard: default runtime remains stock; native SMP is opt-in only."""
 from pathlib import Path
 import re
 ROOT = Path(__file__).resolve().parents[1]
@@ -29,6 +29,9 @@ assert "no certified AP or managed multicore execution" in cmd
 assert "PASS: scheduler reports active managed CPUs" in cmd
 assert "HardwareSnapshot.Capture()" in cmd
 assert 'VERSION="3.0.95"' in builder
-assert 'ZONDERQ_3095_NATIVE_STAGE4' in builder, "stage4 must be rejected"
+assert 'STAGE4="${ZONDERQ_3095_NATIVE_STAGE4:-false}"' in builder
+assert 'WORK_ROOT="${WORK_ROOT}-native-stage4"' in builder
+assert 'output_file="ZonderqOS-3095-smp-stage4-probe.iso"' in builder
+assert "Native SMP overlays are probe-only" in builder
 assert "--force --no-cache" not in builder, "NuGet cache must be reusable"
-print("[SMP-PAUSED] PASS: stock upstream runtime, no patched SMP, QEMU 1 vCPU")
+print("[SMP-PAUSED] PASS: stock default; native Stage 4 requires an explicit isolated probe build")

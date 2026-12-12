@@ -3,18 +3,44 @@
 # This is intentionally separate from the older SMT patch builder.
 set -euo pipefail
 
-# Fail closed: archived AP/SMT experiments must never be enabled here.
-for flag in ZONDERQ_3095_NATIVE_STAGE1 ZONDERQ_3095_NATIVE_STAGE2 ZONDERQ_3095_NATIVE_STAGE3 ZONDERQ_3095_NATIVE_STAGE4 ZONDERQ_COSMOS_ALLOW_UNPINNED; do
-  if [[ "${!flag:-}" == "1" || "${!flag:-}" == "true" ]]; then
-    echo "[3095-BUILD][ERROR] Archived SMP or unpinned runtime flag $flag is forbidden in the stock build." >&2
-    exit 2
-  fi
-done
-
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 VERSION="3.0.95"
 UPSTREAM="https://github.com/CosmosOS/Cosmos.git"
-WORK_ROOT="${ZONDERQ_3095_WORK_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/zonderqos-cosmos-3095}"
+STAGE1="${ZONDERQ_3095_NATIVE_STAGE1:-false}"
+STAGE2="${ZONDERQ_3095_NATIVE_STAGE2:-false}"
+STAGE3="${ZONDERQ_3095_NATIVE_STAGE3:-false}"
+STAGE4="${ZONDERQ_3095_NATIVE_STAGE4:-false}"
+for flag in STAGE1 STAGE2 STAGE3 STAGE4; do
+  value="${!flag}"
+  [[ "$value" == false || "$value" == true ]] ||
+    { echo "[3095-BUILD][ERROR] $flag must be true or false." >&2; exit 2; }
+done
+if [[ "${ZONDERQ_COSMOS_ALLOW_UNPINNED:-false}" == "1" ||
+      "${ZONDERQ_COSMOS_ALLOW_UNPINNED:-false}" == "true" ]]; then
+  echo "[3095-BUILD][ERROR] Unpinned Cosmos runtimes are forbidden." >&2
+  exit 2
+fi
+if [[ "$STAGE3" == true && "$STAGE2" != true ]] ||
+   [[ "$STAGE2" == true && "$STAGE1" != true ]]; then
+  echo "[3095-BUILD][ERROR] Stage 2 requires Stage 1; Stage 3 requires Stages 1-2." >&2
+  exit 2
+fi
+if [[ "$STAGE4" == true &&
+      ( "$STAGE1" != false || "$STAGE2" != false || "$STAGE3" != false ) ]]; then
+  echo "[3095-BUILD][ERROR] Stage 4 composes Stages 1-3; enable only STAGE4." >&2
+  exit 2
+fi
+BASE_WORK_ROOT="${ZONDERQ_3095_WORK_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/zonderqos-cosmos-3095}"
+WORK_ROOT="$BASE_WORK_ROOT"
+if [[ "$STAGE4" == true ]]; then
+  WORK_ROOT="${WORK_ROOT}-native-stage4"
+elif [[ "$STAGE3" == true ]]; then
+  WORK_ROOT="${WORK_ROOT}-native-stage3"
+elif [[ "$STAGE2" == true ]]; then
+  WORK_ROOT="${WORK_ROOT}-native-stage2"
+elif [[ "$STAGE1" == true ]]; then
+  WORK_ROOT="${WORK_ROOT}-native-stage1"
+fi
 MODE="${1:-disk}"
 case "$MODE" in
   disk|probe) ;;
@@ -22,6 +48,11 @@ case "$MODE" in
 esac
 if [[ $# -gt 1 ]]; then
   echo "[3095-BUILD][ERROR] Unexpected additional arguments" >&2
+  exit 2
+fi
+if [[ "$MODE" != probe &&
+      ( "$STAGE1" == true || "$STAGE2" == true || "$STAGE3" == true || "$STAGE4" == true ) ]]; then
+  echo "[3095-BUILD][ERROR] Native SMP overlays are probe-only; disk build profile is forbidden." >&2
   exit 2
 fi
 
@@ -48,7 +79,11 @@ mkdir -p "$ISOLATED_HOME"
 
 if [[ ! -e "$SOURCE" ]]; then
   echo "[3095-BUILD] Cloning exact upstream tag v$VERSION into private cache..."
-  git clone --depth 1 --branch "v$VERSION" --recurse-submodules "$UPSTREAM" "$SOURCE"
+  if [[ "$STAGE4" == true ]]; then
+    git clone --depth 1 --branch "v$VERSION" "$UPSTREAM" "$SOURCE"
+  else
+    git clone --depth 1 --branch "v$VERSION" --recurse-submodules "$UPSTREAM" "$SOURCE"
+  fi
 fi
 [[ -d "$SOURCE/.git" ]] || die "Unexpected Cosmos checkout at $SOURCE."
 tag_sha="$(git -C "$SOURCE" rev-parse "v$VERSION^{commit}")" ||
@@ -56,8 +91,59 @@ tag_sha="$(git -C "$SOURCE" rev-parse "v$VERSION^{commit}")" ||
 head_sha="$(git -C "$SOURCE" rev-parse HEAD)"
 [[ "$head_sha" == "$tag_sha" ]] ||
   die "Cosmos checkout does not point at v$VERSION. Will not mix runtime versions."
-[[ -z "$(git -C "$SOURCE" status --porcelain --untracked-files=no)" ]] ||
-  die "Cosmos tracked files have changes. Will not build a modified tag."
+if [[ "$STAGE1" != true && "$STAGE2" != true &&
+      "$STAGE3" != true && "$STAGE4" != true ]]; then
+  [[ -z "$(git -C "$SOURCE" status --porcelain --untracked-files=no)" ]] ||
+    die "Cosmos tracked files have changes. Will not build a modified tag."
+fi
+if [[ "$STAGE4" == true ]]; then
+  git -C "$SOURCE" submodule sync --recursive ||
+    die "Cannot synchronize pinned Cosmos submodules."
+  expected_runtime="$(git -C "$SOURCE" rev-parse 'HEAD:dotnet/runtime')" ||
+    die "Exact Cosmos tag has no dotnet/runtime gitlink."
+  runtime_donor="$BASE_WORK_ROOT/Cosmos/dotnet/runtime"
+  if [[ -d "$runtime_donor" && ! -L "$runtime_donor" &&
+        "$(git -C "$runtime_donor" rev-parse --show-toplevel 2>/dev/null || :)" == "$(realpath -e "$runtime_donor")" ]] &&
+        git -C "$runtime_donor" cat-file -e "$expected_runtime^{commit}" 2>/dev/null; then
+    echo "[3095-BUILD] Reusing exact pinned dotnet/runtime objects from the stock 3.0.95 cache."
+    git -C "$SOURCE" submodule update --init --checkout \
+      --reference "$runtime_donor" -- dotnet/runtime ||
+      die "Cannot initialize the exact runtime submodule from the stock cache."
+  fi
+  git -C "$SOURCE" submodule update --init --recursive --checkout ||
+    die "Cannot initialize the exact Cosmos 3.0.95 submodules."
+  submodule_state="$(git -C "$SOURCE" submodule status --recursive)" ||
+    die "Cannot inspect exact Cosmos submodule state."
+  if printf '%s\n' "$submodule_state" | grep -Eq '^[-+U]'; then
+    die "A Cosmos submodule is uninitialized, unpinned, or conflicted."
+  fi
+fi
+
+# Apply the explicit native overlay before packaging Cosmos assemblies. The
+# Stage 4 tool composes Stages 1-3 from the exact pinned HEAD without replaying
+# patches from another Cosmos release.
+stamp_value="$tag_sha"
+if [[ "$STAGE4" == true ]]; then
+  python3 "$ROOT/tools/port-cosmos-3095-stage4.py" "$SOURCE" --apply
+  overlay_hash="$(sha256sum "$ROOT/tools/port-cosmos-3095-native.py" "$ROOT/tools/port-cosmos-3095-stage1.py" "$ROOT/tools/port-cosmos-3095-stage2.py" "$ROOT/tools/port-cosmos-3095-stage3.py" "$ROOT/tools/port-cosmos-3095-stage4.py" | sha256sum | cut -d' ' -f1)"
+  stamp_value="$tag_sha:smp3095-native-stage4:$overlay_hash"
+  echo "[SMP3095-STAGE4] Native AP bootstrap + park; managed AP execution remains off."
+elif [[ "$STAGE3" == true ]]; then
+  python3 "$ROOT/tools/port-cosmos-3095-stage3.py" "$SOURCE" --apply
+  overlay_hash="$(sha256sum "$ROOT/tools/port-cosmos-3095-native.py" "$ROOT/tools/port-cosmos-3095-stage1.py" "$ROOT/tools/port-cosmos-3095-stage2.py" "$ROOT/tools/port-cosmos-3095-stage3.py" | sha256sum | cut -d' ' -f1)"
+  stamp_value="$tag_sha:smp3095-native-stage3:$overlay_hash"
+  echo "[SMP3095-STAGE3] BSP GS + reserved AP stacks; APs remain parked."
+elif [[ "$STAGE2" == true ]]; then
+  python3 "$ROOT/tools/port-cosmos-3095-stage2.py" "$SOURCE" --apply
+  overlay_hash="$(sha256sum "$ROOT/tools/port-cosmos-3095-native.py" "$ROOT/tools/port-cosmos-3095-stage1.py" "$ROOT/tools/port-cosmos-3095-stage2.py" | sha256sum | cut -d' ' -f1)"
+  stamp_value="$tag_sha:smp3095-native-stage2:$overlay_hash"
+  echo "[SMP3095-STAGE2] Dense logical IDs; APs remain parked."
+elif [[ "$STAGE1" == true ]]; then
+  python3 "$ROOT/tools/port-cosmos-3095-stage1.py" "$SOURCE" --apply
+  overlay_hash="$(sha256sum "$ROOT/tools/port-cosmos-3095-native.py" "$ROOT/tools/port-cosmos-3095-stage1.py" | sha256sum | cut -d' ' -f1)"
+  stamp_value="$tag_sha:smp3095-native-stage1:$overlay_hash"
+  echo "[SMP3095-STAGE1] Limine MP discovery; APs remain parked."
+fi
 
 # The upstream builder changes HOME/.nuget and installs global tools.
 # Sandbox HOME and the source NuGet cache so Kali's real SDK and caches remain untouched.
@@ -66,7 +152,7 @@ required=(
   Cosmos.Kernel.Core Cosmos.Kernel.HAL.X64
 )
 rebuild=0
-[[ -f "$STAMP" && "$(cat "$STAMP")" == "$tag_sha" ]] || rebuild=1
+[[ -f "$STAMP" && "$(cat "$STAMP")" == "$stamp_value" ]] || rebuild=1
 for package in "${required[@]}"; do
   [[ -s "$FEED/$package.$VERSION.nupkg" ]] || rebuild=1
 done
@@ -86,7 +172,7 @@ if (( rebuild )); then
     [[ -s "$FEED/$package.$VERSION.nupkg" ]] ||
       die "Upstream packaging did not produce $package.$VERSION.nupkg."
   done
-  printf '%s\n' "$tag_sha" > "$STAMP"
+  printf '%s\n' "$stamp_value" > "$STAMP"
 else
   echo "[3095-BUILD] Reusing packages built from the verified upstream tag."
 fi
@@ -97,6 +183,35 @@ fi
 rm -rf -- "$STAGE"
 mkdir -p "$STAGE"
 git -C "$ROOT" archive HEAD | tar -xf - -C "$STAGE"
+
+# The application branch can target a newer Cosmos SDK than this pinned local
+# build. Retarget only the disposable project snapshot so its resolver and both
+# direct kernel dependencies agree with the exact 3.0.95 package feed.
+python3 - "$STAGE/ZonderqOS.csproj" "$VERSION" <<'PY'
+import pathlib, re, sys
+
+project = pathlib.Path(sys.argv[1])
+version = sys.argv[2]
+text = project.read_text()
+text, sdk_count = re.subn(
+    r'(<Project Sdk="Cosmos\.Sdk/)[^"]+(")',
+    lambda match: match.group(1) + version + match.group(2),
+    text,
+)
+if sdk_count != 1:
+    raise SystemExit("[3095-BUILD][ERROR] Expected exactly one Cosmos.Sdk project declaration.")
+for package in ("Cosmos.Kernel", "Cosmos.Kernel.System"):
+    pattern = rf'(<PackageReference Include="{re.escape(package)}" Version=")[^"]+(" />)'
+    text, count = re.subn(
+        pattern, lambda match: match.group(1) + version + match.group(2), text
+    )
+    if count != 1:
+        raise SystemExit(f"[3095-BUILD][ERROR] Expected one pinned {package} package reference.")
+project.write_text(text)
+if f'Cosmos.Sdk/{version}' not in text or f'Version="{version}"' not in text:
+    raise SystemExit("[3095-BUILD][ERROR] Disposable project is not pinned to Cosmos 3.0.95.")
+print("[3095-BUILD] Disposable project pinned to exact Cosmos " + version)
+PY
 
 # CI-only display mode experiment: alter the disposable staged bootloader
 # configuration, NEVER the checked-out production source or host partitions.
@@ -190,6 +305,15 @@ case "$MODE" in
     read_only=true
     diagnostic=true
     output_file="ZonderqOS-3095-usb.iso"
+    if [[ "$STAGE4" == true ]]; then
+      output_file="ZonderqOS-3095-smp-stage4-probe.iso"
+    elif [[ "$STAGE3" == true ]]; then
+      output_file="ZonderqOS-3095-smp-stage3-probe.iso"
+    elif [[ "$STAGE2" == true ]]; then
+      output_file="ZonderqOS-3095-smp-stage2-probe.iso"
+    elif [[ "$STAGE1" == true ]]; then
+      output_file="ZonderqOS-3095-smp-stage1-probe.iso"
+    fi
     ;;
 esac
 echo "[3095-BUILD] Publishing $MODE x64 ISO (no older Cosmos versions, no RAM root)..."
