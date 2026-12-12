@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Threading;
 using Cosmos.Kernel.Core.Memory;
 using ZonderqOS.SystemCore;
 
@@ -38,7 +39,10 @@ namespace ZonderqOS
 
                     string input = Console.ReadLine();
                     if (input == null)
+                    {
+                        Thread.Sleep(100);
                         continue;
+                    }
 
                     input = input.Trim();
                     if (input.Length == 0)
