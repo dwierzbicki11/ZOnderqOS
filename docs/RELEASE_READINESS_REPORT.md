@@ -4,7 +4,7 @@ Assessment date: 2026-12-12; primary baseline: `origin/main` at `c77ab13a` (Cosm
 
 ## Assessment
 
-**Not ready for a public release.** This branch contains several targeted reliability fixes and test/build-tool hardening, but the final x64 build and ARM64 compile gate have not yet been run on this branch. Full QEMU A/B update/rollback, long-duration memory, browser form transport, and physical-device validation are also incomplete. No memory comparison was measured.
+**Not ready for a public release.** The x64 ISO build and ARM64 compile gate now pass on this branch. Full QEMU boot/A/B update and rollback, long-duration memory, successful browser navigation, and physical-device validation remain incomplete. No memory comparison was measured.
 
 The original checkout was on `feat/web-browser` and contained untracked user files. Those files were left untouched. Browser security findings apply to that separate, unmerged feature, not to the primary `origin/main` baseline; its corrective change is committed separately on `fix/copilot-web-form-security`.
 
@@ -18,6 +18,8 @@ Both branches have been pushed. No pull requests have been opened yet: the avail
 | One application throwing from `Close()` aborted `ApplicationManager.CloseAll()`, preventing cleanup of the remaining session applications. | Fixed | Continue closing the remaining applications and emit a cleanup warning in `source/GUI/Application/ApplicationManager.cs`; added a focused regression contract. |
 | `verify-builds.sh` deleted shared intermediate/output directories and called `cosmos build` directly, bypassing the machine's build queue. It also claimed an ARM64 ISO despite the current checkout having no full ARM64 image builder. | Fixed | Route x64 image and ARM64 compile checks through `tools/zq`; preserve intermediates; report the ARM64 action as a compile gate. The queue now resolves the checked-in Cosmos 3.0.99 x64 builder. |
 | The 60-minute RAM soak helper built and started QEMU outside the shared queues, and generated Polish diagnostics/report headings. | Fixed in tooling | Build and QEMU phases now use separate `zq` lock invocations; messages and generated report headings are English. The 60-minute test itself was not run. |
+| DHCP packet draining allocated a 4-byte `stackalloc` buffer inside its receive loop, triggering analyzer CA2014. | Fixed | Reuse one stack buffer per `DrainUdpPackets` call; the subsequent x64 and ARM64 builds no longer report CA2014. |
+| The QEMU boot smoke test defaulted to stale 3.0.95/Debug artifacts and printed failures without returning a failing exit code. | Fixed in test tooling | Default to current `output-x64` artifacts, translate the generated boot menu entry to English, and return nonzero when a boot criterion is missing. |
 | A USB preparation notice contained Polish text. | Fixed | Changed the user-facing notice to English. |
 | Browser password forms could put credentials in a GET URL or submit them over plaintext HTTP. | Fixed on separate branch | `fix/copilot-web-form-security` (`3c393fee`) rejects password-bearing GET forms and HTTP password submissions at both the browser and fetcher boundaries. HTTPS password requests disable insecure HTTP, including redirects. This fix must be reviewed and merged into the browser feature before that feature is released. |
 
@@ -27,6 +29,7 @@ Primary branch:
 
 - `source/Core/RecoveryMode.cs`
 - `source/GUI/Application/ApplicationManager.cs`
+- `source/System/Networking/ZonderqDhcpClient.cs`
 - `tests/test_gui_memory_lifecycle.py`
 - `tests/test_build_queue_contract.py`
 - `verify-builds.sh`
@@ -34,6 +37,7 @@ Primary branch:
 - `tools/qemu-ram-soak-60min.sh`
 - `tools/prepare-zonderq-usb.sh`
 - `tools/prune-branch-archive.sh`
+- `tools/test-qemu-boot.sh`
 - `docs/BUILD-AND-QEMU-LOCKING.md`
 - `docs/RELEASE_READINESS_REPORT.md`
 
@@ -42,6 +46,7 @@ Separate browser-security branch:
 - `source/Web/WebForms.cs`
 - `source/Web/WebFetcher.cs`
 - `source/GUI/Application/WebBrowserApp.cs`
+- `tools/qemu-web-browser-e2e.py`
 - `tests/WebEngineSmoke/Program.cs`
 - `tests/test_web_form_security.py`
 
@@ -58,8 +63,10 @@ Separate browser-security branch:
 | Browser security Python contract on the browser-security branch | **1 passed** |
 | x64 ISO build via `zbuild` on the browser-security branch | **Passed**; produced a 31 MiB ISO and 27 MiB ELF. ISO SHA-256: `298c96fd4e846af1ca8ef1684186bc24c6993c1aa8dc1b7787a87d80b75fff0e`. |
 | QEMU network-manager GUI test on the browser branch | **1 passed in 50.08 s** (`test_beta_network_qemu.py::test_gui_network_manager_launch`, 1 GiB guest). |
-| Browser QEMU tour at 800×600 | **Not passed**. It captured the login screen rather than demonstrating browser navigation and then raised `SameFileError` while copying its default serial log onto itself. No browser runtime behavior is claimed from this attempt. |
-| Primary-branch x64 build and ARM64 compile gate | **Not run yet**. At the latest resource check, only about 1 GiB was available and load average exceeded 14; the build was deferred to avoid competing with other active workloads. |
+| Browser QEMU tour at 800×600 | **Not passed**. The earlier attempt captured the login screen rather than demonstrating browser navigation and raised `SameFileError` while copying its default serial log onto itself. That same-file bug is fixed; the tour has not been rerun, so no successful browser navigation is claimed. |
+| Primary-branch x64 build and ARM64 compile gate after the DHCP fix | **Passed** via `./verify-builds.sh`. ISO SHA-256: `a484c6144ee0333c65560fdc84abf10903c1a033c6dc22f0e70f8e46f5925d73`. The build still reports nullable and unused/uninitialized-field warnings; analyzer CA2014 is absent after the fix. |
+| Updated QEMU boot smoke script | **Syntax check passed; QEMU run deferred**. At the latest resource check only about 1.1 GiB was available, load average exceeded 17, and another worktree held the build queue. |
+| Browser QEMU harness after its same-file fix | `py_compile`, `--help`, and `git diff --check` passed; runtime navigation remains unverified. |
 | GitHub Actions for the two pushed branches | **No runs observed** at the time checked. |
 | QEMU A/B update/rollback, long-duration RAM soak, full GUI/browser stress, physical hardware | **Not run in this task**. |
 
@@ -77,9 +84,8 @@ The 148 MiB startup-RAM figure is the user's supplied baseline, not a measuremen
 
 ## Release blockers
 
-1. Run `./verify-builds.sh` on this branch when shared resources permit; record the x64 ISO result and ARM64 compile-gate result. There is no ARM64 ISO target in this checkout.
-2. Obtain a successful bounded QEMU boot/browser run, and execute A/B update/rollback plus memory/resource lifecycle scenarios. The browser QEMU helper's login/result handling needs correction or replacement before it can provide reliable browser evidence.
-3. Review and merge the separate browser-security fix before releasing the browser feature.
-4. Resolve and verify open security PR #226 and perform the required physical-device checks before declaring release readiness.
+1. Obtain successful bounded QEMU boot and browser-navigation runs, then execute A/B update/rollback and memory/resource lifecycle scenarios.
+2. Review and merge the separate browser-security fix before releasing the browser feature.
+3. Resolve and verify open security PR #226 and perform the required physical-device checks before declaring release readiness.
 
-**Readiness decision: BLOCKED — targeted fixes are present, but build, ARM64, A/B, memory-soak, browser-QEMU, and hardware evidence is insufficient for a public release.**
+**Readiness decision: BLOCKED — x64 and ARM64 compile gates pass, but QEMU runtime, A/B rollback, memory-soak, browser-navigation, and hardware evidence remains insufficient for a public release.**
