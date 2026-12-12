@@ -25,8 +25,9 @@ assert 'prepare-cosmos-smt.sh' not in launcher
 cmd = (ROOT / "source/Shell/Commands/CmdSmtCheck.cs").read_text()
 assert "HtopSmokeTest" not in (ROOT / "Kernel.cs").read_text()
 assert "ZONDERQ_HTOP_SMOKE_TEST" not in project
-assert "[SMTCHECK] DISABLED" in cmd
-assert "PASS: scheduler" not in cmd
+assert "no certified AP or managed multicore execution" in cmd
+assert "PASS: scheduler reports active managed CPUs" in cmd
+assert "HardwareSnapshot.Capture()" in cmd
 assert 'VERSION="3.0.95"' in builder
 assert 'ZONDERQ_3095_NATIVE_STAGE4' in builder, "stage4 must be rejected"
 assert "--force --no-cache" not in builder, "NuGet cache must be reusable"

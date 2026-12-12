@@ -37,6 +37,9 @@ namespace ZonderqOS.SystemCore
         public string TopologySource { get; private set; } = "N/A";
 
         public uint OnlineCpuCount { get; private set; }
+        public uint ActiveCpuCount { get; private set; }
+        public bool ManagedSmpReady { get; private set; }
+        public string SmpStatus { get; private set; } = "uninitialized";
         public string SchedulerName { get; private set; } = "N/A";
         public int SchedulerThreadSlots { get; private set; }
         public int StorageDeviceCount { get; private set; }
@@ -90,12 +93,20 @@ namespace ZonderqOS.SystemCore
             try
             {
                 snapshot.OnlineCpuCount = SchedulerInfo.CpuCount;
+                snapshot.ActiveCpuCount = snapshot.OnlineCpuCount;
+                snapshot.ManagedSmpReady = snapshot.OnlineCpuCount > 1;
+                snapshot.SmpStatus = snapshot.OnlineCpuCount > 1
+                    ? "SMP scheduler active"
+                    : "single processor; native AP startup not certified";
                 snapshot.SchedulerName = Safe(SchedulerInfo.SchedulerName, "N/A");
                 snapshot.SchedulerThreadSlots = Math.Max(0, SchedulerInfo.ThreadSlotCount);
             }
             catch
             {
                 snapshot.OnlineCpuCount = 0;
+                snapshot.ActiveCpuCount = 0;
+                snapshot.ManagedSmpReady = false;
+                snapshot.SmpStatus = "SMP status unavailable";
                 snapshot.SchedulerThreadSlots = 0;
             }
 

@@ -26,6 +26,9 @@ namespace ZonderqOS.Commands
             CommandIO.WriteLine("Topology source:          " + h.TopologySource);
             CommandIO.WriteLine("MADT CPU entries:         " + h.MadtCpuCount);
             CommandIO.WriteLine("Enabled CPU entries:      " + h.EnabledCpuCount);
+            CommandIO.WriteLine("Active CPU(s):            " + h.ActiveCpuCount);
+            CommandIO.WriteLine("SMP status:               " + h.SmpStatus);
+            CommandIO.WriteLine("Managed SMP ready:        " + (h.ManagedSmpReady ? "yes" : "no"));
             CommandIO.WriteLine("BSP APIC ID:              " + (h.BspApicId >= 0 ? h.BspApicId.ToString() : "N/A"));
             CommandIO.WriteLine("APIC mode:                " + h.ApicMode);
             CommandIO.WriteLine("SMT/HT:                   " + (h.SmtSupported ? "supported" : "not reported"));
