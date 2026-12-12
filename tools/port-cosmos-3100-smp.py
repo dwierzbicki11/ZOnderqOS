@@ -335,7 +335,7 @@ internal static unsafe class SmpNative
     [UnmanagedCallersOnly(EntryPoint = "RhSchedulerCpuAccountingAvailable")]
     public static int SchedulerCpuAccountingAvailable()
     {
-        return SchedulerManager.IsInitialized ? 1 : 0;
+        return SchedulerManager.IsRunning ? 1 : 0;
     }
 
     [UnmanagedCallersOnly(EntryPoint = "RhGetSchedulerCpuBusyTicks")]
@@ -1194,7 +1194,7 @@ def patch_scheduler(root: Path) -> None:
         """    internal static void OnTimerInterrupt(uint cpuId, nuint currentRsp, ulong elapsedNs)""",
         """    internal static uint SelectTargetCpuForNewThread(SchedulerThread? thread)
     {
-        if (!s_initialized || s_cpuStates == null || s_cpuCount <= 1)
+        if (!s_enabled || s_cpuStates == null || s_cpuCount <= 1)
         {
             return 0;
         }
@@ -1255,7 +1255,7 @@ def patch_scheduler(root: Path) -> None:
 
     internal static void StartManagedAps()
     {
-        if (!s_initialized || s_cpuCount <= 1)
+        if (s_cpuStates == null || s_cpuCount <= 1)
         {
             return;
         }
@@ -1290,7 +1290,7 @@ def patch_scheduler(root: Path) -> None:
             Id = AllocateThreadId(),
             CpuId = cpuId,
             State = SchedulerThreadState.Running,
-            Flags = SchedulerThreadFlags.Idle | SchedulerThreadFlags.Pinned
+            Flags = SchedulerThreadFlags.IdleThread | SchedulerThreadFlags.Pinned
         };
         RegisterThread(idleThread);
         state.IdleThread = idleThread;
