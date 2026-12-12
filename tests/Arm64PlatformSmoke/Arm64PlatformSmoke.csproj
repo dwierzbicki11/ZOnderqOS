@@ -11,6 +11,7 @@
     <Compile Include="../../source/Platform/Arm64/Arm64CpuDecoder.cs" Link="Arm64CpuDecoder.cs" />
     <Compile Include="../../source/Platform/Arm64/Bcm2711BoardRevision.cs" Link="Bcm2711BoardRevision.cs" />
     <Compile Include="../../source/Platform/Arm64/Arm64FdtReader.cs" Link="Arm64FdtReader.cs" />
+    <Compile Include="../../source/Platform/Arm64/Storage/SdhciProtocol.cs" Link="SdhciProtocol.cs" />
     <Compile Include="Program.cs" />
   </ItemGroup>
 </Project>

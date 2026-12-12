@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Text;
 using ZonderqOS.Platform.Arm64;
+using ZonderqOS.Platform.Arm64.Storage;
 
 internal static class Program
 {
@@ -29,6 +30,7 @@ internal static class Program
         TestCacheTopology();
         TestBcm2711BoardRevisions();
         TestFdtReader();
+        TestSdhciProtocol();
 
         Console.WriteLine($"Arm64PlatformSmoke: {s_passed} passed, {s_failed} failed");
         return s_failed == 0 ? 0 : 1;
@@ -158,6 +160,57 @@ internal static class Program
 
         Check(!Arm64FdtReader.ParseBytes(null).Valid, "FDT null rejected");
         Check(!Arm64FdtReader.ParseBytes(new byte[16]).Valid, "FDT short buffer rejected");
+    }
+
+    private static void TestSdhciProtocol()
+    {
+        // 32-bit aligned RMW helpers (BCM2711 Arasan EMMC2 requirement)
+        uint w = SdhciProtocol.UpdateByteInWord(0x11223344u, 2, 0xAA);
+        Check(w == 0x11AA3344u, "SDHCI UpdateByteInWord lane 2", "0x" + w.ToString("X8"));
+        uint hw = SdhciProtocol.UpdateHalfwordInWord(0x11223344u, 1, 0xBEEF);
+        Check(hw == 0xBEEF3344u, "SDHCI UpdateHalfwordInWord high", "0x" + hw.ToString("X8"));
+
+        // Command word: CMD18 multi-block read + autoCMD12 + block count enable
+        uint cmd18 = SdhciProtocol.BuildCommandWord(18, SdhciResponseType.R1,
+            isData: true, isRead: true, multiBlock: true, blockCountEnable: true, autoCmd12: true);
+        Check(((cmd18 >> 24) & 0x3Fu) == 18u, "SDHCI CMD18 index", ((cmd18 >> 24) & 0x3Fu).ToString());
+        Check((cmd18 & (1u << 21)) != 0u, "SDHCI CMD18 DATA_PRESENT bit");
+        Check((cmd18 & (1u << 4)) != 0u && (cmd18 & (1u << 5)) != 0u && (cmd18 & (1u << 2)) != 0u,
+            "SDHCI CMD18 read+multi+autoCMD12 TM bits");
+
+        // Clock divider: 100 MHz -> 400 kHz needs div = 125 (0x7D)
+        uint clk400k = SdhciProtocol.ComputeClockControlLow16(100000000u, 400000u);
+        uint div400k = ((clk400k >> 8) & 0xFFu) | (((clk400k >> 6) & 0x3u) << 8);
+        Check(div400k == 125u && (clk400k & SdhciProtocol.ClkInternalEnable) != 0u,
+            "SDHCI 100MHz->400kHz divider=125", div400k.ToString());
+
+        // Clock divider: 100 MHz -> 25 MHz needs div = 2
+        uint clk25m = SdhciProtocol.ComputeClockControlLow16(100000000u, 25000000u);
+        uint div25m = ((clk25m >> 8) & 0xFFu) | (((clk25m >> 6) & 0x3u) << 8);
+        Check(div25m == 2u, "SDHCI 100MHz->25MHz divider=2", div25m.ToString());
+
+        // CSD v2.0: 32 GiB card -> C_SIZE = 62499 -> 64,000,000 sectors (CSD[69:48] -> r1[29:8])
+        uint cSize32g = 62499u;
+        uint r3v2 = 1u << 22; // CSD_STRUCTURE = 1 at CSD[127:126] -> r3[23:22]
+        uint r1v2 = (cSize32g & 0x3FFFFFu) << 8;
+        ulong secV2 = SdhciProtocol.ParseCsdSectorCount(r3v2, 0u, r1v2, 0u);
+        Check(secV2 == 64000000UL, "SDHCI CSD v2.0 32GB sector count", secV2.ToString());
+
+        // CSD v1.0: 1 GiB SDSC -> READ_BL_LEN=10 (r2[11:8]), C_SIZE=2047 (r2[1:0] | r1[31:22]), C_SIZE_MULT=7 (r1[9:7])
+        // => 2048 * 512 * 1024 = 1 GiB = 2,097,152 sectors
+        uint r2v1 = (10u << 8) | ((2047u >> 10) & 0x3u);
+        uint r1v1 = ((2047u & 0x3FFu) << 22) | (7u << 7);
+        ulong secV1 = SdhciProtocol.ParseCsdSectorCount(0u, r2v1, r1v1, 0u);
+        Check(secV1 == 2097152UL, "SDHCI CSD v1.0 1GB sector count", secV1.ToString());
+
+        // CID decode: MID=0x03 (SanDisk), PNM="SL32G", PSN=0x12345678
+        uint cidR3 = 0x00035344u; // MID=0x03 in bits [23:16]
+        uint cidR2 = ((uint)'S' << 24) | ((uint)'L' << 16) | ((uint)'3' << 8) | (uint)'2';
+        uint cidR1 = ((uint)'G' << 24) | 0x00001234u;
+        uint cidR0 = 0x56780000u;
+        var cid = SdhciProtocol.ParseCidInfo(cidR3, cidR2, cidR1, cidR0);
+        Check(cid.ManufacturerId == 0x03 && cid.ProductName == "SL32G" && cid.SerialNumber == 0x12345678u,
+            "SDHCI CID decode", $"MID={cid.ManufacturerId:X2} PNM={cid.ProductName} PSN={cid.SerialNumber:X8}");
     }
 
     private static byte[] BuildTestFdtBlob()
