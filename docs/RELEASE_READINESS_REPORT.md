@@ -65,7 +65,7 @@ Separate browser-security branch:
 | QEMU network-manager GUI test on the browser branch | **1 passed in 50.08 s** (`test_beta_network_qemu.py::test_gui_network_manager_launch`, 1 GiB guest). |
 | Browser QEMU tour at 800×600 | **Not passed**. The earlier attempt captured the login screen rather than demonstrating browser navigation and raised `SameFileError` while copying its default serial log onto itself. That same-file bug is fixed; the tour has not been rerun, so no successful browser navigation is claimed. |
 | Primary-branch x64 build and ARM64 compile gate after the DHCP fix | **Passed** via `./verify-builds.sh`. ISO SHA-256: `a484c6144ee0333c65560fdc84abf10903c1a033c6dc22f0e70f8e46f5925d73`. The build still reports nullable and unused/uninitialized-field warnings; analyzer CA2014 is absent after the fix. |
-| Updated QEMU boot smoke script | **Syntax check passed; QEMU run deferred**. At the latest resource check only about 1.1 GiB was available, load average exceeded 17, and another worktree held the build queue. |
+| Updated QEMU boot smoke script | **Syntax check passed; QEMU run deferred**. At the latest resource check only about 647 MiB was available, load average was about 15, and another worktree held the build queue. |
 | Browser QEMU harness after its same-file fix | `py_compile`, `--help`, and `git diff --check` passed; runtime navigation remains unverified. |
 | GitHub Actions for the two pushed branches | **No runs observed** at the time checked. |
 | QEMU A/B update/rollback, long-duration RAM soak, full GUI/browser stress, physical hardware | **Not run in this task**. |
