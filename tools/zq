@@ -104,7 +104,11 @@ cmd_build() {
   esac
   cd "$root" || exit 2
   case "$target" in
-    x64)        locked_run build "$BUILD_LOCK" "$BUILD_TIMEOUT" "$root/tools/build-cosmos-x64.sh" "$@" ;;
+    x64)
+      local s
+      s="$(first_existing "$root/tools/build-cosmos-x64.sh" "$root/tools/build-cosmos-3099-x64.sh")" \
+        || die "this checkout has no x64 image build script"
+      locked_run build "$BUILD_LOCK" "$BUILD_TIMEOUT" "$s" "$@" ;;
     rpi4)       locked_run build "$BUILD_LOCK" "$BUILD_TIMEOUT" "$root/tools/build-rpi4-diag.sh" "$@" ;;
     local3095)  locked_run build "$BUILD_LOCK" "$BUILD_TIMEOUT" "$root/tools/build-cosmos-3095-local.sh" "$@" ;;
     compile-x64|compile-arm64)
@@ -121,7 +125,9 @@ cmd_list() {
   local root; root="$(repo_root)"
   printf 'checkout: %s\n' "$root"
   local t f
-  for t in "x64:tools/build-cosmos-x64.sh" "rpi4:tools/build-rpi4-diag.sh" "local3095:tools/build-cosmos-3095-local.sh"; do
+  f="$(first_existing "$root/tools/build-cosmos-x64.sh" "$root/tools/build-cosmos-3099-x64.sh" || true)"
+  [[ -n "$f" ]] && printf '  %-14s %s\n' x64 "${f#"$root"/}" || printf '  %-14s (no x64 image script in this checkout)\n' x64
+  for t in "rpi4:tools/build-rpi4-diag.sh" "local3095:tools/build-cosmos-3095-local.sh"; do
     f="${t#*:}"; [[ -x "$root/$f" ]] && printf '  %-14s %s\n' "${t%%:*}" "$f" || printf '  %-14s (missing: %s)\n' "${t%%:*}" "$f"
   done
   f="$(first_existing "$root/tools/build-cosmos-arm64.sh" "$root/tools/build-arm64.sh" "$root/tools/build-arm64-iso.sh" || true)"

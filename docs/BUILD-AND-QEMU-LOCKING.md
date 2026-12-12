@@ -28,8 +28,9 @@ Install or update (any checkout): `tools/zq install`. It resolves the repository
 directory**, so the same installed copy works from every worktree.
 
 ```
-zbuild                        # = zq build x64: the x64 GUI ISO (tools/build-cosmos-x64.sh)
-zq build x64 [ARGS]           # same, extra args go to the script
+zbuild                        # = zq build x64: the x64 GUI ISO (tools/build-cosmos-x64.sh,
+                              # or tools/build-cosmos-3099-x64.sh in older checkouts)
+zq build x64 [ARGS]           # same, extra args go to the selected script
 zq build rpi4                 # Raspberry Pi 4 ARM64 diagnostic image (tools/build-rpi4-diag.sh)
 zq build arm64 [ARGS]         # ARM64 image script when the checkout has one (tools/build-cosmos-arm64.sh ...)
 zq build local3095            # tools/build-cosmos-3095-local.sh
