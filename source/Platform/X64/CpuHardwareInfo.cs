@@ -1,6 +1,8 @@
 using System;
 using System.Runtime.Intrinsics.X86;
 using System.Text;
+using Cosmos.Kernel.Core.X64;
+using Cosmos.Kernel.Core.X64.Cpu;
 
 namespace ZonderqOS.Platform
 {
@@ -29,6 +31,13 @@ namespace ZonderqOS.Platform
         public bool HypervisorPresent;
         public bool VirtualizationSupported;
         public bool CpuidAvailable;
+        public bool X2ApicSupported;
+        public bool SmtSupported;
+        public int MadtCpuCount;
+        public int EnabledCpuCount;
+        public int BspApicId = -1;
+        public string ApicMode = "N/A";
+        public string TopologySource = "CPUID";
 
         private static CpuHardwareInfo cachedInfo;
 
@@ -90,6 +99,7 @@ namespace ZonderqOS.Platform
                     featureEcx = (uint)ecx;
                     featureEdx = (uint)edx;
                     info.HypervisorPresent = (featureEcx & (1u << 31)) != 0;
+                    info.X2ApicSupported = (featureEcx & (1u << 21)) != 0;
 
                     bool svm = false;
                     if (maxExtended >= 0x80000001u)
@@ -104,6 +114,7 @@ namespace ZonderqOS.Platform
                 }
 
                 DetectExtendedTopology(maxBasic, info);
+                DetectMadtTopology(info);
 
                 if (maxBasic >= 4)
                     DetectDeterministicCaches(info);
@@ -124,6 +135,8 @@ namespace ZonderqOS.Platform
                     info.PhysicalCores = Math.Max(1, info.LogicalProcessors);
                 if (info.ThreadsPerCore <= 0)
                     info.ThreadsPerCore = Math.Max(1, info.LogicalProcessors / Math.Max(1, info.PhysicalCores));
+                info.SmtSupported = info.ThreadsPerCore > 1;
+                info.ApicMode = info.X2ApicSupported ? "x2APIC capable" : "xAPIC";
 
                 if (maxBasic >= 0x16u)
                 {
@@ -143,6 +156,45 @@ namespace ZonderqOS.Platform
 
             cachedInfo = info;
             return info;
+        }
+
+        private static unsafe void DetectMadtTopology(CpuHardwareInfo info)
+        {
+            try
+            {
+                MadtInfo* madt = AcpiMadt.GetMadtInfoPtr();
+                if (madt == null)
+                    return;
+
+                int enabled = 0;
+                int listed = (int)madt->CpuCount;
+                if (listed > 0)
+                {
+                    foreach (CpuInfo cpu in madt->Cpus)
+                    {
+                        if (cpu.IsEnabled)
+                            enabled++;
+                    }
+                }
+
+                info.MadtCpuCount = listed;
+                info.EnabledCpuCount = enabled;
+                if (enabled > 0)
+                {
+                    info.LogicalProcessors = enabled;
+                    info.TopologySource = "MADT+CPUID";
+                }
+
+                if (LocalApic.IsInitialized)
+                {
+                    info.BspApicId = LocalApic.GetId();
+                }
+            }
+            catch
+            {
+                info.MadtCpuCount = 0;
+                info.EnabledCpuCount = 0;
+            }
         }
 
         private static void DetectExtendedTopology(uint maxBasic, CpuHardwareInfo info)

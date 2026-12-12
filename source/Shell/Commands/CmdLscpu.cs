@@ -23,6 +23,12 @@ namespace ZonderqOS.Commands
             CommandIO.WriteLine("CPU(s):                   " + h.OnlineCpuCount);
             CommandIO.WriteLine("Core(s):                  " + h.PhysicalCores);
             CommandIO.WriteLine("Thread(s) per core:       " + h.ThreadsPerCore);
+            CommandIO.WriteLine("Topology source:          " + h.TopologySource);
+            CommandIO.WriteLine("MADT CPU entries:         " + h.MadtCpuCount);
+            CommandIO.WriteLine("Enabled CPU entries:      " + h.EnabledCpuCount);
+            CommandIO.WriteLine("BSP APIC ID:              " + (h.BspApicId >= 0 ? h.BspApicId.ToString() : "N/A"));
+            CommandIO.WriteLine("APIC mode:                " + h.ApicMode);
+            CommandIO.WriteLine("SMT/HT:                   " + (h.SmtSupported ? "supported" : "not reported"));
             CommandIO.WriteLine("Scheduler:                " + h.SchedulerName);
             CommandIO.WriteLine("Custom SMP/SMT:           disabled (upstream Cosmos 3.0.95)");
             CommandIO.WriteLine("Scheduler thread slots:   " + h.SchedulerThreadSlots);

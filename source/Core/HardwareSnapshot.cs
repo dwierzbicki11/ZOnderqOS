@@ -28,6 +28,13 @@ namespace ZonderqOS.SystemCore
         public ulong L3Bytes { get; private set; }
         public bool HypervisorPresent { get; private set; }
         public bool VirtualizationSupported { get; private set; }
+        public bool X2ApicSupported { get; private set; }
+        public bool SmtSupported { get; private set; }
+        public int MadtCpuCount { get; private set; }
+        public int EnabledCpuCount { get; private set; }
+        public int BspApicId { get; private set; } = -1;
+        public string ApicMode { get; private set; } = "N/A";
+        public string TopologySource { get; private set; } = "N/A";
 
         public uint OnlineCpuCount { get; private set; }
         public string SchedulerName { get; private set; } = "N/A";
@@ -65,6 +72,13 @@ namespace ZonderqOS.SystemCore
                 snapshot.L3Bytes = cpu.L3Bytes;
                 snapshot.HypervisorPresent = cpu.HypervisorPresent;
                 snapshot.VirtualizationSupported = cpu.VirtualizationSupported;
+                snapshot.X2ApicSupported = cpu.X2ApicSupported;
+                snapshot.SmtSupported = cpu.SmtSupported;
+                snapshot.MadtCpuCount = cpu.MadtCpuCount;
+                snapshot.EnabledCpuCount = cpu.EnabledCpuCount;
+                snapshot.BspApicId = cpu.BspApicId;
+                snapshot.ApicMode = cpu.ApicMode;
+                snapshot.TopologySource = cpu.TopologySource;
             }
             catch
             {
