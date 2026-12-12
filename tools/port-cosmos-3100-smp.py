@@ -287,6 +287,10 @@ def patch_cpu_local_and_smp_native(root: Path) -> None:
     [SuppressGCTransition]
     internal static partial void EnableInterruptsAndHalt();
 
+    internal static Action<uint, byte>? SendIpiToCpuCallback;
+    internal static Action? BroadcastStwIpiCallback;
+    internal static Action? InitializeApHalCallback;
+
     internal static uint CurrentCpuId =>
         Volatile.Read(ref s_initialized) == 0 ? 0 : NativeGetCurrentCpuId();
 
@@ -320,6 +324,36 @@ internal static unsafe class SmpNative
     public static void ApMain(uint cpuId)
     {
         SchedulerManager.ApManagedMain(cpuId);
+    }
+
+    [UnmanagedCallersOnly(EntryPoint = "RhGetCurrentSchedulerThreadId")]
+    public static uint GetCurrentSchedulerThreadId()
+    {
+        return SchedulerManager.CurrentCpuState?.CurrentThread?.Id ?? uint.MaxValue;
+    }
+
+    [UnmanagedCallersOnly(EntryPoint = "RhSchedulerCpuAccountingAvailable")]
+    public static int SchedulerCpuAccountingAvailable()
+    {
+        return SchedulerManager.IsInitialized ? 1 : 0;
+    }
+
+    [UnmanagedCallersOnly(EntryPoint = "RhGetSchedulerCpuBusyTicks")]
+    public static long GetSchedulerCpuBusyTicks(uint cpuId)
+    {
+        return SchedulerManager.GetCpuBusyTicks(cpuId);
+    }
+
+    [UnmanagedCallersOnly(EntryPoint = "RhGetSchedulerCpuIdleTicks")]
+    public static long GetSchedulerCpuIdleTicks(uint cpuId)
+    {
+        return SchedulerManager.GetCpuIdleTicks(cpuId);
+    }
+
+    [UnmanagedCallersOnly(EntryPoint = "RhGetSchedulerCpuContextSwitches")]
+    public static ulong GetSchedulerCpuContextSwitches(uint cpuId)
+    {
+        return SchedulerManager.GetCpuContextSwitchCount(cpuId);
     }
 }
 """,
@@ -506,6 +540,22 @@ def patch_local_apic_and_irq_ctrl(root: Path) -> None:
         InterruptManager.SetHandler(RescheduleVector, HandleReschedule);
         InterruptManager.SetHandler(LocalApic.IPI_GC_STW_VECTOR, HandleGcStwIpi);
         InterruptManager.SetHandler(LocalApic.IPI_PANIC_VECTOR, HandlePanicIpi);
+        CpuLocal.SendIpiToCpuCallback = SendIpiToLogicalCpu;
+        CpuLocal.BroadcastStwIpiCallback = BroadcastStwIpi;
+        CpuLocal.InitializeApHalCallback = LocalApic.InitializeAp;
+    }
+
+    private static void SendIpiToLogicalCpu(uint logicalCpuId, byte vector)
+    {
+        if (Cosmos.Kernel.Boot.Limine.LimineMp.TryGetLapicIdForLogicalCpu(logicalCpuId, out uint apicId))
+        {
+            LocalApic.SendIpi(apicId, vector);
+        }
+    }
+
+    private static void BroadcastStwIpi()
+    {
+        LocalApic.BroadcastIpiExceptSelf(LocalApic.IPI_GC_STW_VECTOR);
     }
 
     private static unsafe void HandleGcStwIpi(ref IRQContext ctx)
@@ -659,10 +709,7 @@ def patch_gc(root: Path) -> None:
             Volatile.Write(ref s_stwRelease, 0);
             Volatile.Write(ref s_stwRequested, 1);
             Thread.MemoryBarrier();
-#if ARCH_X64
-            Cosmos.Kernel.Core.X64.Cpu.LocalApic.BroadcastIpiExceptSelf(
-                Cosmos.Kernel.Core.X64.Cpu.LocalApic.IPI_GC_STW_VECTOR);
-#endif
+            Cosmos.Kernel.Core.CPU.CpuLocal.BroadcastStwIpiCallback?.Invoke();
             while (Volatile.Read(ref s_stwParkedCount) < expectedAps)
             {
                 Thread.SpinWait(1);
@@ -1136,13 +1183,7 @@ def patch_scheduler(root: Path) -> None:
         uint currentCpu = GetCurrentCpuId();
         if (cpuId != currentCpu && Volatile.Read(ref s_managedApCount) > 0)
         {
-#if ARCH_X64
-            if (Cosmos.Kernel.Boot.Limine.LimineMp.TryGetLapicIdForLogicalCpu(cpuId, out uint apicId))
-            {
-                Cosmos.Kernel.Core.X64.Cpu.LocalApic.SendIpi(
-                    apicId, Cosmos.Kernel.Core.X64.Cpu.LocalApic.IPI_RESCHEDULE_VECTOR);
-            }
-#endif
+            CpuLocal.SendIpiToCpuCallback?.Invoke(cpuId, 0xF0);
         }
     }""",
         "ReadyThread cross-CPU wakeup IPI",
@@ -1151,7 +1192,7 @@ def patch_scheduler(root: Path) -> None:
     replace_exact(
         sm,
         """    internal static void OnTimerInterrupt(uint cpuId, nuint currentRsp, ulong elapsedNs)""",
-        """    public static uint SelectTargetCpuForNewThread(SchedulerThread? thread)
+        """    internal static uint SelectTargetCpuForNewThread(SchedulerThread? thread)
     {
         if (!s_initialized || s_cpuStates == null || s_cpuCount <= 1)
         {
@@ -1185,7 +1226,7 @@ def patch_scheduler(root: Path) -> None:
         return picked;
     }
 
-    public static long GetCpuBusyTicks(uint cpuId)
+    internal static long GetCpuBusyTicks(uint cpuId)
     {
         if (s_cpuStates == null || cpuId >= (uint)s_cpuStates.Length)
         {
@@ -1194,7 +1235,7 @@ def patch_scheduler(root: Path) -> None:
         return Volatile.Read(ref s_cpuStates[cpuId].BusyTicks);
     }
 
-    public static long GetCpuIdleTicks(uint cpuId)
+    internal static long GetCpuIdleTicks(uint cpuId)
     {
         if (s_cpuStates == null || cpuId >= (uint)s_cpuStates.Length)
         {
@@ -1203,7 +1244,7 @@ def patch_scheduler(root: Path) -> None:
         return Volatile.Read(ref s_cpuStates[cpuId].IdleTicks);
     }
 
-    public static ulong GetCpuContextSwitchCount(uint cpuId)
+    internal static ulong GetCpuContextSwitchCount(uint cpuId)
     {
         if (s_cpuStates == null || cpuId >= (uint)s_cpuStates.Length)
         {
@@ -1212,7 +1253,7 @@ def patch_scheduler(root: Path) -> None:
         return Volatile.Read(ref s_cpuStates[cpuId].ContextSwitchCount);
     }
 
-    public static void StartManagedAps()
+    internal static void StartManagedAps()
     {
         if (!s_initialized || s_cpuCount <= 1)
         {
@@ -1232,7 +1273,7 @@ def patch_scheduler(root: Path) -> None:
 #endif
     }
 
-    public static void ApManagedMain(uint cpuId)
+    internal static void ApManagedMain(uint cpuId)
     {
         PerCpuState? state = GetCpuState(cpuId);
         if (state == null)
@@ -1249,15 +1290,14 @@ def patch_scheduler(root: Path) -> None:
             Id = AllocateThreadId(),
             CpuId = cpuId,
             State = SchedulerThreadState.Running,
-            Flags = SchedulerThreadFlags.Idle | SchedulerThreadFlags.Pinned,
-            Name = "Idle"
+            Flags = SchedulerThreadFlags.Idle | SchedulerThreadFlags.Pinned
         };
         RegisterThread(idleThread);
         state.IdleThread = idleThread;
         state.CurrentThread = idleThread;
 
 #if ARCH_X64
-        Cosmos.Kernel.Core.X64.Cpu.LocalApic.InitializeAp();
+        CpuLocal.InitializeApHalCallback?.Invoke();
         CpuLocal.MarkManagedOnline();
 #endif
         Interlocked.Increment(ref s_managedApCount);
