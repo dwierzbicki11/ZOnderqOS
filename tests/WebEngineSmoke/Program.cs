@@ -498,6 +498,12 @@ internal static class Program
         Equal("Log in", login.Controls[1].Label, "button caption from its content");
         Check(WebForms.Submit(forms.Forms[2], null, pageUrl) == null, "about: actions are not submitted");
 
+        string passwordGetHtml = "<form method=get><input type=password name=p value=secret><button>Send</button></form>";
+        WebPage passwordGetPage = WebPage.FromHtml(pageUrl, passwordGetHtml, "utf-8", passwordGetHtml.Length);
+        WebSubmission passwordGet = WebForms.Submit(passwordGetPage.Forms.Forms[0], null, pageUrl);
+        Check(passwordGet != null && passwordGet.Url == null && passwordGet.PostBody == null &&
+              !string.IsNullOrEmpty(passwordGet.Error), "password GET submission is blocked before creating a URL");
+
         // Layout: boxes for visible controls, none for hidden; values survive a relayout.
         WebLayout l = page.GetLayout(600, M);
         int boxes = 0, maxRight = 0;

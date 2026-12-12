@@ -55,6 +55,7 @@ namespace ZonderqOS.Web
     {
         public WebUrl Url;
         public string PostBody;         // null for GET
+        public string Error;
         /// <summary>A non-empty password field was sent: the request must not be kept or replayed.</summary>
         public bool HasPassword;
     }
@@ -300,6 +301,9 @@ namespace ZonderqOS.Web
                 return null;
             if (action.IsAbout)
                 return null;
+
+            if (hasPassword && !form.IsPost)
+                return new WebSubmission { Error = "Password form fields cannot be submitted using GET." };
 
             if (form.IsPost)
                 return new WebSubmission { Url = action.WithoutFragment(), PostBody = data.ToString(), HasPassword = hasPassword };

@@ -17,10 +17,12 @@ namespace ZonderqOS.Web
         public const string UserAgent = "Mozilla/5.0 (compatible; ZonderqOS-Web/0.1; text browser)";
 
         /// <summary>Loads <paramref name="url"/>; with <paramref name="postBody"/> it is a form POST.</summary>
-        public static WebPage Load(WebUrl url, string postBody = null, HttpCancellation cancel = null)
+        public static WebPage Load(WebUrl url, string postBody = null, HttpCancellation cancel = null, bool containsPassword = false)
         {
             if (url == null)
                 return WebPage.Error(null, "Invalid address", "The address could not be understood.");
+            if (containsPassword && !url.IsHttps)
+                return WebPage.Error(url, "Password submission blocked", "Password form submissions require HTTPS.");
             if (url.IsAbout)
                 return WebPage.About(url);
 
@@ -31,7 +33,7 @@ namespace ZonderqOS.Web
                 ComputeSha256 = false,  // only OTA updates need the body's digest
                 Timings = timings,
                 Cancellation = cancel,
-                AllowInsecureHttp = true,
+                AllowInsecureHttp = !containsPassword,
                 MaxBytes = MaxPageBytes,
                 MaxRedirects = 8,
                 TimeoutMs = 20000,
