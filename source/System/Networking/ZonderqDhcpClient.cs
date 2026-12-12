@@ -487,6 +487,7 @@ namespace ZonderqOS.SystemCore.Networking
                 return;
 
             // ReceivePacket(0) is strictly non-blocking (skips TimerManager wait loop -> 0% CPU).
+            Span<byte> srcIp = stackalloc byte[4];
             for (int i = 0; i < 8; i++)
             {
                 UdpPacket packet = null;
@@ -500,7 +501,6 @@ namespace ZonderqOS.SystemCore.Networking
                 if (payload == null || payload.Length < 244)
                     continue;
 
-                Span<byte> srcIp = stackalloc byte[4];
                 srcIp.Clear();
                 try
                 {
