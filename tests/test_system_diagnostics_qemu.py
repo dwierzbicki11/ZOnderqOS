@@ -113,6 +113,13 @@ def report_fields(report):
             for key in ("UptimeSeconds", "TotalBytes", "UsedBytes", "FreeBytes")}
 
 
+def validate_soak(host_idle_seconds, target_seconds, samples):
+    if host_idle_seconds < target_seconds:
+        raise AssertionError(f"Host idle interval {host_idle_seconds:.3f}s was shorter than {target_seconds}s")
+    if samples["soak"]["UptimeSeconds"] <= samples["after"]["UptimeSeconds"]:
+        raise AssertionError("Guest uptime did not advance during the host-timed soak")
+
+
 def desktop_test(ch, work, disk, cycles, soak_seconds):
     # Wait for the desktop and welcome animation before drawing a reference.
     time.sleep(15)
@@ -150,8 +157,11 @@ def desktop_test(ch, work, disk, cycles, soak_seconds):
     launch(ch, "event viewer")
     wait_frame(ch, work / "soak-start.ppm", opened, "Event Viewer did not open for soak")
     print(f"Idle Event Viewer soak started, target={soak_seconds}s", flush=True)
-    # This is a timed idle guest run with zero input, not a spin loop.
+    # Measure idle duration with the host's monotonic clock. The emulated
+    # guest clock can run at a different rate under TCG.
+    soak_start = time.monotonic()
     time.sleep(soak_seconds)
+    host_idle_seconds = time.monotonic() - soak_start
     wait_frame(ch, work / "soak-end.ppm", opened, "Event Viewer banner missing after soak")
     send(ch, "esc", delay=0.6)
     wait_frame(ch, work / "soak-closed.ppm", baseline, "Desktop did not return after soak")
@@ -161,11 +171,12 @@ def desktop_test(ch, work, disk, cycles, soak_seconds):
                       lambda s: "[LAST_CRASH]" in s, "GUI stopped responding during soak")
 
     samples = {"before": report_fields(before), "after": report_fields(after), "soak": report_fields(soak)}
-    assert samples["soak"]["UptimeSeconds"] - samples["after"]["UptimeSeconds"] >= soak_seconds - 5
-    print(json.dumps(samples, indent=2), flush=True)
-    (work / "memory.json").write_text(json.dumps(samples, indent=2) + "\n")
+    measurements = {"HostIdleSeconds": host_idle_seconds, **samples}
+    print(json.dumps(measurements, indent=2), flush=True)
+    (work / "memory.json").write_text(json.dumps(measurements, indent=2) + "\n")
     for name, value in (("gui-before", before), ("gui-after", after), ("gui-soak", soak), ("export", export)):
         (work / f"{name}.txt").write_text(value)
+    validate_soak(host_idle_seconds, soak_seconds, samples)
 
 
 def run(work, cycles, soak_seconds):

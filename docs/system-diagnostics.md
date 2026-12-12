@@ -58,13 +58,24 @@ Test korzysta z syntetycznego dysku, uruchamia ZOnderqOS w trybie konsoli, wykon
 | Istniejące testy kontraktowe logowania, paniki i GUI | 34 testy i 100 subtestów przeszły |
 | Cosmos SDK 3.0.99 x64 | Release NativeAOT, ELF i ISO opublikowane w worktree. Bramka `zq build compile-x64` bez flagi testowej przeszła |
 
-## Stan testu runtime QEMU
+## Wyniki runtime QEMU
 
-Pierwszy przebieg 12 grudnia uruchomił się pod `zqemu` na obrazie Cosmos 3.0.99 x64. W gościu przeszły test rejestratora i odczyt migawki awarii, polecenia `dmesg`, `sysinfo` i `diagnostics` oraz filtrowany eksport z Event Viewer. Eksport zawierał jeden wpis Storage/Error z licznikiem 100 powtórzeń. Eksport i raport systemowy nie zawierały wprowadzonych do testu ciągów imitujących hasło, token i cookie.
+Przebieg 12 grudnia uruchomiono przez `zqemu` na obrazie Cosmos 3.0.99 x64. Gość Q35 działał pod TCG z 768 MiB RAM i syntetycznym dyskiem FAT32.
 
-W pętli 100 000 zdarzeń QEMU raportował 181 714 wolnych stron po 4096 B zarówno przed pętlą, jak i po niej. Czas wyniósł 2,43 s według zegara używanego przez jądro. Migawkę wyjątku podstawiono przez testowy punkt wejścia, który korzysta z mechanizmu używanego przez ekran paniki.
+- **100 000 zdarzeń** w 1,49 s według zegara używanego przez jądro. Bufor zachował 96 wpisów, a test powtórek zliczył 100 wystąpień w jednym wpisie. Przed pętlą i po niej alokator raportował 181 714 wolnych stron po 4096 B.
+- **30 cykli** otwarcia i zamknięcia Event Viewer. Automat potwierdził obecność banera aplikacji i powrót pulpitu w każdym cyklu.
+- **900,014 s bezczynności** między zapisanymi klatkami hosta. Po próbie Event Viewer nadal był widoczny, zareagował na zamknięcie i umożliwił uruchomienie polecenia zbierającego trzecią próbkę RAM.
+- **Polecenia i prywatność.** Sprawdzono `dmesg`, `sysinfo`, `diagnostics` i `crashinfo`. Filtrowany eksport zawierał jeden wpis Storage/Error z licznikiem 100 powtórzeń. Eksport i raport systemowy nie zawierały wprowadzonych do testu ciągów imitujących hasło, token i cookie. Migawkę wyjątku podstawiono przez testowy punkt wejścia korzystający z mechanizmu używanego przez ekran paniki.
 
-Próba wielokrotnego otwierania przerwała się na piątym cyklu. Zrzut ekranu pokazał, że automat odebrał otwartą paletę jako Event Viewer. Automat wydłuża teraz naciśnięcia i porównuje pasek tytułu z klatką sprawdzoną przy eksporcie. Pełne 30 cykli, porównanie RAM przed i po cyklach oraz 15 minut bezczynności są zakolejkowane do ponownego przebiegu.
+| Próbka gościa | Uptime gościa | Zajęte bajty | Zajęte MiB | Wolne bajty |
+| --- | ---: | ---: | ---: | ---: |
+| Przed cyklami GUI | 51 s | 133 410 816 | 127,23 | 671 358 976 |
+| Po 30 cyklach | 209 s | 135 049 216 | 128,79 | 669 720 576 |
+| Po bezczynności | 1090 s | 135 901 184 | 129,61 | 668 868 608 |
+
+Po cyklach zużycie wzrosło o 1,56 MiB, a między drugą i trzecią próbką o 0,81 MiB. To pomiar RAM całego gościa.
+
+Dwa początkowe przebiegi ujawniły błędy automatu w rozpoznawaniu okna. Porównanie całej klatki dopuszczało paletę, a porównanie paska tytułu zależało od fokusu. Porównanie stałego banera rozwiązało oba problemy i przeszło wszystkie 30 cykli. Ostatni proces testowy zwrócił kod 1 po pobraniu końcowego raportu, ponieważ pierwotna asercja oczekiwała około 900 s także na zegarze gościa. Uptime gościa wzrósł o 881 s. Poprawiona asercja mierzy czas bezczynności zegarem monotonicznym hosta i osobno sprawdza postęp uptime gościa. Przeszła ponowną walidację na zapisanych klatkach i próbkach z rzeczywistego przebiegu, a także odrzuciła próbę krótszą niż 900 s i nieruchomy uptime.
 
 SHA-256 testowego ISO `33a11a8cdcc8fc0ba6a6c7da82564affcfff6fa834b7319db61ee1e65fb7060b`.
 
