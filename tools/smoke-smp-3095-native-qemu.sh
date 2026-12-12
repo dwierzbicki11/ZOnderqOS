@@ -59,7 +59,7 @@ while (( SECONDS < deadline )); do
     echo "[SMP3095-STAGE4][FAIL] kernel exception in guest serial" >&2
     exit 1
   fi
-  if grep -Fq '[SMP3095-STAGE4] cpus=' "$LOG"; then
+  if grep -Fq '[SMP3095-STAGE4] cpus=' "$LOG" && grep -Fq '[Kernel] Calling Run()...' "$LOG"; then
     python3 "$ROOT/tests/verify_3095_native_smp.py" "$LOG" --cpus "$CPUS"
     sleep 5
     kill -0 "$qemu_pid" 2>/dev/null || {
