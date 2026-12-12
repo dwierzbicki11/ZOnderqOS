@@ -123,6 +123,10 @@
     <EmbeddedResource Include="Bootloader/Assets/*">
       <LogicalName>Bootloader.%(Filename)%(Extension)</LogicalName>
     </EmbeddedResource>
+    <EmbeddedResource Include="$(NuGetPackageRoot)cosmos.build.common/3.0.100/tools/Limine/BOOTAA64.EFI"
+                      Condition="'$(CosmosArch)' == 'arm64' and Exists('$(NuGetPackageRoot)cosmos.build.common/3.0.100/tools/Limine/BOOTAA64.EFI')">
+      <LogicalName>Bootloader.BOOTAA64.EFI</LogicalName>
+    </EmbeddedResource>
   </ItemGroup>
 
   <Target Name="GuardRamRootProfile" BeforeTargets="CoreCompile">

@@ -105,6 +105,7 @@ namespace ZonderqOS
                 Console.WriteLine(allowContinue
                     ? "[R] Reboot   [S] Shutdown   [C] Continue at your own risk"
                     : "[R] Reboot   [S] Shutdown");
+                ZonderqOS.Platform.PlatformFramebufferHooks.Flush();
 
                 while (true)
                 {

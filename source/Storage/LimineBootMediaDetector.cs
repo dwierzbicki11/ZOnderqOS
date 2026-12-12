@@ -126,7 +126,17 @@ namespace ZonderqOS.Storage
             }
         }
 
-        public static string FirmwareModeName => IsUefiBoot ? "UEFI" : "Legacy BIOS";
+        public static string FirmwareModeName
+        {
+            get
+            {
+#if ZONDERQ_ARCH_ARM64
+                return IsUefiBoot ? "UEFI (AArch64)" : "DTB / Firmware (AArch64)";
+#else
+                return IsUefiBoot ? "UEFI" : "Legacy BIOS";
+#endif
+            }
+        }
 
         public static bool IsOpticalBootMedia
         {

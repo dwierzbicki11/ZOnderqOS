@@ -24,8 +24,16 @@ namespace ZonderqOS.Commands
             CommandIO.WriteLine("Core(s):                  " + h.PhysicalCores);
             CommandIO.WriteLine("Thread(s) per core:       " + h.ThreadsPerCore);
             CommandIO.WriteLine("Scheduler:                " + h.SchedulerName);
-            CommandIO.WriteLine("Custom SMP/SMT:           disabled (upstream Cosmos 3.0.95)");
+            CommandIO.WriteLine("Custom SMP/SMT:           disabled (upstream Cosmos " + KernelBuildInfo.CosmosSdkVersion + ")");
             CommandIO.WriteLine("Scheduler thread slots:   " + h.SchedulerThreadSlots);
+#if ZONDERQ_ARCH_ARM64
+            var armCpu = ZonderqOS.Platform.CpuHardwareInfo.Detect();
+            CommandIO.WriteLine("Board:                    " + armCpu.BoardName);
+            CommandIO.WriteLine("MIDR_EL1:                 0x" + armCpu.Midr.ToString("X8") + " (" + armCpu.CoreName + " " + armCpu.RevisionTag + ")");
+            CommandIO.WriteLine("Physical address bits:    " + armCpu.PhysicalAddressBits + "-bit");
+            CommandIO.WriteLine("Cache line size:          " + armCpu.CacheLineBytes + " B");
+            CommandIO.WriteLine("Generic Timer clock:      " + ValueOrUnknown(armCpu.BusMHz) + " MHz");
+#endif
             CommandIO.WriteLine("Base MHz:                 " + ValueOrUnknown(h.BaseMHz));
             CommandIO.WriteLine("Max MHz:                  " + ValueOrUnknown(h.MaxMHz));
             CommandIO.WriteLine("L1 cache:                 " + FormatBytes(h.L1Bytes));

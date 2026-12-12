@@ -432,10 +432,17 @@ namespace ZonderqOS.GUI.Apps
             DeviceCount = 0;
             DriverCount = 0;
 
-            // 1. CPU & ACPI
+            // 1. CPU & Platform Firmware
+#if ZONDERQ_ARCH_ARM64
+            AddDevice("CPU", cpuInfo != null ? cpuInfo.Brand : "ARM64 Processor",
+                cpuInfo != null ? cpuInfo.Vendor : "ARM", "Cosmos.CpuHal", "ONLINE (BSP)");
+            AddDevice("GIC/Timer", "ARMv8 GIC / Generic Timer / Platform Power",
+                ZonderqOS.Platform.Arm64.Arm64BoardInfo.FirmwareInterface, "Cosmos.Arm64Hal", "ACTIVE");
+#else
             AddDevice("CPU", cpuInfo != null ? cpuInfo.Brand : "x86_64 Processor",
                 cpuInfo != null ? cpuInfo.Vendor : "GenuineIntel", "Cosmos.CpuHal", "ONLINE (BSP)");
             AddDevice("ACPI", "ACPI Fixed Power & Reset Registers", "ACPI 2.0+", "Cosmos.AcpiHal", "ACTIVE");
+#endif
 
             // 2. PCI Devices via PciSysfsProvider
             try

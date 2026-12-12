@@ -48,6 +48,25 @@ namespace ZonderqOS.Commands
                 if (advertised.Count > limit)
                     CommandIO.WriteLine("  ... truncated; more than 64 modes.");
 
+#if ZONDERQ_ARCH_ARM64
+                var armFb = ZonderqOS.Platform.Arm64.Arm64FramebufferDiagnostics.Capture();
+                if (armFb.Available)
+                {
+                    CommandIO.WriteLine("[DISPLAY-ARM64] Firmware GOP / VideoCore / ramfb:");
+                    CommandIO.WriteLine("  VA=0x" + armFb.VirtualAddress.ToString("X") +
+                        " PA=0x" + armFb.PhysicalAddress.ToString("X") +
+                        " Pitch=" + armFb.Pitch + " B (pad=" + armFb.StridePaddingBytes + " B)");
+                    CommandIO.WriteLine("  PixelFormat=" + armFb.PixelFormat +
+                        " EDID=" + armFb.EdidSize + " B");
+                    CommandIO.WriteLine("  PTE CachePolicy=" + armFb.CachePolicy +
+                        (armFb.IsWriteBackCacheable ? " (explicit DC CVAC flush active)" : ""));
+                }
+                if (ZonderqOS.Platform.Arm64.Arm64BoardInfo.IsBcm2711 && current.Width == 800 && current.Height == 600)
+                {
+                    CommandIO.WriteLine("[DISPLAY-ARM64] Raspberry Pi 4 HDMI fell back to 800x600.");
+                    CommandIO.WriteLine("  Check HDMI-0 cable (next to USB-C power) and config.txt hdmi_group/hdmi_mode.");
+                }
+#else
                 if (current.Width == 800 && current.Height == 600)
                 {
                     CommandIO.WriteLine("[DISPLAY3094] The physical framebuffer is still 800x600.");
@@ -70,6 +89,7 @@ namespace ZonderqOS.Commands
                         CommandIO.WriteLine("  determine whether 1366x768 is advertised.");
                     }
                 }
+#endif
 
                 CommandIO.LastCommandSuccess = true;
             }

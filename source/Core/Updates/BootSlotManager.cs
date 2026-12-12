@@ -86,6 +86,10 @@ namespace ZonderqOS.SystemCore.Updates
             {
                 string[] guardCandidates =
                 {
+#if ZONDERQ_ARCH_ARM64
+                    "/EFI/BOOT/BOOTAA64.EFI",
+                    "/EFI/zonderq/BOOTAA64.EFI",
+#endif
                     "/EFI/BOOT/BOOTX64.EFI",
                     "/EFI/zonderq/BOOTX64.EFI",
                     "/boot/bootguard.efi"

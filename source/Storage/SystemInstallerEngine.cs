@@ -157,6 +157,16 @@ namespace ZonderqOS.Storage
                 }
 
                 // Verify bootloader embedded assets exist before modifying disk
+#if ZONDERQ_ARCH_ARM64
+                byte[] bootAa64Bytes = DiskFormattingEngine.LoadEmbeddedResourceBytes("Bootloader.BOOTAA64.EFI");
+                if (bootAa64Bytes == null || bootAa64Bytes.Length < 1024)
+                {
+                    error = "Required embedded ARM64 UEFI bootloader binary (BOOTAA64.EFI) is missing from the kernel image.";
+                    tracker.Fail(error);
+                    onProgressUpdated?.Invoke();
+                    return false;
+                }
+#else
                 byte[] bootGuardBytes = DiskFormattingEngine.LoadEmbeddedResourceBytes(BootGuardResourceName);
                 byte[] limineEfiBytes = DiskFormattingEngine.LoadEmbeddedResourceBytes(LimineEfiResourceName);
                 byte[] limineBiosSysBytes = DiskFormattingEngine.LoadEmbeddedResourceBytes(LimineBiosSysResourceName);
@@ -170,6 +180,7 @@ namespace ZonderqOS.Storage
                     onProgressUpdated?.Invoke();
                     return false;
                 }
+#endif
 
                 if (!HasAvailableKernelPayload(request, out error))
                 {
@@ -276,6 +287,7 @@ namespace ZonderqOS.Storage
 
                 // Step 3: Installing bootloader (Limine BIOS stage 1/2 + EFI System Partition files)
                 NotifyProgress(3, 40);
+#if !ZONDERQ_ARCH_ARM64
                 if (!Gpt.IsGpt(prepared.Device))
                 {
                     if (!DiskFormattingEngine.InstallLimineBiosBootloader(prepared.Device, out error))
@@ -285,6 +297,7 @@ namespace ZonderqOS.Storage
                         return false;
                     }
                 }
+#endif
 
                 var dualBootEntries = new List<DualBootEntry>();
                 EnsureVfsMountDirectories();
@@ -309,6 +322,44 @@ namespace ZonderqOS.Storage
                     bool allowOverwriteFallback = request.AllowOverwriteFallbackBootx64 ||
                                                   (request.CustomPartitionPlan != null && request.CustomPartitionPlan.AllowOverwriteFallbackBootx64) ||
                                                   !prepared.PreserveExistingEfiPartition;
+#if ZONDERQ_ARCH_ARM64
+                    if (!WriteBytesVfs(EfiMountPoint + "/EFI/zonderq/BOOTAA64.EFI", bootAa64Bytes, out error))
+                    {
+                        tracker.Fail("EFI partition ARM64 vendor bootloader write failed: " + error);
+                        onProgressUpdated?.Invoke();
+                        return false;
+                    }
+
+                    string fallbackAa64Path = EfiMountPoint + "/EFI/BOOT/BOOTAA64.EFI";
+                    bool existingAa64 = prepared.PreserveExistingEfiPartition && VfsFileExistsWithMinSize(fallbackAa64Path, 1024);
+                    if (!existingAa64 || allowOverwriteFallback)
+                    {
+                        if (existingAa64)
+                        {
+                            try
+                            {
+                                byte[] prevBytes = File.ReadAllBytes(fallbackAa64Path);
+                                if (prevBytes != null && prevBytes.Length >= 1024)
+                                    WriteBytesVfs(EfiMountPoint + "/EFI/BOOT/BOOTAA64_PREV.EFI", prevBytes, out _);
+                            }
+                            catch { }
+                        }
+
+                        if (!WriteBytesVfs(fallbackAa64Path, bootAa64Bytes, out error))
+                        {
+                            tracker.Fail("EFI partition ARM64 fallback bootloader write failed: " + error);
+                            onProgressUpdated?.Invoke();
+                            return false;
+                        }
+
+                        if (existingAa64)
+                            request.BootConfigurationNotice = "Existing /EFI/BOOT/BOOTAA64.EFI backed up to /EFI/BOOT/BOOTAA64_PREV.EFI and updated.";
+                    }
+                    else
+                    {
+                        request.BootConfigurationNotice = "Preserved existing /EFI/BOOT/BOOTAA64.EFI untouched; installed ZonderqOS at /EFI/zonderq/BOOTAA64.EFI.";
+                    }
+#else
                     bool foreignBootx64Present = false;
 
                     if (prepared.PreserveExistingEfiPartition)
@@ -379,6 +430,7 @@ namespace ZonderqOS.Storage
                         }
                         request.BootConfigurationNotice = "Preserved existing foreign /EFI/BOOT/BOOTX64.EFI untouched (no overwrite consent); installed ZonderqOS at /EFI/zonderq/BOOTX64.EFI.";
                     }
+#endif
 
                     if (request.SimulateNvramWriteFailure || request.SimulateMissingBootOrder)
                     {
@@ -442,6 +494,14 @@ namespace ZonderqOS.Storage
                 }
 
                 // Also place EFI & BIOS bootloader files on the ZONDERQDATA volume itself
+#if ZONDERQ_ARCH_ARM64
+                if (!WriteBytesVfs(SysMountPoint + "/EFI/BOOT/BOOTAA64.EFI", bootAa64Bytes, out error))
+                {
+                    tracker.Fail("System partition ARM64 bootloader copy failed: " + error);
+                    onProgressUpdated?.Invoke();
+                    return false;
+                }
+#else
                 if (!WriteBytesVfs(SysMountPoint + "/EFI/BOOT/BOOTX64.EFI", bootGuardBytes, out error) ||
                     !WriteBytesVfs(SysMountPoint + "/EFI/BOOT/LIMINE.EFI", limineEfiBytes, out error) ||
                     !WriteBytesVfs(SysMountPoint + "/boot/limine/limine-bios.sys", limineBiosSysBytes, out error))
@@ -450,6 +510,7 @@ namespace ZonderqOS.Storage
                     onProgressUpdated?.Invoke();
                     return false;
                 }
+#endif
 
                 NotifyProgress(4, 56);
                 if (!StreamKernelElfToTarget(

@@ -94,6 +94,7 @@ namespace ZonderqOS.GUI
                 return;
 
             Advance(100, "READY");
+            ZonderqOS.Platform.PlatformFramebufferHooks.Flush();
             // Keep the last rendered frame until the login/setup GUI repaints.
             // Disabling graphics here would expose the boot chatter for a frame.
             IsActive = false;
