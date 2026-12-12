@@ -217,6 +217,18 @@ PY
 # configuration, NEVER the checked-out production source or host partitions.
 GUI_TEST_MODE="${ZONDERQ_3095_GUI_TEST_MODE:-}"
 GUI_TEST_NATIVE=false
+if [[ "$MODE" == probe ]]; then
+  cat > "$STAGE/Bootloader/limine.conf" <<'EOF'
+timeout: 1
+default_entry: 1
+remember_last_entry: no
+
+/ZonderqOS Probe
+    protocol: limine
+    resolution: 1366x768x32
+    path: boot():/boot/ZonderqOS.elf
+EOF
+fi
 if [[ -n "$GUI_TEST_MODE" ]]; then
   [[ "$MODE" == disk ]] || die "GUI resolution probe requires disk-backed GUI"
   case "$GUI_TEST_MODE" in
