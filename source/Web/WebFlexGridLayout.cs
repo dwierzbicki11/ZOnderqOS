@@ -401,7 +401,7 @@ namespace ZonderqOS.Web
             int w;
             switch (c.Tag)
             {
-                case "img":
+                case "img": case "svg":
                     return ImageWidthEstimate(c, cfx, ccs) + pad;
                 case "input": case "button": case "select": case "textarea":
                     return ControlWidthEstimate(c);
@@ -427,7 +427,7 @@ namespace ZonderqOS.Web
             {
                 string src = c.GetAttribute("data-src");
                 if (string.IsNullOrWhiteSpace(src)) src = c.GetAttribute("src");
-                WebImage img = _images.Get(_base, src);
+                WebImage img = c.Tag == "svg" ? _images.GetInlineSvg(c) : _images.Get(_base, src);
                 if (img != null && img.State == WebImageState.Ready)
                 {
                     int ah = PixelAttribute(c, "height");

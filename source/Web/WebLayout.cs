@@ -592,7 +592,7 @@ namespace ZonderqOS.Web
             CssComputed cs = null;
             if (_css != null)
             {
-                if (n.GetAttribute("hidden") != null || n.GetAttribute("aria-hidden") == "true")
+                if (n.GetAttribute("hidden") != null || (n.GetAttribute("aria-hidden") == "true" && n.Tag != "svg"))
                     return;
                 cs = ReferenceEquals(n, _preNode) ? _preCs : _css.Compute(n, _style, false);
                 _preNode = null;
@@ -765,7 +765,15 @@ namespace ZonderqOS.Web
         {
             switch (n.Tag)
             {
-                case "head": case "title": case "meta": case "link": case "base": case "svg":
+                case "svg":
+                {
+                    // An inline drawing is an image (drawn by the SVG rasteriser); without a drawing, nothing.
+                    if (_images != null)
+                        LayoutImage(n);
+                    return;
+                }
+
+                case "head": case "title": case "meta": case "link": case "base":
                 case "select-hidden": case "datalist": case "map": case "param": case "source": case "track":
                     return;
 
@@ -1104,10 +1112,21 @@ namespace ZonderqOS.Web
             int aw = PixelAttribute(n, "width"), ah = PixelAttribute(n, "height");
             if ((aw > 0 && aw <= 2) || (ah > 0 && ah <= 2))
                 return true; // a tracking pixel: nothing to show
-            string src = n.GetAttribute("data-src");
-            if (string.IsNullOrWhiteSpace(src))
-                src = n.GetAttribute("src");
-            WebImage img = _images.Get(_base, src);
+            WebImage img;
+            if (n.Tag == "svg")
+            {
+                // The style sheet's size, when the element declares none.
+                if (aw <= 0 && _style != null && _style.Width > 0) aw = Math.Min(_style.Width, 4000);
+                if (ah <= 0 && _style?.Fx != null) ah = Math.Min(CssLen.Px(_style.Fx.Height, _style.FontPx, -1, 0), 4000);
+                img = _images.GetInlineSvg(n);
+            }
+            else
+            {
+                string src = n.GetAttribute("data-src");
+                if (string.IsNullOrWhiteSpace(src))
+                    src = n.GetAttribute("src");
+                img = _images.Get(_base, src);
+            }
             if (img == null)
                 return false;
             int nw = 0, nh = 0;
@@ -1197,7 +1216,7 @@ namespace ZonderqOS.Web
 
         private static bool IsHidden(HtmlNode n)
         {
-            if (n.GetAttribute("hidden") != null || n.GetAttribute("aria-hidden") == "true")
+            if (n.GetAttribute("hidden") != null || (n.GetAttribute("aria-hidden") == "true" && n.Tag != "svg"))
                 return true;
             string style = n.GetAttribute("style");
             if (style == null)

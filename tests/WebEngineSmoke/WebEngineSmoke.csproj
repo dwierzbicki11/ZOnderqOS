@@ -28,6 +28,8 @@
     <Compile Include="../../source/Web/WebFlexGrid.cs" Link="Web/WebFlexGrid.cs" />
     <Compile Include="../../source/Web/WebFlexGridLayout.cs" Link="Web/WebFlexGridLayout.cs" />
     <Compile Include="../../source/Web/WebGridLayout.cs" Link="Web/WebGridLayout.cs" />
+    <Compile Include="../../source/Web/WebSvg.cs" Link="Web/WebSvg.cs" />
+    <Compile Include="SvgTests.cs" />
     <Compile Include="Program.cs" />
     <Compile Include="LayoutTests.cs" />
   </ItemGroup>

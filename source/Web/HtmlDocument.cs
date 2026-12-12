@@ -18,6 +18,9 @@ namespace ZonderqOS.Web
 
         public bool IsText => Tag == null;
 
+        /// <summary>The attributes kept for this element (null when it has none).</summary>
+        public IReadOnlyList<KeyValuePair<string, string>> Attributes => _attributes;
+
         public static HtmlNode Element(string tag) => new HtmlNode { Tag = tag, Children = new List<HtmlNode>() };
 
         public static HtmlNode TextNode(string text) => new HtmlNode { Text = text };
@@ -249,7 +252,9 @@ namespace ZonderqOS.Web
                 }
 
                 HtmlNode element = HtmlNode.Element(tag);
-                bool selfClosed = ParseAttributes(html, ref p, element);
+                // Inside an svg element every attribute is kept (the SVG rasteriser reads them).
+                bool inSvg = tag == "svg" || InSvg(stack);
+                bool selfClosed = ParseAttributes(html, ref p, element, inSvg);
                 i = p;
                 nodes++;
 
@@ -259,6 +264,15 @@ namespace ZonderqOS.Web
                 if (tag == "meta" && metaCharset == null)
                     metaCharset = CharsetFromMeta(element);
 
+                if (tag == "style" && !selfClosed && inSvg)
+                {
+                    // An svg style sheet belongs to the drawing: kept as text of the element.
+                    int bodyEnd = FindEndTag(html, i, "style", out int afterSvgStyle);
+                    parent.Append(element);
+                    element.Append(HtmlNode.TextNode(html.Substring(i, bodyEnd - i)));
+                    i = afterSvgStyle;
+                    continue;
+                }
                 if (tag == "style" && !selfClosed)
                 {
                     // Kept for the CSS engine, not as a node of the tree.
@@ -384,7 +398,14 @@ namespace ZonderqOS.Web
         }
 
         /// <summary>Parses attributes up to and including '&gt;'. Returns true for "/&gt;".</summary>
-        private static bool ParseAttributes(string html, ref int p, HtmlNode element)
+        private static bool InSvg(List<HtmlNode> stack)
+        {
+            for (int k = stack.Count - 1; k >= 0; k--)
+                if (stack[k].Tag == "svg") return true;
+            return false;
+        }
+
+        private static bool ParseAttributes(string html, ref int p, HtmlNode element, bool keepAll)
         {
             int n = html.Length;
             bool selfClosed = false;
@@ -402,6 +423,8 @@ namespace ZonderqOS.Web
                 // Only the attributes the browser reads are kept: pages carry many
                 // more (class, title, data-*), and copying them costs time and memory.
                 string name = Known(html, nameStart, p - nameStart, KeptAttributes);
+                if (name == null && keepAll && p > nameStart && p - nameStart < 40)
+                    name = html.Substring(nameStart, p - nameStart).ToLowerInvariant();
                 bool hasName = p > nameStart;
                 while (p < n && IsSpace(html[p])) p++;
 
