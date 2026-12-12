@@ -487,6 +487,17 @@ namespace ZonderqOS.GUI.Apps
             SetStatus("CATEGORY CHANGED", SystemTheme.Accent);
         }
 
+        private int scrollRemainder;
+
+        public override void HandleScroll(int mouseX, int mouseY, int delta)
+        {
+            int steps = ZonderqOS.GUI.ScrollInput.ToSteps(delta, 1, ref scrollRemainder);
+            if (steps == 0)
+                return;
+            int maxOffset = Math.Max(0, visibleCount - VisibleRows);
+            offset = Math.Max(0, Math.Min(maxOffset, offset + steps));
+        }
+
         private void MoveSelection(int delta)
         {
             if (visibleCount <= 0)

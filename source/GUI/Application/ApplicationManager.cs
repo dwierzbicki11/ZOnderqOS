@@ -309,6 +309,36 @@ namespace ZonderqOS.GUI.Apps
             }
         }
 
+        /// <summary>
+        /// Routes a scroll delta to the topmost window under the pointer (focus
+        /// is not changed). Returns true when a window received it.
+        /// </summary>
+        public bool HandleScroll(int mouseX, int mouseY, int delta)
+        {
+            if (delta == 0 || !global::ZonderqOS.SecurityContext.IsAuthenticated)
+                return false;
+
+            for (int i = applications.Count - 1; i >= 0; i--)
+            {
+                Application application = applications[i];
+                if (application == null || !application.IsRunning || application.Window == null)
+                    continue;
+                if (!application.Window.ContainsPoint(mouseX, mouseY))
+                    continue;
+
+                try
+                {
+                    application.HandleScroll(mouseX, mouseY, delta);
+                }
+                catch (System.Exception ex)
+                {
+                    HandleApplicationFault(application, "Scroll", ex);
+                }
+                return true;
+            }
+            return false;
+        }
+
         public void HandleMouse(int mouseX, int mouseY, bool isClicked, bool wasClicked)
         {
             HandleMouse(mouseX, mouseY, isClicked, wasClicked, false, false);

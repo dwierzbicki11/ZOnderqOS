@@ -19,6 +19,14 @@ namespace ZonderqOS.GUI.Apps
 
         public virtual void HandleKeyboard(KeyEvent key) { }
 
+        /// <summary>
+        /// Mouse wheel / touchpad scroll over this window. <paramref name="delta"/> is in
+        /// 1/120 notch units (<see cref="ZonderqOS.GUI.ScrollInput.UnitsPerNotch"/> = one
+        /// wheel click), positive scrolls down. Delivered to the window under the
+        /// pointer, not only the focused one. Default: ignored.
+        /// </summary>
+        public virtual void HandleScroll(int mouseX, int mouseY, int delta) { }
+
         public virtual void HandleMouse(int mouseX, int mouseY, bool isClicked, bool wasClicked)
         {
             Window?.HandleMouse(mouseX, mouseY, isClicked, wasClicked);

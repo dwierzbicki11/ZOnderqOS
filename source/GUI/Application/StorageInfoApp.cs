@@ -165,6 +165,11 @@ namespace ZonderqOS.GUI.Apps
             }
         }
 
+        protected override void OnScroll(int steps)
+        {
+            offset = System.Math.Max(0, System.Math.Min(System.Math.Max(0, itemCount - 6), offset + steps));
+        }
+
         protected override void OnKeyboard(KeyEvent key)
         {
             if (key.Key == ConsoleKeyEx.RightArrow)

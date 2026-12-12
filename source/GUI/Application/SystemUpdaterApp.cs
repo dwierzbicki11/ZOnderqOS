@@ -149,6 +149,20 @@ namespace ZonderqOS.GUI.Apps
             }
         }
 
+        // History tab: the wheel scrolls back through older entries (6 are visible).
+        private int historyScrollBack;
+        private int historyWheelRemainder;
+
+        public override void HandleScroll(int mouseX, int mouseY, int delta)
+        {
+            if (activeTab != 3)
+                return;
+            int steps = ZonderqOS.GUI.ScrollInput.ToSteps(delta, 3, ref historyWheelRemainder);
+            int maxBack = Math.Max(0, cachedHistory.Count - 6);
+            // Wheel down moves toward the newest entries.
+            historyScrollBack = Math.Max(0, Math.Min(maxBack, historyScrollBack - steps));
+        }
+
         public override void HandleMouse(int mouseX, int mouseY, bool leftClicked, bool leftWasClicked,
             bool rightClicked, bool rightWasClicked)
         {
@@ -775,8 +789,9 @@ namespace ZonderqOS.GUI.Apps
                 else
                 {
                     int lineY = y + 50;
-                    int start = Math.Max(0, history.Count - 6);
-                    for (int i = start; i < history.Count; i++)
+                    int back = Math.Min(historyScrollBack, Math.Max(0, history.Count - 6));
+                    int start = Math.Max(0, history.Count - 6 - back);
+                    for (int i = start; i < history.Count && i < start + 6; i++)
                     {
                         Color lineCol = history[i].Contains("ROLLBACK") ? GoldColor : TextColor;
                         SmallTextRenderer.Draw(canvas, history[i], x + 16, lineY, lineCol);

@@ -537,6 +537,17 @@ namespace ZonderqOS.GUI
             return false;
         }
 
+        /// <summary>Scrolls the scrollback by whole lines (positive = toward newer output).</summary>
+        public void ScrollLines(int lines)
+        {
+            if (lines == 0 || !Visible)
+                return;
+            UpdateScrollBar();
+            scrollOffset = Math.Max(0, Math.Min(GetMaxScroll(), scrollOffset + lines));
+            userScrolled = scrollOffset < GetMaxScroll();
+            UpdateScrollBar();
+        }
+
         public void HandleKey(KeyEvent key)
         {
             if (!IsFocused || !Visible)

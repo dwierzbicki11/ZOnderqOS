@@ -211,6 +211,18 @@ namespace ZonderqOS.GUI.Apps
                 scrollY = cursorY - visible + 1;
         }
 
+        private int wheelRemainder;
+
+        public override void HandleScroll(int mouseX, int mouseY, int delta)
+        {
+            int steps = ZonderqOS.GUI.ScrollInput.ToSteps(delta, 3, ref wheelRemainder);
+            if (steps == 0)
+                return;
+            int visible = Math.Max(1, (Window.Height - 105) / 32);
+            int maxScroll = Math.Max(0, lines.Count - visible);
+            scrollY = Math.Max(0, Math.Min(maxScroll, scrollY + steps));
+        }
+
         private bool CanGrowDocument()
         {
             if (documentCharacters < MaxDocumentCharacters)
