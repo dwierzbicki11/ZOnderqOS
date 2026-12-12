@@ -183,7 +183,25 @@ namespace ZonderqOS.GUI.Apps
                     Application application = applications[last];
                     applications.RemoveAt(last);
                     if (application != null && application.IsRunning)
-                        application.Close();
+                    {
+                        try
+                        {
+                            application.Close();
+                        }
+                        catch (System.Exception closeError)
+                        {
+                            // A faulty app must not prevent the remaining
+                            // session-owned applications from being released.
+                            try
+                            {
+                                System.Console.WriteLine(
+                                    "[GUI] Application cleanup warning: " + closeError.Message);
+                            }
+                            catch
+                            {
+                            }
+                        }
+                    }
                 }
             }
             finally
