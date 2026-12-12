@@ -43,6 +43,7 @@
     <Compile Include="../../source/Storage/DualBootManager.cs" Link="DualBootManager.cs" />
     <Compile Include="../../source/Storage/PartitionManagerEngine.cs" Link="PartitionManagerEngine.cs" />
     <Compile Include="../../source/Storage/DiskFormattingEngine.cs" Link="DiskFormattingEngine.cs" />
+    <Compile Include="../../source/Core/Updates/LimineConfigText.cs" Link="LimineConfigText.cs" />
     <Compile Include="../../source/Storage/SystemInstallerEngine.cs" Link="SystemInstallerEngine.cs" />
     <Compile Include="Program.cs" />
   </ItemGroup>

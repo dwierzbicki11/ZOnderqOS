@@ -19,6 +19,10 @@
     <Compile Include="../../source/Core/Networking/TlsHostnameMatcher.cs" Link="TlsHostnameMatcher.cs" />
     <Compile Include="../../source/Core/Networking/TlsTrustStore.cs" Link="TlsTrustStore.cs" />
     <Compile Include="../../source/Core/Networking/ManagedTlsClient.cs" Link="ManagedTlsClient.cs" />
+    <Compile Include="../../source/Core/Networking/HttpCookieHook.cs" Link="HttpCookieHook.cs" />
+    <Compile Include="../../source/Core/Networking/HttpConnectionPool.cs" Link="HttpConnectionPool.cs" />
+    <Compile Include="../../source/Core/SystemLogger.cs" Link="SystemLogger.cs" />
+    <Compile Include="../../source/Core/Updates/LimineConfigText.cs" Link="LimineConfigText.cs" />
     <Compile Include="../../source/Core/Networking/HttpStreamClient.cs" Link="HttpStreamClient.cs" />
     <Compile Include="../../source/Core/Updates/OtaUpdateClient.cs" Link="OtaUpdateClient.cs" />
     <Compile Include="../../source/Core/Updates/UpdateManifest.cs" Link="UpdateManifest.cs" />

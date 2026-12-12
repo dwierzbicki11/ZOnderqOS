@@ -19,6 +19,7 @@
     <Compile Include="../../source/Core/RunFs.cs" Link="RunFs.cs" />
     <Compile Include="../../source/Core/TmpFs.cs" Link="TmpFs.cs" />
     <Compile Include="../../source/Core/Updates/BootSlotManager.cs" Link="BootSlotManager.cs" />
+    <Compile Include="../../source/Core/Updates/LimineConfigText.cs" Link="LimineConfigText.cs" />
     <Compile Include="../../source/Security/AuthenticationGuard.cs" Link="AuthenticationGuard.cs" />
     <Compile Include="../../source/Security/PasswordPolicy.cs" Link="PasswordPolicy.cs" />
     <Compile Include="../../source/Security/PermissionManager.cs" Link="PermissionManager.cs" />
