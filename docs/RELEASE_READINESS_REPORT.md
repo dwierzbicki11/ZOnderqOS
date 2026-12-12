@@ -8,6 +8,8 @@ Assessment date: 2026-12-12; primary baseline: `origin/main` at `c77ab13a` (Cosm
 
 The original checkout was on `feat/web-browser` and contained untracked user files. Those files were left untouched. Browser security findings apply to that separate, unmerged feature, not to the primary `origin/main` baseline; its corrective change is committed separately on `fix/copilot-web-form-security`.
 
+Both branches have been pushed. No pull requests have been opened yet: the available GitHub integration is read-only and the `gh` CLI is unavailable. The push output supplied PR-creation links.
+
 ## Confirmed findings and fixes
 
 | Finding | Status | Change |
@@ -57,7 +59,8 @@ Separate browser-security branch:
 | x64 ISO build via `zbuild` on the browser-security branch | **Passed**; produced a 31 MiB ISO and 27 MiB ELF. ISO SHA-256: `298c96fd4e846af1ca8ef1684186bc24c6993c1aa8dc1b7787a87d80b75fff0e`. |
 | QEMU network-manager GUI test on the browser branch | **1 passed in 50.08 s** (`test_beta_network_qemu.py::test_gui_network_manager_launch`, 1 GiB guest). |
 | Browser QEMU tour at 800×600 | **Not passed**. It captured the login screen rather than demonstrating browser navigation and then raised `SameFileError` while copying its default serial log onto itself. No browser runtime behavior is claimed from this attempt. |
-| Primary-branch x64 build and ARM64 compile gate | **Not run yet**. |
+| Primary-branch x64 build and ARM64 compile gate | **Not run yet**. At the latest resource check, only about 1 GiB was available and load average exceeded 14; the build was deferred to avoid competing with other active workloads. |
+| GitHub Actions for the two pushed branches | **No runs observed** at the time checked. |
 | QEMU A/B update/rollback, long-duration RAM soak, full GUI/browser stress, physical hardware | **Not run in this task**. |
 
 The 148 MiB startup-RAM figure is the user's supplied baseline, not a measurement made during this work. No forced-GC workaround or performance claim was added.
