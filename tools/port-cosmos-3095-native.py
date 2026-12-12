@@ -6,7 +6,8 @@ import argparse
 from pathlib import Path
 import subprocess
 
-TAG = "v3.0.95"
+import os
+TAG = os.environ.get("ZONDERQ_COSMOS_TAG", "v3.0.95")
 BOOT = Path("src/Cosmos.Kernel.Boot.Limine/Limine.cs")
 HAL = Path("src/Cosmos.Kernel.HAL.X64/X64PlatformInitializer.cs")
 MP = Path("src/Cosmos.Kernel.Boot.Limine/LimineMp.cs")

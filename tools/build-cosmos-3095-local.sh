@@ -4,7 +4,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-VERSION="3.0.95"
+VERSION="${ZONDERQ_COSMOS_VERSION:-3.0.95}"
 UPSTREAM="https://github.com/CosmosOS/Cosmos.git"
 STAGE1="${ZONDERQ_3095_NATIVE_STAGE1:-false}"
 STAGE2="${ZONDERQ_3095_NATIVE_STAGE2:-false}"
