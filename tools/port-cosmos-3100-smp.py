@@ -267,6 +267,20 @@ def patch_cpu_local_and_smp_native(root: Path) -> None:
     p = root / CPU_LOCAL
     replace_exact(
         p,
+        """internal static partial class CpuLocal
+{
+#if ARCH_X64""",
+        """internal static partial class CpuLocal
+{
+    internal static Action<uint, byte>? SendIpiToCpuCallback;
+    internal static Action? BroadcastStwIpiCallback;
+    internal static Action? InitializeApHalCallback;
+
+#if ARCH_X64""",
+        "CpuLocal shared callbacks",
+    )
+    replace_exact(
+        p,
         """    internal static uint CurrentCpuId =>
         Volatile.Read(ref s_initialized) == 0 ? 0 : NativeGetCurrentCpuId();
 
@@ -286,10 +300,6 @@ def patch_cpu_local_and_smp_native(root: Path) -> None:
     [LibraryImport("*", EntryPoint = "_native_x64_enable_interrupts_and_halt")]
     [SuppressGCTransition]
     internal static partial void EnableInterruptsAndHalt();
-
-    internal static Action<uint, byte>? SendIpiToCpuCallback;
-    internal static Action? BroadcastStwIpiCallback;
-    internal static Action? InitializeApHalCallback;
 
     internal static uint CurrentCpuId =>
         Volatile.Read(ref s_initialized) == 0 ? 0 : NativeGetCurrentCpuId();
@@ -596,7 +606,9 @@ def patch_local_apic_and_irq_ctrl(root: Path) -> None:
         LocalApic.StartPeriodicTimer(quantumMs);
 
         // Release parked APs into managed execution
+#pragma warning disable COSMOS0001
         Cosmos.Kernel.Core.Scheduler.SchedulerManager.StartManagedAps();
+#pragma warning restore COSMOS0001
     }""",
         "X64PlatformInitializer StartManagedAps",
     )
@@ -1191,7 +1203,8 @@ def patch_scheduler(root: Path) -> None:
 
     replace_exact(
         sm,
-        """    internal static void OnTimerInterrupt(uint cpuId, nuint currentRsp, ulong elapsedNs)""",
+        """    /// <summary>
+    /// Called from timer interrupt handler to process scheduling.""",
         """    internal static uint SelectTargetCpuForNewThread(SchedulerThread? thread)
     {
         if (!s_enabled || s_cpuStates == null || s_cpuCount <= 1)
@@ -1308,7 +1321,8 @@ def patch_scheduler(root: Path) -> None:
         }
     }
 
-    internal static void OnTimerInterrupt(uint cpuId, nuint currentRsp, ulong elapsedNs)""",
+    /// <summary>
+    /// Called from timer interrupt handler to process scheduling.""",
         "SchedulerManager SMP methods",
     )
 
