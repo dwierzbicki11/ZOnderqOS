@@ -182,6 +182,7 @@ internal static class Program
         LayoutTests.Run(Check);
         Robustness();
         CookieTests.Run(Check);
+        UxTests.Run(Check);
         Console.WriteLine(_failures == 0
             ? "WebEngineSmoke: PASS (" + _checks + " checks)"
             : "WebEngineSmoke: FAIL (" + _failures + " of " + _checks + " checks)");

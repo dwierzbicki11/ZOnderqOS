@@ -48,6 +48,13 @@ namespace ZonderqOS.Web
             _index = -1;
         }
 
+        /// <summary>Drops the loaded page of the current entry (a background tab over its budget); it is loaded again when shown.</summary>
+        public void DropCurrentPage()
+        {
+            if (Current != null && Current.Page != null)
+                DropPage(Current.Page);
+        }
+
         /// <summary>Remembers the scroll position of the current entry.</summary>
         public void SaveScroll(int scrollY)
         {
