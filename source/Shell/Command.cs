@@ -59,6 +59,9 @@ namespace ZonderqOS
             Register(new CmdWc()); Register(new CmdWhich());
             Register(new CmdNeofetch()); Register(new CmdMatrix());
             Register(new CmdSysbench()); Register(new CmdInstall()); Register(new CmdDualBoot());
+            Register(new CmdPlatDiag());
+            if (_commandLookup.TryGetValue("platdiag", out ICommand platDiagCmd))
+                _commandLookup["rpi4diag"] = platDiagCmd;
 #if !ZONDERQ_NETWORK_DISABLED
             Register(new CmdNetwork()); Register(new CmdIp()); Register(new CmdIpConfig());
             Register(new CmdPing()); Register(new CmdDns()); Register(new CmdNsLookup());

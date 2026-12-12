@@ -51,6 +51,7 @@ namespace ZonderqOS.SystemCore
             CheckSecurityContext(destination);
             CheckLogger(destination);
             CheckProcesses(destination);
+            ZonderqOS.Platform.PlatformDiagnostics.RunHealthChecks(destination);
 
             int failures = 0;
             for (int i = 0; i < destination.Count; i++)

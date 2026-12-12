@@ -12,3 +12,8 @@ hdmi_mode:1=4
 hdmi_drive:0=2
 hdmi_drive:1=2
 config_hdmi_boost=7
+
+# Enable early UART diagnostics across start4.elf, TF-A, EDK2 UEFI, and ZonderqOS
+# (GPIO 14 TX / GPIO 15 RX at 115200 8N1; PL011 with miniuart-bt or Mini-UART fallback).
+enable_uart=1
+uart_2ndstage=1
