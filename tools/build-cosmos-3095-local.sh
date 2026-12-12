@@ -10,7 +10,8 @@ STAGE1="${ZONDERQ_3095_NATIVE_STAGE1:-false}"
 STAGE2="${ZONDERQ_3095_NATIVE_STAGE2:-false}"
 STAGE3="${ZONDERQ_3095_NATIVE_STAGE3:-false}"
 STAGE4="${ZONDERQ_3095_NATIVE_STAGE4:-false}"
-for flag in STAGE1 STAGE2 STAGE3 STAGE4; do
+SMP3100="${ZONDERQ_3100_SMP:-false}"
+for flag in STAGE1 STAGE2 STAGE3 STAGE4 SMP3100; do
   value="${!flag}"
   [[ "$value" == false || "$value" == true ]] ||
     { echo "[3095-BUILD][ERROR] $flag must be true or false." >&2; exit 2; }
@@ -124,10 +125,19 @@ fi
 # patches from another Cosmos release.
 stamp_value="$tag_sha"
 if [[ "$STAGE4" == true ]]; then
+  git -C "$SOURCE" checkout -q -- src
+  git -C "$SOURCE" clean -fdq -- src
   python3 "$ROOT/tools/port-cosmos-3095-stage4.py" "$SOURCE" --apply
-  overlay_hash="$(sha256sum "$ROOT/tools/port-cosmos-3095-native.py" "$ROOT/tools/port-cosmos-3095-stage1.py" "$ROOT/tools/port-cosmos-3095-stage2.py" "$ROOT/tools/port-cosmos-3095-stage3.py" "$ROOT/tools/port-cosmos-3095-stage4.py" | sha256sum | cut -d' ' -f1)"
-  stamp_value="$tag_sha:smp3095-native-stage4:$overlay_hash"
-  echo "[SMP3095-STAGE4] Native AP bootstrap + park; managed AP execution remains off."
+  if [[ "$SMP3100" == true ]]; then
+    python3 "$ROOT/tools/port-cosmos-3100-smp.py" "$SOURCE" --apply
+    overlay_hash="$(sha256sum "$ROOT/tools/port-cosmos-3095-native.py" "$ROOT/tools/port-cosmos-3095-stage1.py" "$ROOT/tools/port-cosmos-3095-stage2.py" "$ROOT/tools/port-cosmos-3095-stage3.py" "$ROOT/tools/port-cosmos-3095-stage4.py" "$ROOT/tools/port-cosmos-3100-smp.py" | sha256sum | cut -d' ' -f1)"
+    stamp_value="$tag_sha:smp3100-managed:$overlay_hash"
+    echo "[SMP3100] Full managed SMP + GC STW overlay applied."
+  else
+    overlay_hash="$(sha256sum "$ROOT/tools/port-cosmos-3095-native.py" "$ROOT/tools/port-cosmos-3095-stage1.py" "$ROOT/tools/port-cosmos-3095-stage2.py" "$ROOT/tools/port-cosmos-3095-stage3.py" "$ROOT/tools/port-cosmos-3095-stage4.py" | sha256sum | cut -d' ' -f1)"
+    stamp_value="$tag_sha:smp3095-native-stage4:$overlay_hash"
+    echo "[SMP3095-STAGE4] Native AP bootstrap + park; managed AP execution remains off."
+  fi
 elif [[ "$STAGE3" == true ]]; then
   python3 "$ROOT/tools/port-cosmos-3095-stage3.py" "$SOURCE" --apply
   overlay_hash="$(sha256sum "$ROOT/tools/port-cosmos-3095-native.py" "$ROOT/tools/port-cosmos-3095-stage1.py" "$ROOT/tools/port-cosmos-3095-stage2.py" "$ROOT/tools/port-cosmos-3095-stage3.py" | sha256sum | cut -d' ' -f1)"

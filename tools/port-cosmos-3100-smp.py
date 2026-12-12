@@ -1,0 +1,1379 @@
+#!/usr/bin/env python3
+"""Apply full SMP/SMT managed execution overlay on top of Cosmos v3.0.100 Stage 4."""
+from __future__ import annotations
+
+import argparse
+from pathlib import Path
+import sys
+
+INTERRUPTS_S = Path("src/Cosmos.Kernel.Native.X64/CPU/Interrupts.s")
+CPU_LOCAL = Path("src/Cosmos.Kernel.Core/CPU/CpuLocal.cs")
+SMP_NATIVE = Path("src/Cosmos.Kernel.Core/Bridge/Export/SmpNative.cs")
+LOCAL_APIC = Path("src/Cosmos.Kernel.Core.X64/Cpu/LocalApic.cs")
+X64_IRQ_CTRL = Path("src/Cosmos.Kernel.Core.X64/Cpu/X64InterruptController.cs")
+X64_HAL_INIT = Path("src/Cosmos.Kernel.HAL.X64/X64PlatformInitializer.cs")
+PER_CPU_STATE = Path("src/Cosmos.Kernel.Core/Scheduler/PerCpuState.cs")
+SCHEDULER_MGR = Path("src/Cosmos.Kernel.Core/Scheduler/SchedulerManager.cs")
+LIB_SYS_NATIVE = Path("src/Cosmos.Kernel.Core/Bridge/Interop/libSystemNative.cs")
+KERNEL_THREAD = Path("src/Cosmos.Kernel.Core/Scheduler/KernelThread.cs")
+GC_MAIN = Path("src/Cosmos.Kernel.Core/Memory/GarbageCollector/GarbageCollector.cs")
+GC_MARK = Path("src/Cosmos.Kernel.Core/Memory/GarbageCollector/GarbageCollector.Mark.cs")
+GC_FINALIZER = Path("src/Cosmos.Kernel.Core/Memory/GarbageCollector/GarbageCollector.Finalizer.cs")
+GC_HANDLE_MGR = Path("src/Cosmos.Kernel.Core/Memory/GarbageCollector/GCHandleManager.cs")
+SPIN_LOCK = Path("src/Cosmos.Kernel.Core/Scheduler/SpinLock.cs")
+LIMINE_MP = Path("src/Cosmos.Kernel.Boot.Limine/LimineMp.cs")
+
+
+def replace_exact(path: Path, old: str, new: str, label: str) -> None:
+    text = path.read_text(encoding="utf-8")
+    if new in text:
+        return
+    count = text.count(old)
+    if count != 1:
+        raise SystemExit(f"[SMP3100][ERROR] {path}: anchor '{label}' matched {count} times (expected 1)")
+    path.write_text(text.replace(old, new, 1), encoding="utf-8")
+
+
+def patch_interrupts_s(root: Path) -> None:
+    p = root / INTERRUPTS_S
+    # 1. Zero GS slot in _native_x64_init_percpu and keep cpuId at gs:[0]
+    replace_exact(
+        p,
+        """    lea r8, [rip + _smp3095_cpu_slots]
+    mov eax, edi
+    shl rax, 6
+    add r8, rax
+    mov qword ptr [r8], rdi""",
+        """    lea r8, [rip + _smp3095_cpu_slots]
+    mov eax, edi
+    shl rax, 6
+    add r8, rax
+    mov qword ptr [r8], rdi
+    xor eax, eax
+    mov qword ptr [r8 + 8], rax
+    mov qword ptr [r8 + 16], rax
+    mov qword ptr [r8 + 24], rax
+    mov qword ptr [r8 + 32], rax
+    mov qword ptr [r8 + 40], rax""",
+        "init_percpu zero slot",
+    )
+
+    # 2. Replace _native_x64_smp3095_park_ap to support releasing into __managed__ap_main
+    replace_exact(
+        p,
+        """.Lsmp3095_park_native:
+    cli
+    hlt
+    jmp .Lsmp3095_park_native""",
+        """.Lsmp3095_park_native:
+    cmp dword ptr [rip + _smp_managed_release], 0
+    jne .Lsmp3100_enter_managed
+    pause
+    jmp .Lsmp3095_park_native
+
+.Lsmp3100_enter_managed:
+    // Load BSP GDT and IDT while preserving IA32_GS_BASE (never write GS selector).
+    lgdt [rip + _smp_bsp_gdtr]
+    lidt [rip + _smp_bsp_idtr]
+    mov rax, qword ptr [rip + _smp_bsp_cr0]
+    mov cr0, rax
+    mov rax, qword ptr [rip + _smp_bsp_cr4]
+    mov cr4, rax
+    mov ax, word ptr [rip + _smp_bsp_ds]
+    mov ds, ax
+    mov es, ax
+    mov ss, ax
+    // Far return to reload CS to BSP code selector
+    movzx rax, word ptr [rip + _smp_bsp_cs]
+    push rax
+    lea rax, [rip + .Lsmp3100_cs_reloaded]
+    push rax
+    retfq
+.Lsmp3100_cs_reloaded:
+    mov edi, dword ptr gs:[0]
+    call __managed__ap_main
+.Lsmp3100_ap_unexpected_return:
+    cli
+    hlt
+    jmp .Lsmp3100_ap_unexpected_return""",
+        "park_ap managed release",
+    )
+
+    # 3. Replace global context-switch/error-code storage with per-CPU GS slots (gs:[16..40])
+    replace_exact(
+        p,
+        """.global _native_set_context_switch_sp
+_native_set_context_switch_sp:
+    mov [rip + _context_switch_target_rsp], rdi
+    ret
+
+// nuint _native_get_context_switch_sp()
+// Gets the current context switch target SP (for debugging)
+.global _native_get_context_switch_sp
+_native_get_context_switch_sp:
+    mov rax, [rip + _context_switch_target_rsp]
+    ret
+
+// nuint _native_get_sp()
+// Gets the current SP value
+.global _native_get_sp
+_native_get_sp:
+    mov rax, rsp
+    ret
+
+// uint64_t _native_x64_get_last_error_code()
+// Returns the error code stashed by the most recent error-code exception
+// stub (vectors 8, 10-14, 17, 21, 29, 30). Only meaningful while handling
+// that exception; a nested error-code exception overwrites it.
+.global _native_x64_get_last_error_code
+_native_x64_get_last_error_code:
+    mov rax, [rip + _irq_last_error_code]
+    ret
+
+// void _native_set_context_switch_new_thread(int isNew)
+// Sets whether the target thread is NEW (1) or RESUMED (0)
+// rdi = isNew flag
+.global _native_set_context_switch_new_thread
+_native_set_context_switch_new_thread:
+    mov [rip + _context_switch_is_new_thread], rdi
+    ret""",
+        """.global _native_set_context_switch_sp
+_native_set_context_switch_sp:
+    mov gs:[16], rdi
+    ret
+
+.global _native_get_context_switch_sp
+_native_get_context_switch_sp:
+    mov rax, gs:[16]
+    ret
+
+.global _native_get_sp
+_native_get_sp:
+    mov rax, rsp
+    ret
+
+.global _native_x64_get_last_error_code
+_native_x64_get_last_error_code:
+    mov rax, gs:[40]
+    ret
+
+.global _native_set_context_switch_new_thread
+_native_set_context_switch_new_thread:
+    mov gs:[24], rdi
+    ret
+
+.global _native_x64_capture_bsp_tables
+_native_x64_capture_bsp_tables:
+    sgdt [rip + _smp_bsp_gdtr]
+    sidt [rip + _smp_bsp_idtr]
+    mov ax, cs
+    mov word ptr [rip + _smp_bsp_cs], ax
+    mov ax, ds
+    mov word ptr [rip + _smp_bsp_ds], ax
+    mov rax, cr0
+    mov qword ptr [rip + _smp_bsp_cr0], rax
+    mov rax, cr4
+    mov qword ptr [rip + _smp_bsp_cr4], rax
+    ret
+
+.global _native_x64_release_managed_aps
+_native_x64_release_managed_aps:
+    mfence
+    mov dword ptr [rip + _smp_managed_release], 1
+    mfence
+    ret
+
+.global _native_x64_mark_managed_online
+_native_x64_mark_managed_online:
+    mov qword ptr gs:[8], 2
+    ret
+
+.global _native_x64_enable_interrupts_and_halt
+_native_x64_enable_interrupts_and_halt:
+    sti
+    hlt
+    ret""",
+        "per-cpu gs helpers",
+    )
+
+    # 4. Add BSP table storage in .bss
+    replace_exact(
+        p,
+        """_irq_last_error_code: .zero 8""",
+        """_irq_last_error_code: .zero 8
+.balign 16
+_smp_bsp_gdtr: .zero 16
+_smp_bsp_idtr: .zero 16
+_smp_bsp_cr0: .zero 8
+_smp_bsp_cr4: .zero 8
+_smp_bsp_cs: .zero 2
+_smp_bsp_ds: .zero 2
+_smp_managed_release: .zero 4""",
+        "bss bsp tables",
+    )
+
+    # 5. Update IRQ_STUB error code + context switch to use gs:[40], gs:[16], gs:[24], gs:[32]
+    replace_exact(
+        p,
+        """    pop qword ptr [rip + _irq_last_error_code]""",
+        """    pop qword ptr gs:[40]""",
+        "irq_stub error code gs",
+    )
+    replace_exact(
+        p,
+        """    // === CHECK FOR CONTEXT SWITCH ===
+    mov rax, [rip + _context_switch_target_rsp]
+    test rax, rax
+    jz .Lrestore\\n
+
+    // Switch to new context - clear flags and switch stack
+    xor rcx, rcx
+    mov [rip + _context_switch_target_rsp], rcx
+
+    // Save the is_new_thread flag before clearing (we need it after restore)
+    mov rdx, [rip + _context_switch_is_new_thread]
+    mov [rip + _context_switch_is_new_thread], rcx""",
+        """    // === CHECK FOR CONTEXT SWITCH ===
+    mov rax, gs:[16]
+    test rax, rax
+    jz .Lrestore\\n
+
+    // Switch to new context - clear flags and switch stack
+    xor rcx, rcx
+    mov gs:[16], rcx
+
+    // Save the is_new_thread flag before clearing (we need it after restore)
+    mov rdx, gs:[24]
+    mov gs:[24], rcx""",
+        "irq_stub context switch gs",
+    )
+    replace_exact(
+        p,
+        """    mov rax, [rsp + 256 + 120 + 24]  // Read TempRcx (is_new_thread flag)
+    mov [rip + _temp_is_new_thread], rax  // Save it in a global variable""",
+        """    mov rax, [rsp + 256 + 120 + 24]  // Read TempRcx (is_new_thread flag)
+    mov gs:[32], rax  // Save it in per-CPU GS slot""",
+        "irq_stub temp_is_new_thread gs write",
+    )
+    replace_exact(
+        p,
+        """    cmp qword ptr [rip + _temp_is_new_thread], 0""",
+        """    cmp qword ptr gs:[32], 0""",
+        "irq_stub temp_is_new_thread gs cmp",
+    )
+
+
+def patch_cpu_local_and_smp_native(root: Path) -> None:
+    p = root / CPU_LOCAL
+    replace_exact(
+        p,
+        """    internal static uint CurrentCpuId =>
+        Volatile.Read(ref s_initialized) == 0 ? 0 : NativeGetCurrentCpuId();
+
+    internal static bool IsBspGsInitialized =>""",
+        """    [LibraryImport("*", EntryPoint = "_native_x64_capture_bsp_tables")]
+    [SuppressGCTransition]
+    internal static partial void CaptureBspTables();
+
+    [LibraryImport("*", EntryPoint = "_native_x64_release_managed_aps")]
+    [SuppressGCTransition]
+    internal static partial void ReleaseManagedAps();
+
+    [LibraryImport("*", EntryPoint = "_native_x64_mark_managed_online")]
+    [SuppressGCTransition]
+    internal static partial void MarkManagedOnline();
+
+    [LibraryImport("*", EntryPoint = "_native_x64_enable_interrupts_and_halt")]
+    [SuppressGCTransition]
+    internal static partial void EnableInterruptsAndHalt();
+
+    internal static uint CurrentCpuId =>
+        Volatile.Read(ref s_initialized) == 0 ? 0 : NativeGetCurrentCpuId();
+
+    internal static bool IsBspGsInitialized =>""",
+        "CpuLocal native imports",
+    )
+    replace_exact(
+        p,
+        """#else
+    internal static bool InitializeBsp() => true;""",
+        """#else
+    internal static void CaptureBspTables() { }
+    internal static void ReleaseManagedAps() { }
+    internal static void MarkManagedOnline() { }
+    internal static void EnableInterruptsAndHalt() => InternalCpu.Halt();
+    internal static bool InitializeBsp() => true;""",
+        "CpuLocal non-x64 stubs",
+    )
+
+    smp_path = root / SMP_NATIVE
+    smp_path.parent.mkdir(parents=True, exist_ok=True)
+    smp_path.write_text(
+        """using System.Runtime.InteropServices;
+using Cosmos.Kernel.Core.Scheduler;
+
+namespace Cosmos.Kernel.Core.Bridge.Export;
+
+internal static unsafe class SmpNative
+{
+    [UnmanagedCallersOnly(EntryPoint = "__managed__ap_main")]
+    public static void ApMain(uint cpuId)
+    {
+        SchedulerManager.ApManagedMain(cpuId);
+    }
+}
+""",
+        encoding="utf-8",
+    )
+
+
+def patch_limine_mp(root: Path) -> None:
+    p = root / LIMINE_MP
+    text = p.read_text(encoding="utf-8")
+    if "TryGetLapicIdForLogicalCpu" in text:
+        return
+    replace_exact(
+        p,
+        """    public const ulong MaxXApicCpuCount = 256;""",
+        """    public const ulong MaxXApicCpuCount = 256;
+    private static readonly uint[] s_logicalToLapic = new uint[MaxXApicCpuCount];
+    private static ulong s_denseCpuCount;
+
+    public static bool TryGetLapicIdForLogicalCpu(uint logicalId, out uint lapicId)
+    {
+        lapicId = 0;
+        if (logicalId >= (uint)s_denseCpuCount || logicalId >= MaxXApicCpuCount)
+        {
+            return false;
+        }
+        lapicId = s_logicalToLapic[logicalId];
+        return true;
+    }""",
+        "LimineMp TryGetLapicIdForLogicalCpu",
+    )
+    replace_exact(
+        p,
+        """        for (ulong i = 0; i < count; i++)
+        {
+            LimineMpInfoX64* desc = response->Cpus[i];
+            desc->ExtraArgument = desc->LapicId == bspLapicId ? 0 : nextId++;
+        }
+
+        if (nextId != count)
+        {
+            return false;
+        }
+
+        cpuCount = count;""",
+        """        for (ulong i = 0; i < count; i++)
+        {
+            LimineMpInfoX64* desc = response->Cpus[i];
+            ulong logicalId = desc->LapicId == bspLapicId ? 0 : nextId++;
+            desc->ExtraArgument = logicalId;
+            if (logicalId < MaxXApicCpuCount)
+            {
+                s_logicalToLapic[logicalId] = desc->LapicId;
+            }
+        }
+
+        if (nextId != count)
+        {
+            return false;
+        }
+
+        s_denseCpuCount = count;
+        cpuCount = count;""",
+        "LimineMp record s_logicalToLapic",
+    )
+
+
+def patch_local_apic_and_irq_ctrl(root: Path) -> None:
+    p = root / LOCAL_APIC
+    replace_exact(
+        p,
+        """    public const byte TIMER_VECTOR = 0xEF;        // Timer interrupt vector (239) - separate from IRQ remapping range""",
+        """    public const byte TIMER_VECTOR = 0xEF;        // Timer interrupt vector (239) - separate from IRQ remapping range
+    public const byte IPI_RESCHEDULE_VECTOR = 0xF0;
+    public const byte IPI_GC_STW_VECTOR = 0xF1;
+    public const byte IPI_PANIC_VECTOR = 0xF2;""",
+        "LocalApic IPI vectors",
+    )
+    replace_exact(
+        p,
+        """    public static void SendSelfIpi(byte vector)
+    {
+        if (s_initialized)
+        {
+            Write(LAPIC_ICR_LOW, vector | ICR_DEST_SHORTHAND_SELF);
+        }
+    }""",
+        """    private static void WaitForIcrIdle()
+    {
+        while ((Read(LAPIC_ICR_LOW) & (1u << 12)) != 0)
+        {
+            Thread.SpinWait(1);
+        }
+    }
+
+    public static void SendSelfIpi(byte vector)
+    {
+        if (s_initialized)
+        {
+            WaitForIcrIdle();
+            Write(LAPIC_ICR_LOW, vector | ICR_DEST_SHORTHAND_SELF);
+        }
+    }
+
+    public static void SendIpi(uint targetApicId, byte vector)
+    {
+        if (!s_initialized)
+        {
+            return;
+        }
+        using (InternalCpu.DisableInterruptsScope())
+        {
+            WaitForIcrIdle();
+            Write(LAPIC_ICR_HIGH, (targetApicId & 0xFFu) << APIC_ID_SHIFT);
+            Write(LAPIC_ICR_LOW, vector);
+        }
+    }
+
+    public static void BroadcastIpiExceptSelf(byte vector)
+    {
+        if (!s_initialized)
+        {
+            return;
+        }
+        using (InternalCpu.DisableInterruptsScope())
+        {
+            WaitForIcrIdle();
+            // Destination shorthand 11b = All Excluding Self
+            Write(LAPIC_ICR_LOW, (0b11u << 18) | vector);
+        }
+    }
+
+    public static void InitializeAp()
+    {
+        if (!s_initialized)
+        {
+            return;
+        }
+        Write(LAPIC_ESR, 0);
+        Write(LAPIC_ESR, 0);
+        Write(LAPIC_SVR, SVR_ENABLE | SPURIOUS_VECTOR);
+        Write(LAPIC_TPR, 0);
+        if (s_timerCalibrated && s_timerIntervalMs != 0)
+        {
+            Write(LAPIC_TIMER_DIVIDE, TIMER_DIVIDE_BY_16);
+            Write(LAPIC_TIMER_LVT, TIMER_PERIODIC | TIMER_VECTOR);
+            Write(LAPIC_TIMER_INIT, s_ticksPerMs * s_timerIntervalMs);
+        }
+    }""",
+        "LocalApic SendIpi/InitializeAp",
+    )
+    replace_exact(
+        p,
+        """        s_timerTickCount++;
+
+        // Get current CPU ID from APIC
+        uint cpuId = (uint)GetId();""",
+        """        uint tick = Interlocked.Increment(ref s_timerTickCount);
+
+        // Use dense logical CPU ID from GS, never physical APIC ID
+        uint cpuId = CpuLocal.CurrentCpuId;""",
+        "LocalApic HandleTimerInterrupt cpuId",
+    )
+    replace_exact(
+        p,
+        """        if (s_timerTickCount <= TimerLogInitialTicks || s_timerTickCount % TimerLogPeriodTicks == 0)
+        {
+            Serial.Write("[LAPIC] Timer tick ", s_timerTickCount, " RSP=");""",
+        """        if (tick <= TimerLogInitialTicks || tick % TimerLogPeriodTicks == 0)
+        {
+            Serial.Write("[LAPIC] Timer tick ", tick, " RSP=");""",
+        "LocalApic timer tick var",
+    )
+
+    ic = root / X64_IRQ_CTRL
+    replace_exact(
+        ic,
+        """        // A handler, though it does nothing, is what takes the vector down
+        // Dispatch's hardware-IRQ path: the EOI, then the pending reschedule.
+        InterruptManager.SetHandler(RescheduleVector, HandleReschedule);
+    }""",
+        """        // A handler, though it does nothing, is what takes the vector down
+        // Dispatch's hardware-IRQ path: the EOI, then the pending reschedule.
+        InterruptManager.SetHandler(RescheduleVector, HandleReschedule);
+        InterruptManager.SetHandler(LocalApic.IPI_GC_STW_VECTOR, HandleGcStwIpi);
+        InterruptManager.SetHandler(LocalApic.IPI_PANIC_VECTOR, HandlePanicIpi);
+    }
+
+    private static unsafe void HandleGcStwIpi(ref IRQContext ctx)
+    {
+        uint cpuId = CpuLocal.CurrentCpuId;
+        nuint currentRsp = (nuint)Unsafe.AsPointer(ref ctx) - XmmSaveAreaSizeBytes;
+        LocalApic.SendEOI();
+        Cosmos.Kernel.Core.Memory.GarbageCollector.GarbageCollector.OnStwIpi(cpuId, currentRsp);
+    }
+
+    private static void HandlePanicIpi(ref IRQContext ctx)
+    {
+        LocalApic.SendEOI();
+        while (true)
+        {
+            InternalCpu.DisableInterrupts();
+            InternalCpu.Halt();
+        }
+    }""",
+        "X64InterruptController IPI handlers",
+    )
+    replace_exact(
+        ic,
+        """                        SchedulerManager.ReschedulePendingFromIrq(LocalApic.GetId(), currentRsp);""",
+        """                        SchedulerManager.ReschedulePendingFromIrq(CpuLocal.CurrentCpuId, currentRsp);""",
+        "X64InterruptController ReschedulePendingFromIrq cpuId",
+    )
+
+    hal = root / X64_HAL_INIT
+    replace_exact(
+        hal,
+        """        // Start LAPIC timer for preemptive scheduling
+        Serial.WriteString("[X64HAL] Starting LAPIC timer for scheduling...\\n");
+        LocalApic.StartPeriodicTimer(quantumMs);
+    }""",
+        """        // Start LAPIC timer for preemptive scheduling
+        Serial.WriteString("[X64HAL] Starting LAPIC timer for scheduling...\\n");
+        LocalApic.StartPeriodicTimer(quantumMs);
+
+        // Release parked APs into managed execution
+        Cosmos.Kernel.Core.Scheduler.SchedulerManager.StartManagedAps();
+    }""",
+        "X64PlatformInitializer StartManagedAps",
+    )
+
+
+def patch_spinlock(root: Path) -> None:
+    p = root / SPIN_LOCK
+    replace_exact(
+        p,
+        """        while (Interlocked.CompareExchange(ref _locked, 1, 0) != 0)
+        {
+            // Spin until lock is acquired
+        }""",
+        """        while (Interlocked.CompareExchange(ref _locked, 1, 0) != 0)
+        {
+            System.Threading.Thread.SpinWait(1);
+        }""",
+        "SpinLock PAUSE",
+    )
+
+
+def patch_gc(root: Path) -> None:
+    # 1. GarbageCollector.cs: add STW state, heap lock, safe Collect & AllocObjectSlow
+    p = root / GC_MAIN
+    replace_exact(
+        p,
+        """    private static bool s_initialized = false;""",
+        """    private static bool s_initialized = false;
+    private static Cosmos.Kernel.Core.Scheduler.SpinLock s_gcLock;
+    private static Cosmos.Kernel.Core.Scheduler.SpinLock s_heapLock;
+    private static volatile int s_stwRequested;
+    private static volatile int s_stwRelease;
+    private static int s_stwParkedCount;
+    private static readonly nuint[] s_stwSavedRsp = new nuint[256];
+
+    internal static void OnStwIpi(uint cpuId, nuint currentRsp)
+    {
+        if (cpuId < (uint)s_stwSavedRsp.Length)
+        {
+            s_stwSavedRsp[cpuId] = currentRsp;
+        }
+        Thread.MemoryBarrier();
+        Interlocked.Increment(ref s_stwParkedCount);
+        while (Volatile.Read(ref s_stwRelease) == 0)
+        {
+            Thread.SpinWait(1);
+        }
+        if (cpuId < (uint)s_stwSavedRsp.Length)
+        {
+            s_stwSavedRsp[cpuId] = 0;
+        }
+        Interlocked.Decrement(ref s_stwParkedCount);
+    }
+
+    private static ulong AcquireHeapLockIrqSafe()
+    {
+        while (true)
+        {
+            if (Volatile.Read(ref s_stwRequested) != 0)
+            {
+                if (!InternalCpu.InterruptsEnabled)
+                {
+                    // Caller had interrupts masked so IPI cannot reach us; park inline if needed.
+                    Thread.SpinWait(1);
+                }
+                else
+                {
+                    Thread.SpinWait(1);
+                }
+                continue;
+            }
+            ulong savedFlags = Cosmos.Kernel.Core.Bridge.CpuNative.SaveIrqAndDisable();
+            if (Volatile.Read(ref s_stwRequested) == 0 && s_heapLock.TryAcquire())
+            {
+                return savedFlags;
+            }
+            Cosmos.Kernel.Core.Bridge.CpuNative.RestoreIrq(savedFlags);
+            Thread.SpinWait(1);
+        }
+    }
+
+    private static void ReleaseHeapLockIrqSafe(ulong savedFlags)
+    {
+        s_heapLock.Release();
+        Cosmos.Kernel.Core.Bridge.CpuNative.RestoreIrq(savedFlags);
+    }""",
+        "GC STW fields",
+    )
+
+    replace_exact(
+        p,
+        """        // TODO: Add compilation option to disable metric collection
+        int freedCount;
+        using (InternalCpu.DisableInterruptsScope())
+        {""",
+        """        // Serialize GC across CPUs while keeping interrupts enabled so STW IPI can reach waiters.
+        while (!s_gcLock.TryAcquire())
+        {
+            Thread.SpinWait(1);
+        }
+
+        int expectedAps = 0;
+        if (CosmosFeatures.SchedulerEnabled && SchedulerManager.IsRunning)
+        {
+            expectedAps = SchedulerManager.ManagedApCount;
+        }
+
+        if (expectedAps > 0)
+        {
+            Volatile.Write(ref s_stwRelease, 0);
+            Volatile.Write(ref s_stwRequested, 1);
+            Thread.MemoryBarrier();
+#if ARCH_X64
+            Cosmos.Kernel.Core.X64.Cpu.LocalApic.BroadcastIpiExceptSelf(
+                Cosmos.Kernel.Core.X64.Cpu.LocalApic.IPI_GC_STW_VECTOR);
+#endif
+            while (Volatile.Read(ref s_stwParkedCount) < expectedAps)
+            {
+                Thread.SpinWait(1);
+            }
+        }
+
+        // TODO: Add compilation option to disable metric collection
+        int freedCount;
+        ulong gcFlags = Cosmos.Kernel.Core.Bridge.CpuNative.SaveIrqAndDisable();
+        s_heapLock.Acquire();
+        try
+        {""",
+        "GC Collect STW enter",
+    )
+
+    replace_exact(
+        p,
+        """            s_lastGCIntervalTicks = interval;
+            s_lastGCEndTick = gcEnd;
+        }
+
+        // Outside the masked section; left to the next allocation when the caller masked
+        // interrupts itself (the allocator does)
+        SignalPendingFinalizers();""",
+        """            s_lastGCIntervalTicks = interval;
+            s_lastGCEndTick = gcEnd;
+        }
+        finally
+        {
+            s_heapLock.Release();
+            Cosmos.Kernel.Core.Bridge.CpuNative.RestoreIrq(gcFlags);
+            if (expectedAps > 0)
+            {
+                Volatile.Write(ref s_stwRelease, 1);
+                Thread.MemoryBarrier();
+                while (Volatile.Read(ref s_stwParkedCount) > 0)
+                {
+                    Thread.SpinWait(1);
+                }
+                Volatile.Write(ref s_stwRequested, 0);
+                Volatile.Write(ref s_stwRelease, 0);
+            }
+            s_gcLock.Release();
+        }
+
+        // Outside the masked section; left to the next allocation when the caller masked
+        // interrupts itself (the allocator does)
+        SignalPendingFinalizers();""",
+        "GC Collect STW exit",
+    )
+
+    # Split fast path and slow path in AllocObject so slow path / Collect() does NOT hold DisableInterruptsScope
+    replace_exact(
+        p,
+        """        using (InternalCpu.DisableInterruptsScope())
+        {
+            GCObject* result = AllocObjectCore(size, flags);
+            if (result != null)
+            {
+                result->MethodTable = pMT;
+                if (pMT->HasComponentSize)
+                {
+                    result->Length = length;
+                }
+
+                RegisterNewObject(result, flags);
+            }
+
+            return result;
+        }""",
+        """        GCObject* result = AllocObjectFastOrSlow(size, flags, pMT, length);
+        return result;""",
+        "AllocObject split fast/slow",
+    )
+
+    replace_exact(
+        p,
+        """    private static GCObject* AllocObjectCore(nint size, GC_ALLOC_FLAGS flags)
+    {
+        // Pinned objects bypass TLABs
+        if ((flags & GC_ALLOC_FLAGS.GC_ALLOC_PINNED_OBJECT_HEAP) != 0)
+        {
+            GCObject* pinned = AllocPinnedObject(size, flags);
+            if (pinned != null)
+            {
+                ref AllocContext pac = ref GetCurrentAllocContext();
+                pac.AllocBytesUoh += Align((uint)size);
+            }
+
+            return pinned;
+        }
+
+        uint allocSize = Align((uint)size);
+        if (allocSize < MinBlockSize)
+        {
+            allocSize = MinBlockSize;
+        }
+
+        // TLAB fast path
+        ref AllocContext ac = ref GetCurrentAllocContext();
+        byte* newPtr = ac.AllocPtr + allocSize;
+        if (newPtr <= ac.AllocLimit)
+        {
+            byte* result = ac.AllocPtr;
+            ac.AllocPtr = newPtr;
+            ac.AllocBytes += allocSize;
+            s_totalAllocatedBytes += allocSize;
+            return (GCObject*)result;
+        }
+
+        // Slow path: refill TLAB and retry
+        return AllocObjectSlow(ref ac, allocSize);
+    }""",
+        """    private static GCObject* AllocObjectFastOrSlow(nint size, GC_ALLOC_FLAGS flags, MethodTable* pMT, int length)
+    {
+        if ((flags & GC_ALLOC_FLAGS.GC_ALLOC_PINNED_OBJECT_HEAP) != 0)
+        {
+            ulong heapFlags = AcquireHeapLockIrqSafe();
+            GCObject* pinned = AllocPinnedObject(size, flags);
+            if (pinned != null)
+            {
+                ref AllocContext pac = ref GetCurrentAllocContext();
+                pac.AllocBytesUoh += Align((uint)size);
+                pinned->MethodTable = pMT;
+                if (pMT->HasComponentSize)
+                {
+                    pinned->Length = length;
+                }
+                RegisterNewObject(pinned, flags);
+            }
+            ReleaseHeapLockIrqSafe(heapFlags);
+            return pinned;
+        }
+
+        uint allocSize = Align((uint)size);
+        if (allocSize < MinBlockSize)
+        {
+            allocSize = MinBlockSize;
+        }
+
+        using (InternalCpu.DisableInterruptsScope())
+        {
+            ref AllocContext ac = ref GetCurrentAllocContext();
+            byte* newPtr = ac.AllocPtr + allocSize;
+            if (newPtr <= ac.AllocLimit)
+            {
+                byte* result = ac.AllocPtr;
+                ac.AllocPtr = newPtr;
+                ac.AllocBytes += allocSize;
+                Interlocked.Add(ref s_totalAllocatedBytes, allocSize);
+                GCObject* obj = (GCObject*)result;
+                obj->MethodTable = pMT;
+                if (pMT->HasComponentSize)
+                {
+                    obj->Length = length;
+                }
+                RegisterNewObject(obj, flags);
+                return obj;
+            }
+        }
+
+        return AllocObjectSlow(allocSize, flags, pMT, length);
+    }""",
+        "AllocObjectFastOrSlow",
+    )
+
+    replace_exact(
+        p,
+        """    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static GCObject* AllocObjectSlow(ref AllocContext ac, uint allocSize)
+    {
+        if (RefillAllocContext(ref ac, allocSize))
+        {
+            byte* result = ac.AllocPtr;
+            ac.AllocPtr += allocSize;
+            ac.AllocBytes += allocSize;
+            s_totalAllocatedBytes += allocSize;
+            return (GCObject*)result;
+        }
+
+        // Last resort: collect and retry
+        Collect();
+
+        // Re-acquire ref after Collect (ReturnAllAllocContexts resets them)
+        ac = ref GetCurrentAllocContext();
+
+        if (RefillAllocContext(ref ac, allocSize))
+        {
+            byte* result = ac.AllocPtr;
+            ac.AllocPtr += allocSize;
+            ac.AllocBytes += allocSize;
+            s_totalAllocatedBytes += allocSize;
+            return (GCObject*)result;
+        }
+
+        return null;
+    }""",
+        """    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static GCObject* AllocObjectSlow(uint allocSize, GC_ALLOC_FLAGS flags, MethodTable* pMT, int length)
+    {
+        ulong heapFlags = AcquireHeapLockIrqSafe();
+        ref AllocContext ac = ref GetCurrentAllocContext();
+        if (RefillAllocContext(ref ac, allocSize))
+        {
+            byte* result = ac.AllocPtr;
+            ac.AllocPtr += allocSize;
+            ac.AllocBytes += allocSize;
+            Interlocked.Add(ref s_totalAllocatedBytes, allocSize);
+            GCObject* obj = (GCObject*)result;
+            obj->MethodTable = pMT;
+            if (pMT->HasComponentSize)
+            {
+                obj->Length = length;
+            }
+            RegisterNewObject(obj, flags);
+            ReleaseHeapLockIrqSafe(heapFlags);
+            return obj;
+        }
+        ReleaseHeapLockIrqSafe(heapFlags);
+
+        // Last resort: collect and retry (interrupts enabled during Collect entry so STW can't deadlock)
+        Collect();
+
+        heapFlags = AcquireHeapLockIrqSafe();
+        ac = ref GetCurrentAllocContext();
+        if (RefillAllocContext(ref ac, allocSize))
+        {
+            byte* result = ac.AllocPtr;
+            ac.AllocPtr += allocSize;
+            ac.AllocBytes += allocSize;
+            Interlocked.Add(ref s_totalAllocatedBytes, allocSize);
+            GCObject* obj = (GCObject*)result;
+            obj->MethodTable = pMT;
+            if (pMT->HasComponentSize)
+            {
+                obj->Length = length;
+            }
+            RegisterNewObject(obj, flags);
+            ReleaseHeapLockIrqSafe(heapFlags);
+            return obj;
+        }
+        ReleaseHeapLockIrqSafe(heapFlags);
+
+        return null;
+    }""",
+        "AllocObjectSlow SMP",
+    )
+
+    replace_exact(
+        p,
+        """    public static void AddDeadThreadNonAllocBytes(ulong unused)
+    {
+        s_deadThreadsNonAllocBytes += unused;
+    }""",
+        """    public static void AddDeadThreadNonAllocBytes(ulong unused)
+    {
+        Interlocked.Add(ref s_deadThreadsNonAllocBytes, unused);
+    }""",
+        "AddDeadThreadNonAllocBytes Interlocked",
+    )
+
+    # 2. GarbageCollector.Mark.cs: scan Running threads on other CPUs using s_stwSavedRsp
+    mark = root / GC_MARK
+    replace_exact(
+        mark,
+        """        if (thread.State == SchedulerThreadState.Running)
+        {
+            return;
+        }
+
+        Scheduler.ThreadContext* ctx = thread.GetContext();""",
+        """        nuint savedRsp = 0;
+        if (thread.State == SchedulerThreadState.Running)
+        {
+            uint threadCpu = thread.CpuId;
+            if (threadCpu < (uint)s_stwSavedRsp.Length)
+            {
+                savedRsp = s_stwSavedRsp[threadCpu];
+            }
+            if (savedRsp == 0)
+            {
+                return;
+            }
+        }
+        else
+        {
+            savedRsp = thread.StackPointer;
+        }
+
+        Scheduler.ThreadContext* ctx = (Scheduler.ThreadContext*)savedRsp;""",
+        "ScanThreadStack STW Running CPU",
+    )
+
+    # 3. GarbageCollector.Finalizer.cs: protect s_finalizable / queue with SpinLock
+    fin = root / GC_FINALIZER
+    replace_exact(
+        fin,
+        """    private static bool s_runningFinalizers;""",
+        """    private static bool s_runningFinalizers;
+    private static Cosmos.Kernel.Core.Scheduler.SpinLock s_finalizerLock;""",
+        "Finalizer lock field",
+    )
+    replace_exact(
+        fin,
+        """        using (InternalCpu.DisableInterruptsScope())
+        {
+            if (!s_finalizable.Add(obj))""",
+        """        using (s_finalizerLock.AcquireIrqSafe())
+        {
+            if (!s_finalizable.Add(obj))""",
+        "AddFinalizable lock",
+    )
+    replace_exact(
+        fin,
+        """        using (InternalCpu.DisableInterruptsScope())
+        {
+            while (s_finalizerQueueHead < s_finalizerQueue.Count)""",
+        """        using (s_finalizerLock.AcquireIrqSafe())
+        {
+            while (s_finalizerQueueHead < s_finalizerQueue.Count)""",
+        "DequeueFinalizable lock",
+    )
+    replace_exact(
+        fin,
+        """        using (InternalCpu.DisableInterruptsScope())
+        {
+            if (s_runningFinalizers)""",
+        """        using (s_finalizerLock.AcquireIrqSafe())
+        {
+            if (s_runningFinalizers)""",
+        "RunFinalizers lock",
+    )
+    replace_exact(
+        fin,
+        """        using (InternalCpu.DisableInterruptsScope())
+        {
+            return s_finalizerQueueHead < s_finalizerQueue.Count || s_runningFinalizers;""",
+        """        using (s_finalizerLock.AcquireIrqSafe())
+        {
+            return s_finalizerQueueHead < s_finalizerQueue.Count || s_runningFinalizers;""",
+        "FinalizationPending lock",
+    )
+
+    # 4. GCHandleManager.cs: ensure MemoryBarrier before publishing handle
+    gh = root / GC_HANDLE_MGR
+    replace_exact(
+        gh,
+        """            handle->Object = obj;
+            handle->Type = handleType;
+            handle->ExtraInfo = extraInfo;""",
+        """            handle->Object = obj;
+            handle->Type = handleType;
+            handle->ExtraInfo = extraInfo;
+            Thread.MemoryBarrier();""",
+        "GCHandleManager barrier",
+    )
+
+
+def patch_scheduler(root: Path) -> None:
+    # 1. PerCpuState.cs: add BusyTicks, IdleTicks, ContextSwitchCount
+    pcs = root / PER_CPU_STATE
+    replace_exact(
+        pcs,
+        """    internal SpinLock _lock;""",
+        """    internal SpinLock _lock;
+    internal long BusyTicks;
+    internal long IdleTicks;
+    internal ulong ContextSwitchCount;""",
+        "PerCpuState telemetry fields",
+    )
+
+    # 2. SchedulerManager.cs: add s_threadRegistryLock, ManagedApCount, StartManagedAps, ApManagedMain, SelectTargetCpuForNewThread, per-CPU accounting
+    sm = root / SCHEDULER_MGR
+    replace_exact(
+        sm,
+        """    private static SpinLock s_globalLock;""",
+        """    private static SpinLock s_globalLock;
+    private static SpinLock s_threadRegistryLock;
+    private static int s_managedApCount;
+    private static uint s_nextRrCpu;
+    private static uint s_balanceTickCounter;
+
+    internal static int ManagedApCount => Volatile.Read(ref s_managedApCount);""",
+        "SchedulerManager SMP fields",
+    )
+
+    replace_exact(
+        sm,
+        """        using (InternalCpu.DisableInterruptsScope())
+        {
+            // Idempotent: SetScheduler hands every registry entry to the""",
+        """        using (s_threadRegistryLock.AcquireIrqSafe())
+        {
+            // Idempotent: SetScheduler hands every registry entry to the""",
+        "RegisterThread lock",
+    )
+
+    replace_exact(
+        sm,
+        """        if (s_allThreads is null)
+        {
+            return;
+        }
+
+        for (int i = 0; i < s_allThreads.Length; i++)
+        {
+            if (s_allThreads[i] == thread)
+            {
+                if (!thread.IsIdle)
+                {
+                    s_exitedNonIdleRuntimeNs += thread.TotalRuntime;
+                }
+                s_allThreads[i] = null;
+                s_allThreadCount--;
+                return;
+            }
+        }
+    }""",
+        """        using (s_threadRegistryLock.AcquireIrqSafe())
+        {
+            if (s_allThreads is null)
+            {
+                return;
+            }
+
+            for (int i = 0; i < s_allThreads.Length; i++)
+            {
+                if (s_allThreads[i] == thread)
+                {
+                    if (!thread.IsIdle)
+                    {
+                        s_exitedNonIdleRuntimeNs += thread.TotalRuntime;
+                    }
+                    s_allThreads[i] = null;
+                    s_allThreadCount--;
+                    return;
+                }
+            }
+        }
+    }""",
+        "UnregisterThread lock",
+    )
+
+    replace_exact(
+        sm,
+        """        using (InternalCpu.DisableInterruptsScope())
+        {
+            PerCpuState state = s_cpuStates[cpuId];
+
+            // A wake for a thread that is already runnable does nothing:""",
+        """        using (s_cpuStates[cpuId]._lock.AcquireIrqSafe())
+        {
+            PerCpuState state = s_cpuStates[cpuId];
+
+            // A wake for a thread that is already runnable does nothing:""",
+        "ReadyThread per-cpu lock",
+    )
+
+    replace_exact(
+        sm,
+        """            // No per-wake log here: this runs with interrupts masked, often
+            // from an ISR, and each polled UART byte would stall every IRQ.
+            state._needReschedule = true;
+        }
+    }""",
+        """            // No per-wake log here: this runs with interrupts masked, often
+            // from an ISR, and each polled UART byte would stall every IRQ.
+            state._needReschedule = true;
+        }
+
+        uint currentCpu = GetCurrentCpuId();
+        if (cpuId != currentCpu && Volatile.Read(ref s_managedApCount) > 0)
+        {
+#if ARCH_X64
+            if (Cosmos.Kernel.Boot.Limine.LimineMp.TryGetLapicIdForLogicalCpu(cpuId, out uint apicId))
+            {
+                Cosmos.Kernel.Core.X64.Cpu.LocalApic.SendIpi(
+                    apicId, Cosmos.Kernel.Core.X64.Cpu.LocalApic.IPI_RESCHEDULE_VECTOR);
+            }
+#endif
+        }
+    }""",
+        "ReadyThread cross-CPU wakeup IPI",
+    )
+
+    replace_exact(
+        sm,
+        """    internal static void OnTimerInterrupt(uint cpuId, nuint currentRsp, ulong elapsedNs)""",
+        """    public static uint SelectTargetCpuForNewThread(SchedulerThread? thread)
+    {
+        if (!s_initialized || s_cpuStates == null || s_cpuCount <= 1)
+        {
+            return 0;
+        }
+
+        if (thread != null && (thread.Flags & SchedulerThreadFlags.Pinned) != 0)
+        {
+            return thread.CpuId < s_cpuCount ? thread.CpuId : 0;
+        }
+
+        // Prefer an idle CPU first so work spreads across cores immediately
+        for (uint i = 0; i < s_cpuCount; i++)
+        {
+            PerCpuState? st = s_cpuStates[i];
+            if (st != null && ReferenceEquals(st.CurrentThread, st.IdleThread))
+            {
+                if (i == 0 || Volatile.Read(ref s_managedApCount) > 0)
+                {
+                    return i;
+                }
+            }
+        }
+
+        uint onlineCount = 1 + (uint)Volatile.Read(ref s_managedApCount);
+        if (onlineCount > s_cpuCount)
+        {
+            onlineCount = s_cpuCount;
+        }
+        uint picked = Interlocked.Increment(ref s_nextRrCpu) % onlineCount;
+        return picked;
+    }
+
+    public static long GetCpuBusyTicks(uint cpuId)
+    {
+        if (s_cpuStates == null || cpuId >= (uint)s_cpuStates.Length)
+        {
+            return 0;
+        }
+        return Volatile.Read(ref s_cpuStates[cpuId].BusyTicks);
+    }
+
+    public static long GetCpuIdleTicks(uint cpuId)
+    {
+        if (s_cpuStates == null || cpuId >= (uint)s_cpuStates.Length)
+        {
+            return 0;
+        }
+        return Volatile.Read(ref s_cpuStates[cpuId].IdleTicks);
+    }
+
+    public static ulong GetCpuContextSwitchCount(uint cpuId)
+    {
+        if (s_cpuStates == null || cpuId >= (uint)s_cpuStates.Length)
+        {
+            return 0;
+        }
+        return Volatile.Read(ref s_cpuStates[cpuId].ContextSwitchCount);
+    }
+
+    public static void StartManagedAps()
+    {
+        if (!s_initialized || s_cpuCount <= 1)
+        {
+            return;
+        }
+#if ARCH_X64
+        CpuLocal.CaptureBspTables();
+        CpuLocal.ReleaseManagedAps();
+        uint expectedAps = s_cpuCount - 1;
+        while ((uint)Volatile.Read(ref s_managedApCount) < expectedAps)
+        {
+            Thread.SpinWait(8);
+        }
+        Serial.Write("[SMP3100] All ");
+        Serial.WriteNumber(s_cpuCount);
+        Serial.Write(" CPUs online in managed SMP mode\\n");
+#endif
+    }
+
+    public static void ApManagedMain(uint cpuId)
+    {
+        PerCpuState? state = GetCpuState(cpuId);
+        if (state == null)
+        {
+            while (true)
+            {
+                InternalCpu.DisableInterrupts();
+                InternalCpu.Halt();
+            }
+        }
+
+        var idleThread = new SchedulerThread
+        {
+            Id = AllocateThreadId(),
+            CpuId = cpuId,
+            State = SchedulerThreadState.Running,
+            Flags = SchedulerThreadFlags.Idle | SchedulerThreadFlags.Pinned,
+            Name = "Idle"
+        };
+        RegisterThread(idleThread);
+        state.IdleThread = idleThread;
+        state.CurrentThread = idleThread;
+
+#if ARCH_X64
+        Cosmos.Kernel.Core.X64.Cpu.LocalApic.InitializeAp();
+        CpuLocal.MarkManagedOnline();
+#endif
+        Interlocked.Increment(ref s_managedApCount);
+
+        while (true)
+        {
+            CpuLocal.EnableInterruptsAndHalt();
+        }
+    }
+
+    internal static void OnTimerInterrupt(uint cpuId, nuint currentRsp, ulong elapsedNs)""",
+        "SchedulerManager SMP methods",
+    )
+
+    replace_exact(
+        sm,
+        """        // Check and wake up sleeping threads whose timeout has expired
+        CheckSleepingThreads(elapsedNs);
+
+        // Update timing and check if preemption needed
+        bool needsReschedule = s_currentScheduler.OnTick(state, state.CurrentThread, elapsedNs);""",
+        """        if (ReferenceEquals(state.CurrentThread, state.IdleThread))
+        {
+            state.IdleTicks++;
+        }
+        else
+        {
+            state.BusyTicks++;
+        }
+
+        // Only BSP (CPU 0) checks global sleeping threads
+        if (cpuId == 0)
+        {
+            CheckSleepingThreads(elapsedNs);
+        }
+
+        // Update timing and check if preemption needed
+        bool needsReschedule;
+        using (state._lock.AcquireIrqSafe())
+        {
+            needsReschedule = s_currentScheduler.OnTick(state, state.CurrentThread, elapsedNs);
+        }""",
+        "OnTimerInterrupt per-cpu busy ticks",
+    )
+
+    replace_exact(
+        sm,
+        """        if (next != prev)
+        {
+            Interlocked.Increment(ref s_switchCount);""",
+        """        if (next != prev)
+        {
+            Interlocked.Increment(ref s_switchCount);
+            state.ContextSwitchCount++;
+            next.CpuId = cpuId;""",
+        "ScheduleFromInterrupt ContextSwitchCount",
+    )
+
+    # 3. libSystemNative.cs & KernelThread.cs: pick target CPU dynamically
+    lsn = root / LIB_SYS_NATIVE
+    replace_exact(
+        lsn,
+        """            SchedulerThread thread = new SchedulerThread
+            {
+                Id = SchedulerManager.AllocateThreadId(),
+                CpuId = 0,
+                State = SchedulerThreadState.Created,""",
+        """            SchedulerThread thread = new SchedulerThread
+            {
+                Id = SchedulerManager.AllocateThreadId(),
+                CpuId = SchedulerManager.SelectTargetCpuForNewThread(null),
+                State = SchedulerThreadState.Created,""",
+        "libSystemNative SelectTargetCpuForNewThread",
+    )
+    replace_exact(
+        lsn,
+        """            SchedulerManager.CreateThread(0, thread);
+            SchedulerManager.ReadyThread(0, thread);""",
+        """            SchedulerManager.CreateThread(thread.CpuId, thread);
+            SchedulerManager.ReadyThread(thread.CpuId, thread);""",
+        "libSystemNative Create/Ready on thread.CpuId",
+    )
+
+    kt = root / KERNEL_THREAD
+    replace_exact(
+        kt,
+        """        SchedulerThread started = new()
+        {
+            Id = SchedulerManager.AllocateThreadId(),
+            CpuId = 0,""",
+        """        SchedulerThread started = new()
+        {
+            Id = SchedulerManager.AllocateThreadId(),
+            CpuId = SchedulerManager.SelectTargetCpuForNewThread(null),""",
+        "KernelThread SelectTargetCpuForNewThread",
+    )
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("cosmos_root", type=Path)
+    parser.add_argument("--apply", action="store_true")
+    args = parser.parse_args()
+    if not args.apply:
+        raise SystemExit("Pass --apply to patch the Cosmos 3.0.100 checkout.")
+    root = args.cosmos_root.resolve()
+    patch_interrupts_s(root)
+    patch_cpu_local_and_smp_native(root)
+    patch_limine_mp(root)
+    patch_local_apic_and_irq_ctrl(root)
+    patch_spinlock(root)
+    patch_gc(root)
+    patch_scheduler(root)
+    print("[SMP3100] Applied full managed SMP + GC STW overlay on Cosmos v3.0.100")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
