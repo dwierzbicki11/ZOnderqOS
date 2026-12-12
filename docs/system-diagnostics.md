@@ -60,7 +60,11 @@ Test korzysta z syntetycznego dysku, uruchamia ZOnderqOS w trybie konsoli, wykon
 
 ## Stan testu runtime QEMU
 
-Przebieg zgłoszono przez `zqemu`. Po informacji koordynacyjnej o zajęciu kolejki do około 03:00 wycofano własne zgłoszenie, zanim otrzymało blokadę. Obraz x64 z włączonym testem został zbudowany. Walidacja w gościu, 30 cykli Event Viewer, pomiary RAM w gościu, weryfikacja eksportu i 15-minutowy test bezczynności czekają na przebieg QEMU. Powyższe liczby dotyczą hosta.
+Pierwszy przebieg 12 grudnia uruchomił się pod `zqemu` na obrazie Cosmos 3.0.99 x64. W gościu przeszły test rejestratora i odczyt migawki awarii, polecenia `dmesg`, `sysinfo` i `diagnostics` oraz filtrowany eksport z Event Viewer. Eksport zawierał jeden wpis Storage/Error z licznikiem 100 powtórzeń. Eksport i raport systemowy nie zawierały wprowadzonych do testu ciągów imitujących hasło, token i cookie.
+
+W pętli 100 000 zdarzeń QEMU raportował 181 714 wolnych stron po 4096 B zarówno przed pętlą, jak i po niej. Czas wyniósł 2,43 s według zegara używanego przez jądro. Migawkę wyjątku podstawiono przez testowy punkt wejścia, który korzysta z mechanizmu używanego przez ekran paniki.
+
+Próba wielokrotnego otwierania przerwała się na piątym cyklu. Zrzut ekranu pokazał, że automat odebrał otwartą paletę jako Event Viewer. Automat wydłuża teraz naciśnięcia i porównuje pasek tytułu z klatką sprawdzoną przy eksporcie. Pełne 30 cykli, porównanie RAM przed i po cyklach oraz 15 minut bezczynności są zakolejkowane do ponownego przebiegu.
 
 SHA-256 testowego ISO `33a11a8cdcc8fc0ba6a6c7da82564affcfff6fa834b7319db61ee1e65fb7060b`.
 
