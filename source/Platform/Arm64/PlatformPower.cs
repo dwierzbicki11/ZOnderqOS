@@ -73,26 +73,8 @@ namespace ZonderqOS.Platform
 
         private static bool IsBcm2711Platform()
         {
-            try
-            {
-                AcpiGic.GicInfo* gic = AcpiGic.GetGicInfo();
-                if (gic != null && gic->Found != 0 && gic->DistBase == Bcm2711GicdBase)
-                    return true;
-            }
-            catch { }
-
-            try
-            {
-                if (Limine.DTB.Response != null && Limine.DTB.Response->Address != null)
-                {
-                    var fdt = Arm64.Arm64FdtReader.Parse((byte*)Limine.DTB.Response->Address);
-                    if (fdt.Valid && fdt.Compatible.IndexOf("brcm,bcm2711", StringComparison.OrdinalIgnoreCase) >= 0)
-                        return true;
-                }
-            }
-            catch { }
-
-            return false;
+            try { return Arm64.Arm64BoardInfo.IsBcm2711; }
+            catch { return false; }
         }
 
         private static void RebootBcm2711Watchdog()
@@ -129,16 +111,13 @@ namespace ZonderqOS.Platform
         {
             try
             {
-                if (Limine.DTB.Response != null && Limine.DTB.Response->Address != null)
+                var fdt = Arm64.Arm64BoardInfo.DeviceTree;
+                if (fdt.Valid)
                 {
-                    var fdt = Arm64.Arm64FdtReader.Parse((byte*)Limine.DTB.Response->Address);
-                    if (fdt.Valid)
-                    {
-                        if (string.Equals(fdt.PsciMethod, "smc", StringComparison.OrdinalIgnoreCase))
-                            return true;
-                        if (string.Equals(fdt.PsciMethod, "hvc", StringComparison.OrdinalIgnoreCase))
-                            return false;
-                    }
+                    if (string.Equals(fdt.PsciMethod, "smc", StringComparison.OrdinalIgnoreCase))
+                        return true;
+                    if (string.Equals(fdt.PsciMethod, "hvc", StringComparison.OrdinalIgnoreCase))
+                        return false;
                 }
             }
             catch { }
