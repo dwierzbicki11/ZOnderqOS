@@ -12,9 +12,7 @@ namespace ZonderqOS.SystemCore
     {
         private static void Emit(string line, bool toConsole)
         {
-#if ARCH_ARM64
-            Cosmos.Kernel.Core.IO.Serial.WriteString(line + "\n");
-#else
+#if !ARCH_ARM64
             SerialMemoryTelemetry.WriteAscii(line + "\n");
 #endif
             if (toConsole)

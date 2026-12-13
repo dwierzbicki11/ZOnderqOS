@@ -29,7 +29,13 @@ namespace ZonderqOS.Platform
         public bool HypervisorPresent = true;
         public bool VirtualizationSupported;
         public bool CpuidAvailable;
+        public bool X2ApicSupported;
         public bool SmtSupported;
+        public int MadtCpuCount;
+        public int EnabledCpuCount;
+        public int BspApicId = -1;
+        public string ApicMode = "GIC";
+        public string TopologySource = "FDT/MPIDR";
 
         private static CpuHardwareInfo cachedInfo;
         private static int cachedCpuCount = -1;
