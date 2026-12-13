@@ -128,7 +128,8 @@ namespace ZonderqOS
             catch (Exception ex)
             {
                 // Fatal errors must never be hidden behind a graphical splash.
-                BootSplash.Abort();
+                try { BootSplash.Abort(); } catch { }
+                SystemLogger.Log(SystemLogLevel.Critical, "BOOT", "Boot failed: " + ex.GetType().Name + ": " + ex.Message);
                 KernelPanic.Show(ex, "BOOT", false);
             }
         }
