@@ -194,7 +194,9 @@ def test_storage_usb_mount_and_file_operations():
             "-qmp", f"unix:{qmp_sock},server=on,wait=off",
             "-no-reboot", "-no-shutdown",
         ]
-        proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        OUT_LOG_DIR.mkdir(parents=True, exist_ok=True)
+        stderr = (OUT_LOG_DIR / "storage-qemu.stderr").open("wb")
+        proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=stderr)
         try:
             t0 = time.time()
             while time.time() - t0 < 35:
@@ -202,6 +204,8 @@ def test_storage_usb_mount_and_file_operations():
                 if serial.exists() and "[Kernel] Calling Run()" in serial.read_text(errors="ignore"):
                     break
                 time.sleep(0.4)
+            else:
+                raise AssertionError("Kernel did not reach Run before the boot deadline")
             time.sleep(2.5)
 
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
@@ -210,17 +214,31 @@ def test_storage_usb_mount_and_file_operations():
                 ch = conn.makefile("rwb", buffering=0)
                 json.loads(ch.readline())
                 qmp_cmd(ch, {"execute": "qmp_capabilities"})
-                qmp_type_text(ch, "gui2026test\n", delay=0.05)
+                qmp_type_text(ch, "gui2026test\n", delay=0.10)
                 time.sleep(1.0)
-                qmp_type_text(ch, "gui2026test\n", delay=0.05)
+                qmp_type_text(ch, "gui2026test\n", delay=0.10)
                 time.sleep(2.5)
-                qmp_type_text(ch, "root\n", delay=0.05)
+                qmp_type_text(ch, "root\n", delay=0.10)
                 time.sleep(0.8)
-                qmp_type_text(ch, "gui2026test\n", delay=0.05)
+                qmp_type_text(ch, "gui2026test\n", delay=0.10)
                 time.sleep(2.5)
-                qmp_type_text(ch, "sh /var/log/run_storage.sh\n", delay=0.05)
+                qmp_type_text(ch, "sh /var/log/run_storage.sh\n", delay=0.10)
 
-            time.sleep(18.0)
+                # Read only from the disposable image while the guest flushes its writes.
+                deadline = time.monotonic() + 18
+                while time.monotonic() < deadline:
+                    assert proc.poll() is None, f"QEMU exited while running storage checks ({proc.returncode})"
+                    marker = subprocess.run(
+                        ["mtype", "-i", f"{sys_disk}@@{2048 * 512}", "::/var/log/s_done.txt"],
+                        capture_output=True, text=True, timeout=2,
+                    )
+                    if marker.returncode == 0 and marker.stdout.strip() == "DONE":
+                        break
+                    time.sleep(0.5)
+                else:
+                    qmp_cmd(ch, {"execute": "screendump",
+                                 "arguments": {"filename": str(OUT_LOG_DIR / "storage-failure.ppm")}})
+
             proc.terminate()
             proc.wait(timeout=5)
 
@@ -263,6 +281,15 @@ def test_storage_usb_mount_and_file_operations():
 
             print("[STORAGE-QEMU][PASS] SATA + USB Mass Storage detection, mount, read, write, safe unmount, file ops & protected path defense PASSED!")
         finally:
+            stderr.close()
+            if serial.exists():
+                with serial.open("rb") as source, (OUT_LOG_DIR / "storage-serial.log").open("wb") as target:
+                    # Keep initialization and the final diagnostic window without copying unbounded logs.
+                    target.write(source.read(256 * 1024))
+                    if serial.stat().st_size > 256 * 1024:
+                        source.seek(max(256 * 1024, serial.stat().st_size - 256 * 1024))
+                        target.write(b"\n--- final serial output ---\n")
+                        target.write(source.read(256 * 1024))
             if proc.poll() is None:
                 proc.kill()
                 proc.wait()

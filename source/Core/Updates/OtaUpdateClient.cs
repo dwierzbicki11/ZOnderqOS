@@ -445,7 +445,7 @@ namespace ZonderqOS.SystemCore.Updates
                 if (url.StartsWith(GitHubDownloadPrefix, StringComparison.Ordinal) &&
                     url.EndsWith(".iso", StringComparison.OrdinalIgnoreCase))
                 {
-#if ARCH_ARM64
+#if ZONDERQ_ARCH_ARM64
                     if (url.IndexOf("arm64", StringComparison.OrdinalIgnoreCase) >= 0 ||
                         url.IndexOf("rpi4", StringComparison.OrdinalIgnoreCase) >= 0)
                         return url;

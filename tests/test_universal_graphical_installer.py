@@ -88,8 +88,14 @@ class UniversalGraphicalInstallerContracts(unittest.TestCase):
         self.assertIn("InstallerInputValidator.ValidateDiskConfirmation", DISK_MANAGER)
 
     def test_universal_installer_dotnet_smoke_suite_passes(self):
+        project = str(ROOT / "tests/UniversalInstallerSmoke")
+        build = subprocess.run(
+            [str(ROOT / "tools/zq"), "build", "--", "dotnet", "build", project, "-m:1"],
+            cwd=ROOT, capture_output=True, text=True, timeout=180,
+        )
+        self.assertEqual(build.returncode, 0, f"UniversalInstallerSmoke build failed:\n{build.stdout}\n{build.stderr}")
         res = subprocess.run(
-            ["dotnet", "run", "--project", str(ROOT / "tests/UniversalInstallerSmoke")],
+            ["dotnet", "run", "--no-build", "--project", project],
             cwd=str(ROOT),
             capture_output=True,
             text=True,

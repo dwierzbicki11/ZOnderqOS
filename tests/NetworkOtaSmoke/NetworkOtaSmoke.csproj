@@ -7,9 +7,12 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <EnableDefaultCompileItems>true</EnableDefaultCompileItems>
   </PropertyGroup>
-
   <ItemGroup>
     <PackageReference Include="BouncyCastle.Cryptography" Version="2.7.0" />
+    <Compile Include="../../source/Core/Updates/IsoUpdateExtractor.cs" Link="IsoUpdateExtractor.cs" />
+    <Compile Include="../../source/Core/Updates/LimineConfigText.cs" Link="LimineConfigText.cs" />
+    <Compile Include="../../source/Core/Networking/HttpConnectionPool.cs" Link="HttpConnectionPool.cs" />
+    <Compile Include="../../source/Core/Networking/HttpCookieHook.cs" Link="HttpCookieHook.cs" />
     <Compile Include="../../source/Common/Crypto.cs" Link="Crypto.cs" />
     <Compile Include="../../source/Core/KernelBuildInfo.cs" Link="KernelBuildInfo.cs" />
     <Compile Include="../../source/Core/NativeScratchBuffer.cs" Link="NativeScratchBuffer.cs" />
@@ -19,10 +22,7 @@
     <Compile Include="../../source/Core/Networking/TlsHostnameMatcher.cs" Link="TlsHostnameMatcher.cs" />
     <Compile Include="../../source/Core/Networking/TlsTrustStore.cs" Link="TlsTrustStore.cs" />
     <Compile Include="../../source/Core/Networking/ManagedTlsClient.cs" Link="ManagedTlsClient.cs" />
-    <Compile Include="../../source/Core/Networking/HttpCookieHook.cs" Link="HttpCookieHook.cs" />
-    <Compile Include="../../source/Core/Networking/HttpConnectionPool.cs" Link="HttpConnectionPool.cs" />
     <Compile Include="../../source/Core/SystemLogger.cs" Link="SystemLogger.cs" />
-    <Compile Include="../../source/Core/Updates/LimineConfigText.cs" Link="LimineConfigText.cs" />
     <Compile Include="../../source/Core/Networking/HttpStreamClient.cs" Link="HttpStreamClient.cs" />
     <Compile Include="../../source/Core/Updates/OtaUpdateClient.cs" Link="OtaUpdateClient.cs" />
     <Compile Include="../../source/Core/Updates/UpdateManifest.cs" Link="UpdateManifest.cs" />
@@ -31,5 +31,8 @@
     <Compile Include="../../source/Core/Updates/BootSlotManager.cs" Link="BootSlotManager.cs" />
     <Compile Include="../../source/Core/Updates/UpdateManager.cs" Link="UpdateManager.cs" />
     <Compile Include="../UpdateEngineSmoke/Stubs.cs" Link="Stubs.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Include="../../source/Core/BootTelemetry.cs" Link="Core/BootTelemetry.cs" />
   </ItemGroup>
 </Project>

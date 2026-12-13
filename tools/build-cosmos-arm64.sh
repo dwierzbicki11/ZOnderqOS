@@ -9,6 +9,7 @@ set -euo pipefail
 # Extra arguments are passed to dotnet publish (e.g. -p:ZonderqRequireReleaseKey=true).
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT"
 PROJECT="$ROOT/ZonderqOS.csproj"
 OUTPUT="$ROOT/output-arm64"
 ASSETS="$ROOT/obj/project.assets.json"
@@ -22,7 +23,7 @@ for executable in dotnet python3 xorriso; do
 done
 
 printf '[COSMOS-ARM64] Restoring the single linux-arm64 graph...\n'
-dotnet restore "$PROJECT" \
+dotnet restore "$PROJECT" -m:1 \
   -r linux-arm64 -p:CosmosArch=arm64 \
   --force --no-cache --configfile "$ROOT/NuGet.Config"
 
@@ -46,7 +47,7 @@ print("[COSMOS-ARM64] Assets graph: PASS (stock " + sys.argv[2] + " Native.ARM64
 PY
 
 printf '[COSMOS-ARM64] Publishing full ARM64 GUI ISO & ELF...\n'
-dotnet publish "$PROJECT" \
+dotnet publish "$PROJECT" -m:1 \
   -c Release -r linux-arm64 -p:CosmosArch=arm64 \
   -p:ZonderqCosmosKeyboardApi=Input \
   -p:ZonderqReadOnlyHardwareProbe=false \

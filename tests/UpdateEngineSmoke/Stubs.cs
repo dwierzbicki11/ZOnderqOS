@@ -1,14 +1,18 @@
 using System;
 
-namespace ZonderqOS.Security
+namespace ZonderqOS.SystemCore
 {
     public enum SystemLogLevel { Info, Warning, Error }
 
     public static class SystemLogger
     {
-        public static void Log(SystemLogLevel level, string tag, string message) { }
+        public static void Log(SystemLogLevel level, string tag, string message) =>
+            Console.Error.WriteLine($"{level} [{tag}] {message}");
     }
+}
 
+namespace ZonderqOS.Security
+{
     public static class SecurityLogger
     {
         public static void LogEvent(string level, string message) { }

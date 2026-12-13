@@ -46,14 +46,14 @@ class Alpha1ReleaseGateContractTests(unittest.TestCase):
     def test_short_3480s_soak_cannot_pass(self):
         result, report = run_report([32, 636, 1230, 1834, 3512])
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("Niepełne 60 min", result.stderr)
-        self.assertNotIn("WERDYKT", report)
+        self.assertIn("Soak shorter than 60 minutes", result.stderr)
+        self.assertNotIn("**RESULT**", report)
 
     def test_full_3600s_soak_passes(self):
         result, report = run_report([32, 632, 1232, 1832, 3632])
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("span `3600s`", report)
-        self.assertIn("**WERDYKT**: PASS", report)
+        self.assertIn("**RESULT**: PASS", report)
         self.assertIn("| 60 min | 3632 |", report)
 
     def test_non_monotonic_clock_cannot_pass(self):
@@ -64,7 +64,7 @@ class Alpha1ReleaseGateContractTests(unittest.TestCase):
     def test_missing_samples_cannot_pass(self):
         result, _ = run_report([])
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("Brak próbek", result.stderr)
+        self.assertIn("No [MEM_SAMPLE] records", result.stderr)
 
     def test_harness_does_not_fake_fat32_or_efi_pass(self):
         source = HARNESS.read_text(encoding="utf-8")

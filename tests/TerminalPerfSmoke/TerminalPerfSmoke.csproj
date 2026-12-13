@@ -7,6 +7,23 @@
     <DefineConstants>$(DefineConstants);ZONDERQ_PERF_HOST_TEST</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../../source/Web/WebImageDecoders.cs" Link="WebImageDecoders.cs" />
+    <Compile Include="../../source/Web/WebWebP.cs" Link="WebWebP.cs" />
+    <Compile Include="../../source/Web/WebWebPTables.cs" Link="WebWebPTables.cs" />
+    <Compile Include="../PerfRenderSmoke/FakePng.cs" Link="FakePng.cs" />
+    <Compile Include="../../source/GUI/TextHelper.cs" Link="TextHelper.cs" />
+    <Compile Include="../../source/GUI/SmallTextRenderer.cs" Link="SmallTextRenderer.cs" />
+    <Compile Include="../../source/GUI/Icons/IconManager.cs" Link="IconManager.cs" />
+    <Compile Include="../../source/GUI/Icons/IconType.cs" Link="IconType.cs" />
+    <Compile Include="../../source/GUI/Icons/IconResources.cs" Link="IconResources.cs" />
+    <Compile Include="../../source/GUI/SystemTheme.cs" Link="SystemTheme.cs" />
+    <Compile Include="../../source/GUI/UiPalette.cs" Link="UiPalette.cs" />
+    <Compile Include="../../source/GUI/UiMetrics.cs" Link="UiMetrics.cs" />
+    <Compile Include="../../source/GUI/UiTypography.cs" Link="UiTypography.cs" />
+    <Compile Include="../../source/GUI/ModernFontAtlas.cs" Link="ModernFontAtlas.cs" />
+    <Compile Include="../../source/GUI/UiPainter.cs" Link="UiPainter.cs" />
+    <Compile Include="../../source/GUI/UiComponents.cs" Link="UiComponents.cs" />
+    <Compile Include="../PerfRenderSmoke/ThemeSettings.cs" Link="ThemeSettings.cs" />
     <Compile Include="../../source/GUI/TerminalBox.cs" Link="TerminalBox.cs" />
     <Compile Include="../../source/GUI/ScrollBar.cs" Link="ScrollBar.cs" />
     <Compile Include="../../source/GUI/Widget.cs" Link="Widget.cs" />

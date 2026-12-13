@@ -2,7 +2,7 @@ using System;
 using System.Diagnostics;
 using System.Threading;
 using ZonderqOS.Platform;
-#if !ARCH_ARM64
+#if !ZONDERQ_ARCH_ARM64
 using ZonderqOS.Platform.X64;
 #endif
 
@@ -12,7 +12,7 @@ namespace ZonderqOS.SystemCore
     {
         private static void Emit(string line, bool toConsole)
         {
-#if !ARCH_ARM64
+#if !ZONDERQ_ARCH_ARM64
             SerialMemoryTelemetry.WriteAscii(line + "\n");
 #endif
             if (toConsole)

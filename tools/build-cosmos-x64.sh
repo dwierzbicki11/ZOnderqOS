@@ -22,7 +22,7 @@ for executable in dotnet python3 nasm clang lld xorriso; do
 done
 
 printf '[COSMOS-X64] Restoring the single linux-x64 graph...\n'
-dotnet restore "$PROJECT" \
+dotnet restore "$PROJECT" -m:1 \
   -r linux-x64 -p:CosmosArch=x64 \
   --force --no-cache --configfile "$ROOT/NuGet.Config"
 
@@ -46,7 +46,7 @@ print("[COSMOS-X64] Assets graph: PASS (stock " + sys.argv[2] + " Native.X64)")
 PY
 
 printf '[COSMOS-X64] Publishing full GUI ISO...\n'
-dotnet publish "$PROJECT" \
+dotnet publish "$PROJECT" -m:1 \
   -c Release -r linux-x64 -p:CosmosArch=x64 \
   -p:ZonderqCosmosKeyboardApi=Input \
   -p:ZonderqReadOnlyHardwareProbe=false \

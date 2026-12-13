@@ -87,7 +87,7 @@ def parse_manifest(raw: bytes):
             raise ValueError(f"Non-ASCII metadata not permitted in {key}")
     if values["UPDATE_FORMAT"] != "2" or values["SIGNATURE_ALG"] != "ED25519":
         raise ValueError("Signed package must be format 2 with ED25519")
-    if values["ARCH"] != "x86_64":
+    if values["ARCH"] not in {"x86_64", "arm64"}:
         raise ValueError("Unsupported architecture")
     if not values["KERNEL_SHA256"].isascii() or not HEX64.fullmatch(values["KERNEL_SHA256"]):
         raise ValueError("Malformed kernel SHA-256")

@@ -570,3 +570,11 @@ internal static class Program
         return 0;
     }
 }
+
+namespace Cosmos.Kernel.System.Input
+{
+    public static class MouseManager
+    {
+        public static int ScrollDelta { get; set; }
+    }
+}
