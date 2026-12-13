@@ -8,6 +8,8 @@ namespace ZonderqOS.Web
     /// <summary>A node of the parsed page: an element (Tag set) or a text node (Text set).</summary>
     public sealed class HtmlNode
     {
+        private static readonly List<HtmlNode> EmptyChildren = new List<HtmlNode>(0);
+
         public string Tag;                       // lower-case element name; null for text
         public string Text;                      // decoded text; null for elements
         public List<HtmlNode> Children;
@@ -18,13 +20,15 @@ namespace ZonderqOS.Web
 
         public bool IsText => Tag == null;
 
-        public static HtmlNode Element(string tag) => new HtmlNode { Tag = tag, Children = new List<HtmlNode>() };
+        public static HtmlNode Element(string tag) => new HtmlNode { Tag = tag, Children = EmptyChildren };
 
         public static HtmlNode TextNode(string text) => new HtmlNode { Text = text };
 
         public void Append(HtmlNode child)
         {
             child.Parent = this;
+            if (Children == null || ReferenceEquals(Children, EmptyChildren))
+                Children = new List<HtmlNode>(2);
             Children.Add(child);
         }
 
@@ -64,7 +68,7 @@ namespace ZonderqOS.Web
                     for (int i = 0; i < n._attributes.Count; i++)
                         total += StringBytes(n._attributes[i].Value);
                 }
-                if (n.Children != null)
+                if (n.Children != null && !ReferenceEquals(n.Children, EmptyChildren))
                 {
                     total += 32 + n.Children.Capacity * 8;
                     for (int i = 0; i < n.Children.Count; i++)
@@ -120,6 +124,8 @@ namespace ZonderqOS.Web
                 sb.Append(n.Text);
                 return;
             }
+            if (n.Children == null)
+                return;
             for (int i = 0; i < n.Children.Count; i++)
                 AppendText(n.Children[i], sb);
         }
@@ -179,7 +185,7 @@ namespace ZonderqOS.Web
         {
             "address", "article", "aside", "blockquote", "div", "dl", "fieldset", "footer", "form",
             "h1", "h2", "h3", "h4", "h5", "h6", "header", "hr", "main", "nav", "ol", "p", "pre",
-            "section", "table", "ul", "figure", "details", "menu"
+            "section", "table", "ul", "figure", "details", "menu", "figcaption", "hgroup", "search", "dialog"
         };
 
         public const int MaxDepth = 160;
@@ -212,7 +218,23 @@ namespace ZonderqOS.Web
                 // Comment, doctype, processing instruction, CDATA
                 if (i + 3 < n && html[i + 1] == '!' && html[i + 2] == '-' && html[i + 3] == '-')
                 {
+                    if (i + 4 < n && html[i + 4] == '>')
+                    {
+                        i += 5;
+                        continue;
+                    }
+                    if (i + 5 < n && html[i + 4] == '-' && html[i + 5] == '>')
+                    {
+                        i += 6;
+                        continue;
+                    }
                     int end = html.IndexOf("-->", i + 4, StringComparison.Ordinal);
+                    i = end < 0 ? n : end + 3;
+                    continue;
+                }
+                if (i + 8 < n && string.CompareOrdinal(html, i, "<![CDATA[", 0, 9) == 0)
+                {
+                    int end = html.IndexOf("]]>", i + 9, StringComparison.Ordinal);
                     i = end < 0 ? n : end + 3;
                     continue;
                 }
@@ -225,11 +247,27 @@ namespace ZonderqOS.Web
 
                 bool closing = i + 1 < n && html[i + 1] == '/';
                 int nameStart = i + (closing ? 2 : 1);
-                if (nameStart >= n || !IsAsciiLetter(html[nameStart]))
+                if (nameStart >= n)
                 {
-                    // A lone '<' is text.
+                    // A lone '<' or trailing '</' is text.
                     text.Append('<');
                     i++;
+                    continue;
+                }
+                if (!IsAsciiLetter(html[nameStart]))
+                {
+                    if (closing)
+                    {
+                        // Bogus comment (e.g. </123>, </>): consume through '>'.
+                        int end = html.IndexOf('>', nameStart);
+                        i = end < 0 ? n : end + 1;
+                    }
+                    else
+                    {
+                        // A lone '<' is text.
+                        text.Append('<');
+                        i++;
+                    }
                     continue;
                 }
 
@@ -259,13 +297,16 @@ namespace ZonderqOS.Web
                 if (tag == "meta" && metaCharset == null)
                     metaCharset = CharsetFromMeta(element);
 
-                if (tag == "style" && !selfClosed)
+                if (tag == "style")
                 {
                     // Kept for the CSS engine, not as a node of the tree.
-                    int bodyEnd = FindEndTag(html, i, "style", out int afterStyle);
-                    if (ScreenMedia(element.GetAttribute("media")) && styles.Count < MaxStyleSources)
-                        styles.Add(new HtmlStyleSource { Text = html.Substring(i, bodyEnd - i) });
-                    i = afterStyle;
+                    if (!selfClosed)
+                    {
+                        int bodyEnd = FindEndTag(html, i, "style", out int afterStyle);
+                        if (ScreenMedia(element.GetAttribute("media")) && styles.Count < MaxStyleSources)
+                            styles.Add(new HtmlStyleSource { Text = html.Substring(i, bodyEnd - i) });
+                        i = afterStyle;
+                    }
                     continue;
                 }
                 if (tag == "link" && styles.Count < MaxStyleSources)
@@ -281,7 +322,8 @@ namespace ZonderqOS.Web
                 if (tag == "script" || tag == "template")
                 {
                     // Raw text we do not render: skip to the end tag.
-                    i = SkipRawText(html, i, tag);
+                    if (!selfClosed)
+                        i = SkipRawText(html, i, tag);
                     continue;
                 }
 
@@ -289,9 +331,12 @@ namespace ZonderqOS.Web
 
                 if (tag == "title" || tag == "textarea")
                 {
-                    int bodyEnd = FindEndTag(html, i, tag, out int after);
-                    element.Append(HtmlNode.TextNode(HtmlEntities.Decode(html.Substring(i, bodyEnd - i))));
-                    i = after;
+                    if (!selfClosed)
+                    {
+                        int bodyEnd = FindEndTag(html, i, tag, out int after);
+                        element.Append(HtmlNode.TextNode(HtmlEntities.Decode(html.Substring(i, bodyEnd - i))));
+                        i = after;
+                    }
                     continue;
                 }
 
@@ -328,6 +373,14 @@ namespace ZonderqOS.Web
 
             switch (tag)
             {
+                case "h1":
+                case "h2":
+                case "h3":
+                case "h4":
+                case "h5":
+                case "h6":
+                    if (IsHeading(top)) stack.RemoveAt(stack.Count - 1);
+                    break;
                 case "li":
                     CloseUpTo(stack, "li", "ul", "ol", "menu");
                     break;
@@ -336,8 +389,15 @@ namespace ZonderqOS.Web
                     CloseUpTo(stack, "dt", "dl", null, null);
                     CloseUpTo(stack, "dd", "dl", null, null);
                     break;
+                case "caption":
+                case "colgroup":
+                case "thead":
+                case "tbody":
+                case "tfoot":
+                    CloseTableChildren(stack, includeSections: true);
+                    break;
                 case "tr":
-                    CloseUpTo(stack, "tr", "table", null, null);
+                    CloseTableChildren(stack, includeSections: false);
                     break;
                 case "td":
                 case "th":
@@ -352,6 +412,28 @@ namespace ZonderqOS.Web
                     CloseUpTo(stack, "optgroup", "select", null, null);
                     break;
             }
+        }
+
+        private static bool IsHeading(string t) =>
+            t == "h1" || t == "h2" || t == "h3" || t == "h4" || t == "h5" || t == "h6";
+
+        /// <summary>Closes open table descendants up to the enclosing &lt;table&gt;.</summary>
+        private static void CloseTableChildren(List<HtmlNode> stack, bool includeSections)
+        {
+            int lowest = -1;
+            for (int k = stack.Count - 1; k > 0; k--)
+            {
+                string t = stack[k].Tag;
+                if (t == "table")
+                    break;
+                if (t == "td" || t == "th" || t == "tr" || t == "colgroup" || t == "caption" ||
+                    (includeSections && (t == "thead" || t == "tbody" || t == "tfoot")))
+                {
+                    lowest = k;
+                }
+            }
+            if (lowest > 0)
+                stack.RemoveRange(lowest, stack.Count - lowest);
         }
 
         /// <summary>Closes an open <paramref name="tag"/> unless a boundary element is reached first.</summary>
@@ -452,10 +534,12 @@ namespace ZonderqOS.Web
             {
                 int lt = html.IndexOf("</", p, StringComparison.Ordinal);
                 if (lt < 0) break;
-                if (lt + 2 + tag.Length <= n &&
-                    string.Compare(html, lt + 2, tag, 0, tag.Length, StringComparison.OrdinalIgnoreCase) == 0)
+                int endName = lt + 2 + tag.Length;
+                if (endName <= n &&
+                    string.Compare(html, lt + 2, tag, 0, tag.Length, StringComparison.OrdinalIgnoreCase) == 0 &&
+                    (endName == n || IsSpace(html[endName]) || html[endName] == '>' || html[endName] == '/'))
                 {
-                    int gt = html.IndexOf('>', lt);
+                    int gt = endName < n ? html.IndexOf('>', endName) : -1;
                     after = gt < 0 ? n : gt + 1;
                     return lt;
                 }
@@ -481,36 +565,108 @@ namespace ZonderqOS.Web
         {
             "href", "id", "name", "type", "value", "alt", "style", "hidden", "aria-hidden", "action", "method",
             "checked", "selected", "disabled", "placeholder", "size", "start", "charset", "http-equiv", "content",
-            "class", "rel", "media", "bgcolor", "color", "align", "text", "src", "data-src", "width", "height"
+            "class", "rel", "media", "bgcolor", "color", "align", "text", "src", "data-src", "width", "height",
+            "colspan", "rowspan", "scope", "headers", "valign", "border", "cellpadding", "cellspacing", "reversed",
+            "title", "tabindex", "role", "for", "lang", "dir", "required", "readonly", "maxlength", "min", "max",
+            "step", "pattern", "multiple", "rows", "cols", "viewbox", "xmlns", "d", "fill", "stroke", "stroke-width",
+            "cx", "cy", "r", "rx", "ry", "x", "y", "x1", "y1", "x2", "y2", "points", "transform"
         };
 
         public const int MaxStyleSources = 64;
 
-        /// <summary>True for a media attribute that applies to a screen (absent, all, screen, or a query without "print").</summary>
+        /// <summary>True for a media attribute that applies to a screen (absent, all, screen, or a comma-separated list containing a screen query).</summary>
         private static bool ScreenMedia(string media)
         {
             if (string.IsNullOrWhiteSpace(media))
                 return true;
-            string m = media.Trim().ToLowerInvariant();
-            if (m == "print" || m == "speech" || m == "aural" || m == "braille")
+            int n = media.Length;
+            int i = 0;
+            bool anyPart = false;
+            while (i < n)
+            {
+                int comma = media.IndexOf(',', i);
+                int end = comma < 0 ? n : comma;
+                int s = i;
+                while (s < end && IsSpace(media[s])) s++;
+                int e = end;
+                while (e > s && IsSpace(media[e - 1])) e--;
+                if (s < e)
+                {
+                    anyPart = true;
+                    if (IsScreenMediaQuery(media, s, e))
+                        return true;
+                }
+                i = comma < 0 ? n : comma + 1;
+            }
+            return !anyPart;
+        }
+
+        private static bool IsScreenMediaQuery(string media, int s, int e)
+        {
+            bool negated = false;
+            int firstEnd = s;
+            while (firstEnd < e && !IsSpace(media[firstEnd]) && media[firstEnd] != '(')
+                firstEnd++;
+            int firstLen = firstEnd - s;
+            if (firstLen == 4 && string.Compare(media, s, "only", 0, 4, StringComparison.OrdinalIgnoreCase) == 0)
+            {
+                s = firstEnd;
+                while (s < e && IsSpace(media[s])) s++;
+            }
+            else if (firstLen == 3 && string.Compare(media, s, "not", 0, 3, StringComparison.OrdinalIgnoreCase) == 0)
+            {
+                negated = true;
+                s = firstEnd;
+                while (s < e && IsSpace(media[s])) s++;
+            }
+            if (s >= e)
                 return false;
-            return !m.StartsWith("print", StringComparison.Ordinal);
+            if (media[s] == '(')
+                return !negated;
+            int typeEnd = s;
+            while (typeEnd < e && !IsSpace(media[typeEnd]) && media[typeEnd] != '(')
+                typeEnd++;
+            int typeLen = typeEnd - s;
+            if (negated)
+            {
+                bool isScreenOrAll =
+                    (typeLen == 3 && string.Compare(media, s, "all", 0, 3, StringComparison.OrdinalIgnoreCase) == 0) ||
+                    (typeLen == 6 && string.Compare(media, s, "screen", 0, 6, StringComparison.OrdinalIgnoreCase) == 0);
+                return !isScreenOrAll;
+            }
+            bool isNonScreen =
+                (typeLen == 5 && string.Compare(media, s, "print", 0, 5, StringComparison.OrdinalIgnoreCase) == 0) ||
+                (typeLen == 6 && string.Compare(media, s, "speech", 0, 6, StringComparison.OrdinalIgnoreCase) == 0) ||
+                (typeLen == 5 && string.Compare(media, s, "aural", 0, 5, StringComparison.OrdinalIgnoreCase) == 0) ||
+                (typeLen == 7 && string.Compare(media, s, "braille", 0, 7, StringComparison.OrdinalIgnoreCase) == 0);
+            return !isNonScreen;
         }
 
         private static bool HasToken(string list, string token)
         {
-            foreach (string t in list.Split(' ', '\t', '\n'))
-                if (t.Equals(token, StringComparison.OrdinalIgnoreCase))
+            int n = list.Length;
+            int i = 0;
+            while (i < n)
+            {
+                while (i < n && IsSpace(list[i])) i++;
+                int s = i;
+                while (i < n && !IsSpace(list[i])) i++;
+                if (i - s == token.Length && string.Compare(list, s, token, 0, token.Length, StringComparison.OrdinalIgnoreCase) == 0)
                     return true;
+            }
             return false;
         }
 
         private static readonly string[] CommonTags =
         {
             "a", "div", "span", "li", "p", "td", "tr", "ul", "b", "i", "img", "br", "th", "table", "tbody", "sup",
-            "h1", "h2", "h3", "h4", "ol", "input", "label", "small", "code", "em", "strong", "cite", "abbr", "link",
-            "meta", "script", "style", "nav", "main", "header", "footer", "section", "form", "button", "option",
-            "select", "dl", "dt", "dd", "pre", "blockquote", "hr", "figure", "figcaption", "caption", "thead"
+            "h1", "h2", "h3", "h4", "h5", "h6", "ol", "input", "label", "small", "code", "em", "strong", "cite",
+            "abbr", "link", "meta", "script", "style", "nav", "main", "header", "footer", "section", "form",
+            "button", "option", "select", "dl", "dt", "dd", "pre", "blockquote", "hr", "figure", "figcaption",
+            "caption", "thead", "tfoot", "colgroup", "html", "head", "body", "title", "article", "aside",
+            "details", "summary", "dialog", "textarea", "noscript", "fieldset", "legend", "mark", "time",
+            "sub", "s", "u", "del", "ins", "svg", "rect", "circle", "ellipse", "line", "polygon", "polyline",
+            "path", "g"
         };
 
         /// <summary>The table's string for html[start..start+len] (ASCII case-insensitive), or null.</summary>

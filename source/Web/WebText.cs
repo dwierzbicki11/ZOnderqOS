@@ -26,6 +26,14 @@ namespace ZonderqOS.Web
             { "agrave", "à" }, { "ouml", "ö" }, { "uuml", "ü" }, { "auml", "ä" },
             { "Ouml", "Ö" }, { "Uuml", "Ü" }, { "Auml", "Ä" }, { "szlig", "ß" },
             { "oacute", "ó" }, { "Oacute", "Ó" }, { "ccedil", "ç" }, { "ntilde", "ñ" },
+            { "aogon", "ą" }, { "cacute", "ć" }, { "eogon", "ę" }, { "lstrok", "ł" },
+            { "nacute", "ń" }, { "sacute", "ś" }, { "zacute", "ź" }, { "zdot", "ż" },
+            { "Aogon", "Ą" }, { "Cacute", "Ć" }, { "Eogon", "Ę" }, { "Lstrok", "Ł" },
+            { "Nacute", "Ń" }, { "Sacute", "Ś" }, { "Zacute", "Ź" }, { "Zdot", "Ż" },
+            { "le", "≤" }, { "ge", "≥" }, { "ne", "≠" }, { "infin", "∞" },
+            { "alpha", "α" }, { "beta", "β" }, { "gamma", "γ" }, { "delta", "δ" },
+            { "pi", "π" }, { "sum", "∑" }, { "prod", "∏" }, { "radic", "√" },
+            { "AMP", "&" }, { "LT", "<" }, { "GT", ">" }, { "NBSP", "\u00A0" }, { "QUOT", "\"" },
         };
 
         public static string Decode(string s)
@@ -85,14 +93,36 @@ namespace ZonderqOS.Web
             decoded = null;
             if (body[0] == '#')
             {
-                int cp;
-                bool ok;
+                int cp = 0;
                 if (body.Length > 1 && (body[1] == 'x' || body[1] == 'X'))
-                    ok = int.TryParse(body.Substring(2), System.Globalization.NumberStyles.HexNumber, null, out cp);
+                {
+                    if (body.Length <= 2)
+                        return false;
+                    for (int k = 2; k < body.Length; k++)
+                    {
+                        char ch = body[k];
+                        int d;
+                        if (ch >= '0' && ch <= '9') d = ch - '0';
+                        else if (ch >= 'a' && ch <= 'f') d = ch - 'a' + 10;
+                        else if (ch >= 'A' && ch <= 'F') d = ch - 'A' + 10;
+                        else return false;
+                        if (cp <= 0x10FFFF)
+                            cp = (cp << 4) | d;
+                    }
+                }
                 else
-                    ok = int.TryParse(body.Substring(1), out cp);
-                if (!ok)
-                    return false;
+                {
+                    if (body.Length <= 1)
+                        return false;
+                    for (int k = 1; k < body.Length; k++)
+                    {
+                        char ch = body[k];
+                        if (ch < '0' || ch > '9')
+                            return false;
+                        if (cp <= 0x10FFFF)
+                            cp = cp * 10 + (ch - '0');
+                    }
+                }
                 if (cp <= 0 || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF))
                     cp = 0xFFFD;
                 // Windows-1252 code points that pages send as numeric references.
@@ -111,9 +141,16 @@ namespace ZonderqOS.Web
             consumed = 0;
             foreach (string name in LegacyNames)
             {
-                if (at + 1 + name.Length <= s.Length &&
+                int end = at + 1 + name.Length;
+                if (end <= s.Length &&
                     string.CompareOrdinal(s, at + 1, name, 0, name.Length) == 0)
                 {
+                    if (end < s.Length)
+                    {
+                        char next = s[end];
+                        if (char.IsLetterOrDigit(next) || next == '=')
+                            continue;
+                    }
                     sb.Append(Named[name]);
                     consumed = 1 + name.Length;
                     return true;
@@ -161,7 +198,7 @@ namespace ZonderqOS.Web
             bool clean = true;
             foreach (char c in s)
             {
-                if (!IsDisplayable(c)) { clean = false; break; }
+                if (!IsKeptInDisplayable(c)) { clean = false; break; }
             }
             if (clean)
                 return s;
@@ -170,7 +207,7 @@ namespace ZonderqOS.Web
             for (int i = 0; i < s.Length; i++)
             {
                 char c = s[i];
-                if (IsDisplayable(c)) { sb.Append(c); continue; }
+                if (IsKeptInDisplayable(c)) { sb.Append(c); continue; }
                 if (char.IsHighSurrogate(c) && i + 1 < s.Length && char.IsLowSurrogate(s[i + 1]))
                 {
                     i++; // emoji and other astral characters
@@ -181,6 +218,9 @@ namespace ZonderqOS.Web
             }
             return sb.ToString();
         }
+
+        private static bool IsKeptInDisplayable(char c) =>
+            c == '\n' || c == '\r' || c == '\t' || IsDisplayable(c);
 
         private const string ExtraGlyphs = "ąćęłńóśźżĄĆĘŁŃÓŚŹŻ°•–—×→▲▼";
 
@@ -338,21 +378,36 @@ namespace ZonderqOS.Web
 
         public static bool IsValidUtf8(byte[] d)
         {
+            if (d == null)
+                return false;
             int i = 0;
             while (i < d.Length)
             {
                 byte b = d[i];
-                int extra;
                 if (b < 0x80) { i++; continue; }
-                if ((b & 0xE0) == 0xC0 && b >= 0xC2) extra = 1;
-                else if ((b & 0xF0) == 0xE0) extra = 2;
-                else if ((b & 0xF8) == 0xF0 && b <= 0xF4) extra = 3;
+                int extra;
+                if (b >= 0xC2 && b <= 0xDF) extra = 1;
+                else if (b >= 0xE0 && b <= 0xEF) extra = 2;
+                else if (b >= 0xF0 && b <= 0xF4) extra = 3;
                 else return false;
+
                 if (i + extra >= d.Length)
                     return false; // truncated sequence
-                for (int k = 1; k <= extra; k++)
+
+                byte b1 = d[i + 1];
+                if ((b1 & 0xC0) != 0x80)
+                    return false;
+                if (extra == 2)
                 {
-                    if ((d[i + k] & 0xC0) != 0x80) return false;
+                    if (b == 0xE0 && b1 < 0xA0) return false; // overlong
+                    if (b == 0xED && b1 > 0x9F) return false; // UTF-16 surrogate (U+D800..U+DFFF)
+                    if ((d[i + 2] & 0xC0) != 0x80) return false;
+                }
+                else if (extra == 3)
+                {
+                    if (b == 0xF0 && b1 < 0x90) return false; // overlong
+                    if (b == 0xF4 && b1 > 0x8F) return false; // > U+10FFFF
+                    if ((d[i + 2] & 0xC0) != 0x80 || (d[i + 3] & 0xC0) != 0x80) return false;
                 }
                 i += extra + 1;
             }

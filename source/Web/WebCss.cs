@@ -17,10 +17,34 @@ namespace ZonderqOS.Web
         public string Value;
         public bool Important;
         public bool HasVar;         // contains var(): resolved per element
-        // The lower-case value, after var() resolution against CachedVars (resolution
-        // depends only on the custom-property map, which elements share until one changes it).
+        // Immutable lower-case value computed at parse time when !HasVar && !custom.
+        // Never mutated during Apply() so shared stylesheets are safe across threads.
         internal string Lower;
-        internal Dictionary<string, string> CachedVars;
+    }
+
+    [Flags]
+    public enum CssPseudoState : byte
+    {
+        None = 0,
+        Hover = 1 << 0,
+        Active = 1 << 1,
+        Focus = 1 << 2,
+        Checked = 1 << 3,
+        Disabled = 1 << 4,
+        Enabled = 1 << 5
+    }
+
+    /// <summary>Optional interaction/element state context passed to <see cref="CssCascade.Compute"/>.</summary>
+    public struct CssMatchContext
+    {
+        public CssPseudoState State;
+        public Func<HtmlNode, CssPseudoState> StateProvider;
+    }
+
+    public struct CssNthRule
+    {
+        public int A;
+        public int B;
     }
 
     /// <summary>One simple-selector sequence, like <c>a.ext[href]:first-child</c>.</summary>
@@ -31,7 +55,12 @@ namespace ZonderqOS.Web
         public string[] Classes;
         public CssAttributeTest[] Attributes;
         public bool FirstChild, LastChild, Root, Link, Empty;
+        public bool Checked, Disabled, Enabled;
+        public CssPseudoState RequiredState;
+        public CssNthRule[] NthChild;
         public CssCompound[] Not;   // :not(a, b): none may match
+        public CssSelector[] NotSelectors; // complex :not(a > b)
+        public CssSelector[][] AnyOf; // :is(...) / :where(...): each group must have >= 1 match
     }
 
     public sealed class CssAttributeTest
@@ -39,12 +68,13 @@ namespace ZonderqOS.Web
         public string Name;
         public char Op;             // '\0' present, '=' equals, '~' word, '^' prefix, '$' suffix, '*' contains, '|' dash
         public string Value;
+        public bool IgnoreCase;
     }
 
     public sealed class CssSelector
     {
         // Right to left: Parts[0] is the subject; Combinators[i] joins Parts[i] to Parts[i + 1]
-        // (' ' descendant, '>' child).
+        // (' ' descendant, '>' child, '+' adjacent sibling, '~' general sibling).
         public CssCompound[] Parts;
         public char[] Combinators;
         public int Specificity;
@@ -96,18 +126,30 @@ namespace ZonderqOS.Web
         /// <summary>Properties the layout uses; everything else is dropped while parsing.</summary>
         private static readonly HashSet<string> Supported = new HashSet<string>(StringComparer.Ordinal)
         {
-            "display", "visibility", "color", "background-color", "background", "font-weight", "font-size",
-            "font-family", "font", "text-align", "text-decoration", "text-decoration-line", "margin", "margin-top",
-            "margin-bottom", "margin-left", "margin-right", "padding", "padding-left", "padding-top", "padding-bottom",
-            "white-space", "list-style", "list-style-type", "width", "max-width", "position", "clip", "clip-path",
-            "left", "top", "opacity", "height", "overflow", "float", "clear", "flex-direction", "flex-flow",
+            "display", "visibility", "color", "background-color", "background", "background-image",
+            "font-weight", "font-size", "font-family", "font",
+            "text-align", "text-decoration", "text-decoration-line",
+            "line-height", "letter-spacing", "word-break", "overflow-wrap", "word-wrap", "white-space",
+            "list-style", "list-style-type",
+            "margin", "margin-top", "margin-right", "margin-bottom", "margin-left",
+            "padding", "padding-top", "padding-right", "padding-bottom", "padding-left",
+            "border", "border-width", "border-style", "border-color",
+            "border-top", "border-right", "border-bottom", "border-left",
+            "border-top-width", "border-right-width", "border-bottom-width", "border-left-width",
+            "border-top-style", "border-right-style", "border-bottom-style", "border-left-style",
+            "border-top-color", "border-right-color", "border-bottom-color", "border-left-color",
+            "border-radius", "border-top-left-radius", "border-top-right-radius", "border-bottom-right-radius", "border-bottom-left-radius",
+            "box-shadow", "box-sizing",
+            "width", "min-width", "max-width", "height", "min-height", "max-height",
+            "position", "clip", "clip-path", "left", "top", "right", "bottom", "z-index",
+            "opacity", "overflow", "overflow-x", "overflow-y", "float", "clear",
+            "flex-direction", "flex-flow",
             // flexbox and grid (see CssFlexData)
             "flex", "flex-wrap", "flex-grow", "flex-shrink", "flex-basis", "order", "justify-content", "align-items", "align-self",
             "align-content", "justify-items", "justify-self", "place-items", "place-content", "place-self", "gap", "row-gap",
             "column-gap", "grid-gap", "grid-row-gap", "grid-column-gap", "grid-template-columns", "grid-template-rows",
             "grid-template-areas", "grid-template", "grid-auto-flow", "grid-auto-rows", "grid-auto-columns", "grid-column",
-            "grid-row", "grid-area", "grid-column-start", "grid-column-end", "grid-row-start", "grid-row-end", "box-sizing",
-            "min-width", "min-height", "max-height", "padding-right"
+            "grid-row", "grid-area", "grid-column-start", "grid-column-end", "grid-row-start", "grid-row-end"
         };
 
         public const int MaxRules = 20000;
@@ -201,7 +243,7 @@ namespace ZonderqOS.Web
                 }
                 string value = item.Substring(colon + 1).Trim();
                 bool important = false;
-                int bang = value.LastIndexOf('!');
+                int bang = LastTopLevelBang(value);
                 if (bang >= 0 && value.Substring(bang + 1).Trim().Equals("important", StringComparison.OrdinalIgnoreCase))
                 {
                     important = true;
@@ -209,7 +251,7 @@ namespace ZonderqOS.Web
                 }
                 if (value.Length == 0 && !custom)
                     continue;
-                bool hasVar = value.IndexOf("var(", StringComparison.Ordinal) >= 0;
+                bool hasVar = ContainsVar(value);
                 list.Add(new CssDeclaration
                 {
                     Property = prop,
@@ -221,6 +263,51 @@ namespace ZonderqOS.Web
             }
             return list.ToArray();
         }
+
+        private static int LastTopLevelBang(string s)
+        {
+            int last = -1;
+            int depth = 0;
+            for (int i = 0; i < s.Length; i++)
+            {
+                char c = s[i];
+                if (c == '"' || c == '\'') { i = SkipString(s, i); continue; }
+                if (c == '\\') { i++; continue; }
+                if (c == '(' || c == '[') depth++;
+                else if ((c == ')' || c == ']') && depth > 0) depth--;
+                else if (c == '!' && depth == 0) last = i;
+            }
+            return last;
+        }
+
+        internal static bool ContainsVar(string s) => FindVarOpen(s, 0) >= 0;
+
+        internal static int FindVarOpen(string s, int from)
+        {
+            int n = s.Length;
+            int depth = 0;
+            for (int i = 0; i < n; i++)
+            {
+                char c = s[i];
+                if (c == '"' || c == '\'') { i = SkipString(s, i); continue; }
+                if (c == '\\') { i++; continue; }
+                if (i >= from && i + 4 <= n &&
+                    (c == 'v' || c == 'V') &&
+                    (s[i + 1] == 'a' || s[i + 1] == 'A') &&
+                    (s[i + 2] == 'r' || s[i + 2] == 'R') &&
+                    s[i + 3] == '(' &&
+                    (i == 0 || !IsIdentChar(s[i - 1])))
+                {
+                    return i;
+                }
+                if (c == '(') depth++;
+                else if (c == ')' && depth > 0) depth--;
+            }
+            return -1;
+        }
+
+        private static bool IsIdentChar(char c)
+            => (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_';
 
         // ---- media queries ----------------------------------------------------
 
@@ -392,13 +479,17 @@ namespace ZonderqOS.Web
         }
     }
 
-    /// <summary>Selector parsing (CSS level 3 subset; sibling combinators and pseudo-elements never match).</summary>
+    /// <summary>Selector parsing (CSS level 3/4 subset; pseudo-elements never match).</summary>
     public static class CssSelectorParser
     {
-        public static CssSelector Parse(string text)
+        public static CssSelector Parse(string text) => Parse(text, 0);
+
+        private static CssSelector Parse(string text, int depth)
         {
+            if (text == null || depth > 16)
+                return null;
             text = text.Trim();
-            if (text.Length == 0 || text.Length > 512)
+            if (text.Length == 0 || text.Length > 2048)
                 return null;
             var parts = new List<CssCompound>();
             var combinators = new List<char>();
@@ -416,13 +507,14 @@ namespace ZonderqOS.Web
                 }
                 if (ch == '>' || ch == '+' || ch == '~')
                 {
-                    if (ch != '>') return null;      // siblings: not supported
-                    if (parts.Count == 0) return null;
-                    pending = '>';
+                    if (parts.Count == 0 || (pending != '\0' && pending != ' ')) return null;
+                    pending = ch;
                     p++;
                     continue;
                 }
-                CssCompound compound = ParseCompound(text, ref p, ref a, ref b, ref c);
+                if (parts.Count > 0 && pending == '\0')
+                    return null;
+                CssCompound compound = ParseCompound(text, ref p, ref a, ref b, ref c, depth);
                 if (compound == null)
                     return null;
                 if (parts.Count > 0)
@@ -437,7 +529,11 @@ namespace ZonderqOS.Web
             var keys = new List<string>();
             for (int i = 1; i < parts.Count; i++)
             {
-                // Every id, class and tag an ancestor part names must be somewhere above the subject.
+                // Sibling combinators move sideways at the same parent level; only parts reached
+                // via descendant (' ') or child ('>') combinators are guaranteed ancestors.
+                char comb = combinators[i - 1];
+                if (comb != ' ' && comb != '>')
+                    continue;
                 CssCompound part = parts[i];
                 if (part.Id != null && !keys.Contains("#" + part.Id)) keys.Add("#" + part.Id);
                 if (part.Classes != null)
@@ -454,16 +550,18 @@ namespace ZonderqOS.Web
             };
         }
 
-        private static CssCompound ParseCompound(string s, ref int p, ref int a, ref int b, ref int c)
+        private static CssCompound ParseCompound(string s, ref int p, ref int a, ref int b, ref int c, int depth)
         {
             var cmp = new CssCompound();
             List<string> classes = null;
             List<CssAttributeTest> attrs = null;
+            List<CssNthRule> nths = null;
+            List<CssSelector[]> anyOf = null;
             bool any = false;
             while (p < s.Length)
             {
                 char ch = s[p];
-                if (ch == '*') { p++; any = true; continue; }
+                if (ch == '*') { if (any) break; p++; any = true; continue; }
                 if (IsNameChar(ch) && !any && cmp.Tag == null && cmp.Id == null && classes == null && attrs == null)
                 {
                     cmp.Tag = ReadName(s, ref p).ToLowerInvariant();
@@ -494,7 +592,7 @@ namespace ZonderqOS.Web
                 }
                 if (ch == '[')
                 {
-                    int e = s.IndexOf(']', p);
+                    int e = FindMatchingBracket(s, p);
                     if (e < 0) return null;
                     CssAttributeTest t = ParseAttribute(s.Substring(p + 1, e - p - 1));
                     if (t == null) return null;
@@ -509,39 +607,102 @@ namespace ZonderqOS.Web
                     if (p + 1 < s.Length && s[p + 1] == ':') return null; // ::before, ::after ...
                     p++;
                     string name = ReadName(s, ref p).ToLowerInvariant();
+                    if (name.Length == 0) return null;
                     string arg = null;
                     if (p < s.Length && s[p] == '(')
                     {
-                        int depth = 1, q = p + 1;
-                        while (q < s.Length && depth > 0) { if (s[q] == '(') depth++; else if (s[q] == ')') depth--; q++; }
-                        arg = s.Substring(p + 1, Math.Max(0, q - p - 2));
-                        p = q;
+                        int close = FindMatchingParen(s, p);
+                        if (close < 0) return null;
+                        arg = s.Substring(p + 1, close - p - 1);
+                        p = close + 1;
                     }
                     switch (name)
                     {
-                        case "first-child": cmp.FirstChild = true; b++; break;
-                        case "last-child": cmp.LastChild = true; b++; break;
-                        case "only-child": cmp.FirstChild = cmp.LastChild = true; b++; break;
-                        case "root": cmp.Root = true; b++; break;
-                        case "link": case "any-link": cmp.Link = true; b++; break;
-                        case "empty": cmp.Empty = true; b++; break;
-                        case "not":
+                        case "first-child": if (arg != null) return null; cmp.FirstChild = true; b++; break;
+                        case "last-child": if (arg != null) return null; cmp.LastChild = true; b++; break;
+                        case "only-child": if (arg != null) return null; cmp.FirstChild = cmp.LastChild = true; b++; break;
+                        case "root": if (arg != null) return null; cmp.Root = true; b++; break;
+                        case "link": case "any-link": if (arg != null) return null; cmp.Link = true; b++; break;
+                        case "empty": if (arg != null) return null; cmp.Empty = true; b++; break;
+                        case "hover": if (arg != null) return null; cmp.RequiredState |= CssPseudoState.Hover; b++; break;
+                        case "active": if (arg != null) return null; cmp.RequiredState |= CssPseudoState.Active; b++; break;
+                        case "focus": if (arg != null) return null; cmp.RequiredState |= CssPseudoState.Focus; b++; break;
+                        case "checked": if (arg != null) return null; cmp.Checked = true; b++; break;
+                        case "disabled": if (arg != null) return null; cmp.Disabled = true; b++; break;
+                        case "enabled": if (arg != null) return null; cmp.Enabled = true; b++; break;
+                        case "nth-child":
                         {
-                            var nots = new List<CssCompound>();
-                            foreach (string alt in CssStyleSheet.SplitTopLevel(arg ?? string.Empty, ','))
-                            {
-                                int q = 0, x = 0, y = 0, z = 0;
-                                string t = alt.Trim();
-                                CssCompound inner = ParseCompound(t, ref q, ref x, ref y, ref z);
-                                if (inner == null || q != t.Length) return null; // complex :not() is not supported
-                                nots.Add(inner);
-                                a += x; b += y; c += z;
-                            }
-                            if (cmp.Not != null) nots.AddRange(cmp.Not);
-                            cmp.Not = nots.ToArray();
+                            if (arg == null || !TryParseNth(arg, out int na, out int nb)) return null;
+                            (nths ??= new List<CssNthRule>()).Add(new CssNthRule { A = na, B = nb });
+                            b++;
                             break;
                         }
-                        // States a page without JavaScript or input never has.
+                        case "is":
+                        case "where":
+                        {
+                            if (arg == null || depth >= 16) return null;
+                            var valid = new List<CssSelector>();
+                            int maxSpec = 0;
+                            foreach (string alt in CssStyleSheet.SplitTopLevel(arg, ','))
+                            {
+                                CssSelector inner = Parse(alt, depth + 1);
+                                if (inner != null)
+                                {
+                                    valid.Add(inner);
+                                    if (inner.Specificity > maxSpec) maxSpec = inner.Specificity;
+                                }
+                            }
+                            (anyOf ??= new List<CssSelector[]>()).Add(valid.ToArray());
+                            if (name == "is" && valid.Count > 0)
+                            {
+                                a += (maxSpec >> 16) & 255;
+                                b += (maxSpec >> 8) & 255;
+                                c += maxSpec & 255;
+                            }
+                            break;
+                        }
+                        case "not":
+                        {
+                            if (arg == null || depth >= 16) return null;
+                            var nots = new List<CssCompound>();
+                            List<CssSelector> notSels = null;
+                            int maxSpec = 0;
+                            foreach (string alt in CssStyleSheet.SplitTopLevel(arg, ','))
+                            {
+                                string t = alt.Trim();
+                                if (t.Length == 0) return null;
+                                int q = 0, x = 0, y = 0, z = 0;
+                                CssCompound inner = ParseCompound(t, ref q, ref x, ref y, ref z, depth + 1);
+                                if (inner != null && q == t.Length)
+                                {
+                                    nots.Add(inner);
+                                    int spec = Math.Min(x, 255) * 65536 + Math.Min(y, 255) * 256 + Math.Min(z, 255);
+                                    if (spec > maxSpec) maxSpec = spec;
+                                }
+                                else
+                                {
+                                    CssSelector sel = Parse(t, depth + 1);
+                                    if (sel == null) return null;
+                                    (notSels ??= new List<CssSelector>()).Add(sel);
+                                    if (sel.Specificity > maxSpec) maxSpec = sel.Specificity;
+                                }
+                            }
+                            if (nots.Count == 0 && notSels == null) return null;
+                            a += (maxSpec >> 16) & 255;
+                            b += (maxSpec >> 8) & 255;
+                            c += maxSpec & 255;
+                            if (nots.Count > 0)
+                            {
+                                if (cmp.Not != null) nots.AddRange(cmp.Not);
+                                cmp.Not = nots.ToArray();
+                            }
+                            if (notSels != null)
+                            {
+                                if (cmp.NotSelectors != null) notSels.AddRange(cmp.NotSelectors);
+                                cmp.NotSelectors = notSels.ToArray();
+                            }
+                            break;
+                        }
                         default:
                             return null;
                     }
@@ -554,26 +715,203 @@ namespace ZonderqOS.Web
                 return null;
             cmp.Classes = classes?.ToArray();
             cmp.Attributes = attrs?.ToArray();
+            cmp.NthChild = nths?.ToArray();
+            cmp.AnyOf = anyOf?.ToArray();
             return cmp;
         }
+
+        private static int FindMatchingBracket(string s, int openIdx)
+        {
+            for (int i = openIdx + 1; i < s.Length; i++)
+            {
+                char ch = s[i];
+                if (ch == '"' || ch == '\'')
+                {
+                    i = SkipQuoted(s, i);
+                    if (i < 0) return -1;
+                    continue;
+                }
+                if (ch == '\\') { i++; continue; }
+                if (ch == ']') return i;
+            }
+            return -1;
+        }
+
+        private static int FindMatchingParen(string s, int openIdx)
+        {
+            int depth = 1;
+            for (int i = openIdx + 1; i < s.Length; i++)
+            {
+                char ch = s[i];
+                if (ch == '"' || ch == '\'')
+                {
+                    i = SkipQuoted(s, i);
+                    if (i < 0) return -1;
+                    continue;
+                }
+                if (ch == '\\') { i++; continue; }
+                if (ch == '(') depth++;
+                else if (ch == ')' && --depth == 0) return i;
+            }
+            return -1;
+        }
+
+        private static int SkipQuoted(string s, int openQuoteIdx)
+        {
+            char q = s[openQuoteIdx];
+            for (int i = openQuoteIdx + 1; i < s.Length; i++)
+            {
+                if (s[i] == '\\') { i++; continue; }
+                if (s[i] == q) return i;
+            }
+            return -1;
+        }
+
+        private static bool TryParseNth(string raw, out int a, out int b)
+        {
+            a = 0; b = 0;
+            if (string.IsNullOrEmpty(raw)) return false;
+            string s = raw.Trim().ToLowerInvariant();
+            if (s.Length == 0) return false;
+            if (s == "odd") { a = 2; b = 1; return true; }
+            if (s == "even") { a = 2; b = 0; return true; }
+            int nPos = s.IndexOf('n');
+            if (nPos < 0)
+                return TryParseStrictInt(s, 0, s.Length, out b);
+            if (nPos == 0) a = 1;
+            else if (nPos == 1 && s[0] == '+') a = 1;
+            else if (nPos == 1 && s[0] == '-') a = -1;
+            else if (!TryParseStrictInt(s, 0, nPos, out a)) return false;
+            int p = nPos + 1;
+            while (p < s.Length && char.IsWhiteSpace(s[p])) p++;
+            if (p == s.Length) { b = 0; return true; }
+            char sign = s[p];
+            if (sign != '+' && sign != '-') return false;
+            p++;
+            while (p < s.Length && char.IsWhiteSpace(s[p])) p++;
+            if (!TryParseUnsignedInt(s, p, s.Length, out int mag)) return false;
+            b = sign == '-' ? -mag : mag;
+            return true;
+        }
+
+        private static bool TryParseStrictInt(string s, int start, int end, out int val)
+        {
+            val = 0;
+            if (start >= end) return false;
+            bool neg = false;
+            int i = start;
+            if (s[i] == '+' || s[i] == '-') { neg = s[i] == '-'; i++; }
+            if (!TryParseUnsignedInt(s, i, end, out int mag)) return false;
+            val = neg ? -mag : mag;
+            return true;
+        }
+
+        private static bool TryParseUnsignedInt(string s, int start, int end, out int val)
+        {
+            val = 0;
+            if (start >= end) return false;
+            long acc = 0;
+            for (int i = start; i < end; i++)
+            {
+                char c = s[i];
+                if (c < '0' || c > '9') return false;
+                acc = acc * 10 + (c - '0');
+                if (acc > 1000000) return false;
+            }
+            val = (int)acc;
+            return true;
+        }
+
+        private static readonly char[] AttrOps = { '=', '~', '^', '$', '*', '|' };
 
         private static CssAttributeTest ParseAttribute(string inner)
         {
             inner = inner.Trim();
-            int op = inner.IndexOfAny(new[] { '=', '~', '^', '$', '*', '|' });
+            if (inner.Length == 0) return null;
+            int op = inner.IndexOfAny(AttrOps);
             if (op < 0)
-                return new CssAttributeTest { Name = inner.ToLowerInvariant() };
+            {
+                for (int i = 0; i < inner.Length; i++)
+                {
+                    char c = inner[i];
+                    if (char.IsWhiteSpace(c) || c == '"' || c == '\'' || c == '[' || c == ']')
+                        return null;
+                }
+                return new CssAttributeTest { Name = UnescapeString(inner).ToLowerInvariant() };
+            }
             char kind = inner[op];
             int eq = kind == '=' ? op : op + 1;
             if (eq >= inner.Length || inner[eq] != '=')
                 return null;
-            string name = inner.Substring(0, op).Trim().ToLowerInvariant();
-            string value = inner.Substring(eq + 1).Trim();
-            if (value.EndsWith(" i", StringComparison.OrdinalIgnoreCase) || value.EndsWith(" s", StringComparison.OrdinalIgnoreCase))
-                value = value.Substring(0, value.Length - 2).Trim();
-            if (value.Length >= 2 && (value[0] == '"' || value[0] == '\'') && value[value.Length - 1] == value[0])
-                value = value.Substring(1, value.Length - 2);
-            return name.Length == 0 ? null : new CssAttributeTest { Name = name, Op = kind, Value = value };
+            string name = inner.Substring(0, op).Trim();
+            if (name.Length == 0) return null;
+            for (int i = 0; i < name.Length; i++)
+            {
+                char c = name[i];
+                if (char.IsWhiteSpace(c) || c == '"' || c == '\'' || c == '[' || c == ']')
+                    return null;
+            }
+            name = UnescapeString(name).ToLowerInvariant();
+            string rhs = inner.Substring(eq + 1).Trim();
+            if (rhs.Length == 0)
+                return null;
+            bool ignoreCase = false;
+            string value;
+            if (rhs[0] == '"' || rhs[0] == '\'')
+            {
+                int close = SkipQuoted(rhs, 0);
+                if (close < 0) return null;
+                value = UnescapeString(rhs.Substring(1, close - 1));
+                string tail = rhs.Substring(close + 1).Trim();
+                if (tail.Length > 0)
+                {
+                    if (tail.Equals("i", StringComparison.OrdinalIgnoreCase)) ignoreCase = true;
+                    else if (tail.Equals("s", StringComparison.OrdinalIgnoreCase)) ignoreCase = false;
+                    else return null;
+                }
+            }
+            else
+            {
+                int ws = -1;
+                for (int i = 0; i < rhs.Length; i++)
+                {
+                    if (rhs[i] == '\\') { i++; continue; }
+                    if (char.IsWhiteSpace(rhs[i])) { ws = i; break; }
+                }
+                string rawVal;
+                if (ws >= 0)
+                {
+                    rawVal = rhs.Substring(0, ws);
+                    string tail = rhs.Substring(ws + 1).Trim();
+                    if (tail.Equals("i", StringComparison.OrdinalIgnoreCase)) ignoreCase = true;
+                    else if (tail.Equals("s", StringComparison.OrdinalIgnoreCase)) ignoreCase = false;
+                    else return null;
+                }
+                else
+                {
+                    rawVal = rhs;
+                }
+                for (int i = 0; i < rawVal.Length; i++)
+                {
+                    if (rawVal[i] == '\\') { i++; continue; }
+                    if (rawVal[i] == '"' || rawVal[i] == '\'' || rawVal[i] == '[' || rawVal[i] == ']')
+                        return null;
+                }
+                value = UnescapeString(rawVal);
+            }
+            return new CssAttributeTest { Name = name, Op = kind, Value = value, IgnoreCase = ignoreCase };
+        }
+
+        private static string UnescapeString(string s)
+        {
+            if (s.IndexOf('\\') < 0) return s;
+            var sb = new StringBuilder(s.Length);
+            for (int i = 0; i < s.Length; i++)
+            {
+                if (s[i] == '\\' && i + 1 < s.Length) { sb.Append(s[i + 1]); i++; }
+                else sb.Append(s[i]);
+            }
+            return sb.ToString();
         }
 
         private static bool IsNameChar(char ch) => char.IsLetterOrDigit(ch) || ch == '-' || ch == '_' || ch > 127 || ch == '\\';
@@ -643,7 +981,8 @@ namespace ZonderqOS.Web
                         return false;
                 }
             }
-            if (v.StartsWith("rgb", StringComparison.Ordinal) || v.StartsWith("hsl", StringComparison.Ordinal))
+            if (v.StartsWith("rgb(", StringComparison.Ordinal) || v.StartsWith("rgba(", StringComparison.Ordinal) ||
+                v.StartsWith("hsl(", StringComparison.Ordinal) || v.StartsWith("hsla(", StringComparison.Ordinal))
             {
                 int open = v.IndexOf('('), close = v.LastIndexOf(')');
                 if (open < 0 || close < open) return false;
@@ -661,7 +1000,7 @@ namespace ZonderqOS.Web
                 }
                 else
                 {
-                    if (!Number(parts[0].Replace("deg", string.Empty), out float hue) ||
+                    if (!ParseHue(parts[0], out float hue) ||
                         !Fraction(parts[1], 1, out float sat) || !Fraction(parts[2], 1, out float lig))
                         return false;
                     Hsl(hue, sat, lig, out r, out g, out b);
@@ -671,6 +1010,31 @@ namespace ZonderqOS.Web
             }
             if (v == "transparent") { argb = 0; return true; }
             return Named(v, out argb);
+        }
+
+        private static bool ParseHue(string s, out float deg)
+        {
+            if (s.EndsWith("deg", StringComparison.Ordinal))
+                return Number(s.Substring(0, s.Length - 3), out deg);
+            if (s.EndsWith("turn", StringComparison.Ordinal))
+            {
+                if (!Number(s.Substring(0, s.Length - 4), out float t)) { deg = 0; return false; }
+                deg = t * 360f;
+                return true;
+            }
+            if (s.EndsWith("rad", StringComparison.Ordinal))
+            {
+                if (!Number(s.Substring(0, s.Length - 3), out float r)) { deg = 0; return false; }
+                deg = r * (180f / (float)Math.PI);
+                return true;
+            }
+            if (s.EndsWith("grad", StringComparison.Ordinal))
+            {
+                if (!Number(s.Substring(0, s.Length - 4), out float g)) { deg = 0; return false; }
+                deg = g * 0.9f;
+                return true;
+            }
+            return Number(s, out deg);
         }
 
         private static bool Fraction(string s, float scale, out float value)
@@ -789,22 +1153,35 @@ namespace ZonderqOS.Web
 
         public static int LengthPx(string v, float fontPx, float rootPx, int percentBasis, int fallback)
         {
-            if (string.IsNullOrEmpty(v)) return fallback;
+            if (TryLengthPxFloat(v, fontPx, rootPx, percentBasis, out float px))
+                return (int)Math.Round(px);
+            return fallback;
+        }
+
+        internal static bool TryLengthPxFloat(string v, float fontPx, float rootPx, int percentBasis, out float px)
+        {
+            px = 0f;
+            if (string.IsNullOrEmpty(v)) return false;
             v = v.Trim().ToLowerInvariant();
-            if (v == "0") return 0;
+            if (v == "0") { px = 0f; return true; }
             int u = v.Length;
             while (u > 0 && (char.IsLetter(v[u - 1]) || v[u - 1] == '%')) u--;
-            if (!Number(v.Substring(0, u), out float n)) return fallback;
+            if (!Number(v.Substring(0, u), out float n)) return false;
             switch (v.Substring(u))
             {
-                case "px": return (int)Math.Round(n);
-                case "em": return (int)Math.Round(n * fontPx);
-                case "rem": return (int)Math.Round(n * rootPx);
-                case "pt": return (int)Math.Round(n * 4 / 3);
-                case "ex": case "ch": return (int)Math.Round(n * fontPx / 2);
-                case "%": return percentBasis >= 0 ? (int)Math.Round(n * percentBasis / 100) : fallback;
-                case "": return n == 0 ? 0 : fallback;
-                default: return fallback;
+                case "px": px = n; return true;
+                case "em": px = n * fontPx; return true;
+                case "rem": px = n * rootPx; return true;
+                case "pt": px = n * 4f / 3f; return true;
+                case "ex": case "ch": px = n * fontPx / 2f; return true;
+                case "%":
+                    if (percentBasis < 0) return false;
+                    px = n * percentBasis / 100f;
+                    return true;
+                case "":
+                    if (n == 0f) { px = 0f; return true; }
+                    return false;
+                default: return false;
             }
         }
 
@@ -840,8 +1217,23 @@ namespace ZonderqOS.Web
 
     public enum CssDisplay : byte { Default, None, Inline, Block }
     public enum CssAlign : byte { Default, Left, Center, Right }
-    public enum CssDecoration : byte { Default, None, Underline }
+    [Flags]
+    public enum CssDecoration : byte { Default = 0, None = 1, Underline = 2, LineThrough = 4, Overline = 8 }
     public enum CssFloat : byte { None, Left, Right }
+    public enum CssVisibility : byte { Visible, Hidden, Collapse }
+    public enum CssOverflow : byte { Visible, Hidden, Scroll, Auto, Clip }
+    public enum CssPosition : byte { Static, Relative, Absolute, Fixed, Sticky }
+    public enum CssBorderStyle : byte { None, Hidden, Solid, Dotted, Dashed, Double, Groove, Ridge, Inset, Outset }
+    public enum CssWhiteSpaceMode : byte { Normal, Nowrap, Pre, PreWrap, PreLine, BreakSpaces }
+    public enum CssWordBreakMode : byte { Normal, BreakAll, KeepAll, BreakWord }
+    public enum CssOverflowWrapMode : byte { Normal, BreakWord, Anywhere }
+
+    public struct CssBorderSide
+    {
+        public int Width;
+        public uint Color;
+        public CssBorderStyle Style;
+    }
 
     /// <summary>The computed values the layout uses for one element.</summary>
     public sealed class CssComputed
@@ -850,23 +1242,53 @@ namespace ZonderqOS.Web
         public uint Color;              // 0 = not set by the page
         public float FontPx = 16;
         public bool FontSet;            // a page rule set the size (else the tag decides)
+        public float RootFontPx = 16;
         public int Weight;              // 0 = not set, else 100..900
         public bool Mono;
+        public string FontFamily;
         public CssAlign Align;
         public bool Pre;
+        public CssWhiteSpaceMode WhiteSpace;
         public bool ListNone;
+        public CssVisibility Visibility;
         public bool Invisible;
+        public float LineHeight;        // computed px (0 = normal)
+        internal float LineHeightFactor;
+        public float LetterSpacing;     // computed px (0 = normal)
+        public CssWordBreakMode WordBreak;
+        public CssOverflowWrapMode OverflowWrap;
         public Dictionary<string, string> Vars;
 
         // Not inherited
         public CssDisplay Display;
         public uint Background;         // 0 = transparent
-        public int MarginTop = -1, MarginBottom = -1;   // -1 = not set
+        public string BackgroundImage;
+        public int MarginTop = -1, MarginBottom = -1, MarginLeft = -1, MarginRight = -1;   // -1 = not set
         public int Indent;              // margin-left + padding-left, px
-        public int PadTop, PadBottom;
-        public int Width = -1;          // px of the content box, -1 = auto
+        public int PadTop, PadRight, PadBottom, PadLeft;
+        public int Width = -1, MinWidth = -1, MaxWidth = -1;          // -1 = auto/none
+        public int Height = -1, MinHeight = -1, MaxHeight = -1;       // -1 = auto/none
         public bool CenterBox;          // margin-left/right: auto
+        public bool BorderBox;          // box-sizing: border-box
+        public CssBorderSide BorderTop, BorderRight, BorderBottom, BorderLeft;
+        public int BorderTopWidth => BorderTop.Width;
+        public int BorderRightWidth => BorderRight.Width;
+        public int BorderBottomWidth => BorderBottom.Width;
+        public int BorderLeftWidth => BorderLeft.Width;
+        public uint BorderTopColor => BorderTop.Color;
+        public uint BorderRightColor => BorderRight.Color;
+        public uint BorderBottomColor => BorderBottom.Color;
+        public uint BorderLeftColor => BorderLeft.Color;
+        public int BorderRadiusTL, BorderRadiusTR, BorderRadiusBR, BorderRadiusBL;
+        public CssPosition Position;
+        public int Left = int.MinValue, Top = int.MinValue, Right = int.MinValue, Bottom = int.MinValue;
+        public int ZIndex;
+        public bool HasZIndex;
+        public float Opacity = 1f;
+        public CssOverflow Overflow, OverflowX, OverflowY;
         public CssDecoration Decoration;
+        public CssDecoration TextDecoration => Decoration;
+        public string BoxShadow;
         public bool OffScreen;          // positioned away or clipped: text for screen readers only
         public CssFloat Float;
         public bool Flex;               // display:flex or inline-flex
@@ -879,8 +1301,25 @@ namespace ZonderqOS.Web
         {
             return new CssComputed
             {
-                Color = Color, FontPx = FontPx, FontSet = FontSet, Weight = Weight, Mono = Mono, Align = Align,
-                Pre = Pre, ListNone = ListNone, Invisible = Invisible, Vars = Vars
+                Color = Color,
+                FontPx = FontPx,
+                FontSet = FontSet,
+                RootFontPx = RootFontPx,
+                Weight = Weight,
+                Mono = Mono,
+                FontFamily = FontFamily,
+                Align = Align,
+                Pre = Pre,
+                WhiteSpace = WhiteSpace,
+                ListNone = ListNone,
+                Visibility = Visibility,
+                Invisible = Visibility != CssVisibility.Visible,
+                LineHeight = LineHeight,
+                LineHeightFactor = LineHeightFactor,
+                LetterSpacing = LetterSpacing,
+                WordBreak = WordBreak,
+                OverflowWrap = OverflowWrap,
+                Vars = Vars
             };
         }
     }
@@ -904,7 +1343,26 @@ namespace ZonderqOS.Web
         // ("#id", ".class", tag). Active once the walker calls Push for the root.
         private readonly Dictionary<string, int> _ancestors = new Dictionary<string, int>(StringComparer.Ordinal);
         private readonly List<string[]> _pushed = new List<string[]>();
+        private readonly int[] _ruleStamp;
+        private int _stamp;
+        private float _rootFontPx = 16f;
+        private readonly Dictionary<CssDeclaration, VarCacheEntry> _varCache = new Dictionary<CssDeclaration, VarCacheEntry>();
+        private readonly Dictionary<string, string> _rawVars = new Dictionary<string, string>(StringComparer.Ordinal);
+        private readonly List<string> _varKeys = new List<string>();
+        private readonly HashSet<string> _visitingVars = new HashSet<string>(StringComparer.Ordinal);
+        private readonly HashSet<string> _resolvedVars = new HashSet<string>(StringComparer.Ordinal);
         private bool _filter;
+
+        private struct VarCacheEntry
+        {
+            public Dictionary<string, string> Vars;
+            public string Resolved;
+            public string Lower;
+            public bool Valid;
+        }
+
+        /// <summary>Optional callback to query interaction state for an element (including ancestors/siblings).</summary>
+        public Func<HtmlNode, CssPseudoState> StateProvider;
 
         public int RuleCount { get; private set; }
 
@@ -937,7 +1395,7 @@ namespace ZonderqOS.Web
                 _filter = false;
         }
 
-        /// <summary>The element's filter keys: its tag, "#id" and ".class" for each class (cached for the last element).</summary>
+        /// <summary>The element's filter keys: its tag, "#id" and ".class" for each class (deduplicated, cached).</summary>
         private string[] KeysOf(HtmlNode n)
         {
             if (n.CssKeys != null)
@@ -951,9 +1409,14 @@ namespace ZonderqOS.Web
                 int start = -1;
                 for (int i = 0; i <= cls.Length; i++)
                 {
-                    bool sp = i == cls.Length || cls[i] == ' ' || cls[i] == '\t' || cls[i] == '\n' || cls[i] == '\r';
+                    bool sp = i == cls.Length || cls[i] == ' ' || cls[i] == '\t' || cls[i] == '\n' || cls[i] == '\r' || cls[i] == '\f';
                     if (!sp) { if (start < 0) start = i; continue; }
-                    if (start >= 0) { list.Add("." + cls.Substring(start, i - start)); start = -1; }
+                    if (start >= 0)
+                    {
+                        string key = "." + cls.Substring(start, i - start);
+                        if (!list.Contains(key)) list.Add(key);
+                        start = -1;
+                    }
                 }
             }
             n.CssKeys = list.ToArray();
@@ -980,6 +1443,7 @@ namespace ZonderqOS.Web
                     RuleCount++;
                 }
             }
+            _ruleStamp = RuleCount > 0 ? new int[RuleCount] : Array.Empty<int>();
         }
 
         private static void Add(Dictionary<string, List<CssRule>> map, string key, CssRule rule)
@@ -991,19 +1455,43 @@ namespace ZonderqOS.Web
 
         /// <summary>Computes an element's style from its parent's.</summary>
         public CssComputed Compute(HtmlNode n, CssComputed parent, bool isRoot)
+            => Compute(n, parent, isRoot, CssPseudoState.None);
+
+        /// <summary>Computes an element's style from its parent's with an explicit element interaction state.</summary>
+        public CssComputed Compute(HtmlNode n, CssComputed parent, bool isRoot, CssPseudoState state)
+            => Compute(n, parent, isRoot, new CssMatchContext { State = state, StateProvider = StateProvider });
+
+        /// <summary>Computes an element's style from its parent's with a match context.</summary>
+        public CssComputed Compute(HtmlNode n, CssComputed parent, bool isRoot, CssMatchContext context)
         {
+            bool rootNode = isRoot || n.Tag == "html";
+            CssPseudoState selfState = context.State;
+            Func<HtmlNode, CssPseudoState> stateProvider = context.StateProvider ?? StateProvider;
+            if (selfState == CssPseudoState.None && stateProvider != null)
+                selfState = stateProvider(n);
+
             CssComputed s = parent.InheritFrom();
+            float rootPx = rootNode ? 16f : (parent.RootFontPx > 0f && parent.RootFontPx != 16f ? parent.RootFontPx : _rootFontPx);
+            s.RootFontPx = rootPx;
             UserAgentDefaults(n, s, parent);
+            if (s.LineHeightFactor > 0f && s.FontPx != parent.FontPx)
+                s.LineHeight = s.FontPx * s.LineHeightFactor;
+
+            if (++_stamp == int.MaxValue)
+            {
+                Array.Clear(_ruleStamp, 0, _ruleStamp.Length);
+                _stamp = 1;
+            }
             _candidates.Clear();
             string id = n.GetAttribute("id");
-            if (id != null && _byId.TryGetValue(id, out List<CssRule> l)) _candidates.AddRange(l);
+            if (!string.IsNullOrEmpty(id) && _byId.TryGetValue(id, out List<CssRule> l)) AddUnique(l);
             foreach (string key in KeysOf(n))
             {
                 if (key[0] == '.' && _byClass.TryGetValue(key, out l))
                     AddUnique(l);
             }
-            if (_byTag.TryGetValue(n.Tag, out l)) _candidates.AddRange(l);
-            _candidates.AddRange(_universal);
+            if (_byTag.TryGetValue(n.Tag, out l)) AddUnique(l);
+            AddUnique(_universal);
 
             _normal.Clear();
             _important.Clear();
@@ -1016,7 +1504,7 @@ namespace ZonderqOS.Web
                     CssRule r = _candidates[i];
                     if (_filter && r.Selector.AncestorKeys != null && !AncestorsMayMatch(r.Selector.AncestorKeys))
                         continue;
-                    if (Matches(r.Selector, n, isRoot))
+                    if (Matches(r.Selector, n, isRoot, selfState, stateProvider))
                         _candidates[matched++] = r;
                 }
                 _candidates.RemoveRange(matched, _candidates.Count - matched);
@@ -1032,19 +1520,32 @@ namespace ZonderqOS.Web
                     (d.Important ? _important : _normal).Add(d);
 
             // Custom properties first: other declarations of this element may use them.
-            bool ownVars = false;
-            ApplyVars(s, _normal, ref ownVars);
-            ApplyVars(s, _important, ref ownVars);
+            ApplyVars(s, parent);
             Dictionary<string, string> props = null;
             _box.Clear();
-            foreach (CssDeclaration d in _normal) Apply(s, parent, d, ref props);
-            foreach (CssDeclaration d in _important) Apply(s, parent, d, ref props);
+            foreach (CssDeclaration d in _normal) Apply(s, parent, d, ref props, rootPx);
+            foreach (CssDeclaration d in _important) Apply(s, parent, d, ref props, rootPx);
+            if (rootNode)
+            {
+                s.RootFontPx = s.FontPx;
+                _rootFontPx = s.FontPx;
+            }
             FinishBox(s, props, parent);
             return s;
         }
 
-        // A rule is indexed under its subject's first class only, so it is added once.
-        private void AddUnique(List<CssRule> rules) => _candidates.AddRange(rules);
+        private void AddUnique(List<CssRule> rules)
+        {
+            for (int i = 0; i < rules.Count; i++)
+            {
+                CssRule r = rules[i];
+                if (_ruleStamp[r.Order] != _stamp)
+                {
+                    _ruleStamp[r.Order] = _stamp;
+                    _candidates.Add(r);
+                }
+            }
+        }
 
         private void SortCandidates()
         {
@@ -1132,40 +1633,87 @@ namespace ZonderqOS.Web
 
         // ---- selector matching ------------------------------------------------
 
-        private static bool Matches(CssSelector sel, HtmlNode n, bool isRoot)
+        private static bool IsElement(HtmlNode p) => p != null && p.Tag != null && p.Tag != "#document";
+
+        private static bool IsRootNode(HtmlNode n)
+            => n != null && (n.Tag == "html" || n.Parent == null || n.Parent.Tag == null || n.Parent.Tag == "#document");
+
+        private static CssPseudoState StateOf(HtmlNode node, Func<HtmlNode, CssPseudoState> provider)
+            => provider != null ? provider(node) : CssPseudoState.None;
+
+        private static bool Matches(CssSelector sel, HtmlNode n, bool isRoot, CssPseudoState state, Func<HtmlNode, CssPseudoState> stateProvider)
         {
-            if (!MatchCompound(sel.Parts[0], n, isRoot))
+            if (!MatchCompound(sel.Parts[0], n, isRoot, state, stateProvider))
                 return false;
-            return MatchFrom(sel, 1, n);
+            return MatchFrom(sel, 1, n, stateProvider);
         }
 
-        private static bool MatchFrom(CssSelector sel, int part, HtmlNode n)
+        private static bool MatchFrom(CssSelector sel, int part, HtmlNode n, Func<HtmlNode, CssPseudoState> stateProvider)
         {
             if (part >= sel.Parts.Length)
                 return true;
             char comb = sel.Combinators[part - 1];
-            HtmlNode p = n.Parent;
             if (comb == '>')
-                return p != null && p.Tag != null && MatchCompound(sel.Parts[part], p, p.Parent == null || p.Parent.Tag == null) && MatchFrom(sel, part + 1, p);
-            for (; p != null && p.Tag != null; p = p.Parent)
             {
-                if (MatchCompound(sel.Parts[part], p, p.Parent == null || p.Parent.Tag == null) && MatchFrom(sel, part + 1, p))
-                    return true;
+                HtmlNode p = n.Parent;
+                return IsElement(p) &&
+                       MatchCompound(sel.Parts[part], p, IsRootNode(p), StateOf(p, stateProvider), stateProvider) &&
+                       MatchFrom(sel, part + 1, p, stateProvider);
+            }
+            if (comb == ' ')
+            {
+                for (HtmlNode p = n.Parent; IsElement(p); p = p.Parent)
+                {
+                    if (MatchCompound(sel.Parts[part], p, IsRootNode(p), StateOf(p, stateProvider), stateProvider) &&
+                        MatchFrom(sel, part + 1, p, stateProvider))
+                        return true;
+                }
+                return false;
+            }
+            if (comb == '+' || comb == '~')
+            {
+                HtmlNode p = n.Parent;
+                if (p == null || p.Children == null)
+                    return false;
+                List<HtmlNode> kids = p.Children;
+                int idx = -1;
+                for (int i = 0; i < kids.Count; i++)
+                {
+                    if (ReferenceEquals(kids[i], n)) { idx = i; break; }
+                }
+                if (idx <= 0)
+                    return false;
+                for (int i = idx - 1; i >= 0; i--)
+                {
+                    HtmlNode sib = kids[i];
+                    if (sib.IsText || sib.Tag == "#document")
+                        continue;
+                    if (MatchCompound(sel.Parts[part], sib, IsRootNode(sib), StateOf(sib, stateProvider), stateProvider) &&
+                        MatchFrom(sel, part + 1, sib, stateProvider))
+                        return true;
+                    if (comb == '+')
+                        return false;
+                }
+                return false;
             }
             return false;
         }
 
-        private static bool MatchCompound(CssCompound c, HtmlNode n, bool isRoot)
+        private static bool MatchCompound(CssCompound c, HtmlNode n, bool isRoot, CssPseudoState state, Func<HtmlNode, CssPseudoState> stateProvider)
         {
-            if (n.Tag == null) return false;
+            if (n.Tag == null || n.Tag == "#document") return false;
             if (c.Tag != null && c.Tag != n.Tag) return false;
             if (c.Id != null && n.GetAttribute("id") != c.Id) return false;
+            if ((c.RequiredState & state) != c.RequiredState) return false;
+            if (c.Checked && !IsChecked(n, state)) return false;
+            if (c.Disabled && !IsDisabled(n, state)) return false;
+            if (c.Enabled && !IsEnabled(n, state)) return false;
             if (c.Classes != null)
             {
                 string cls = n.GetAttribute("class");
                 if (cls == null) return false;
                 foreach (string want in c.Classes)
-                    if (!HasWord(cls, want)) return false;
+                    if (!HasWord(cls, want, StringComparison.Ordinal)) return false;
             }
             if (c.Attributes != null)
             {
@@ -1174,20 +1722,116 @@ namespace ZonderqOS.Web
             }
             if (c.Root && !(n.Tag == "html" || isRoot)) return false;
             if (c.Link && !(n.Tag == "a" && n.GetAttribute("href") != null)) return false;
-            if (c.FirstChild || c.LastChild)
+            if (c.FirstChild || c.LastChild || c.NthChild != null)
             {
                 HtmlNode p = n.Parent;
-                if (p == null) return false;
+                if (p == null || p.Children == null) return false;
                 if (c.FirstChild && FirstElement(p, true) != n) return false;
                 if (c.LastChild && FirstElement(p, false) != n) return false;
+                if (c.NthChild != null)
+                {
+                    int pos = ElementIndex1Based(p, n);
+                    if (pos <= 0) return false;
+                    foreach (CssNthRule rule in c.NthChild)
+                        if (!MatchesNth(rule.A, rule.B, pos)) return false;
+                }
             }
             if (c.Empty && n.Children != null && n.Children.Count > 0) return false;
             if (c.Not != null)
             {
                 foreach (CssCompound x in c.Not)
-                    if (MatchCompound(x, n, isRoot)) return false;
+                    if (MatchCompound(x, n, isRoot, state, stateProvider)) return false;
+            }
+            if (c.NotSelectors != null)
+            {
+                foreach (CssSelector xs in c.NotSelectors)
+                    if (Matches(xs, n, isRoot, state, stateProvider)) return false;
+            }
+            if (c.AnyOf != null)
+            {
+                foreach (CssSelector[] group in c.AnyOf)
+                {
+                    bool anyMatched = false;
+                    for (int i = 0; i < group.Length; i++)
+                    {
+                        if (Matches(group[i], n, isRoot, state, stateProvider)) { anyMatched = true; break; }
+                    }
+                    if (!anyMatched) return false;
+                }
             }
             return true;
+        }
+
+        private static bool IsChecked(HtmlNode n, CssPseudoState state)
+        {
+            if ((state & CssPseudoState.Checked) != 0) return true;
+            if (n.Tag == "input")
+            {
+                string type = (n.GetAttribute("type") ?? "text").Trim();
+                return (type.Equals("checkbox", StringComparison.OrdinalIgnoreCase) ||
+                        type.Equals("radio", StringComparison.OrdinalIgnoreCase)) &&
+                       n.GetAttribute("checked") != null;
+            }
+            return n.Tag == "option" && n.GetAttribute("selected") != null;
+        }
+
+        private static bool IsDisableable(string tag)
+            => tag == "button" || tag == "input" || tag == "select" || tag == "textarea" ||
+               tag == "optgroup" || tag == "option" || tag == "fieldset";
+
+        private static bool HasHtmlDisabled(HtmlNode n)
+        {
+            if (n.GetAttribute("disabled") != null) return true;
+            if (n.Tag == "button" || n.Tag == "input" || n.Tag == "select" || n.Tag == "textarea")
+            {
+                HtmlNode prevChild = n;
+                for (HtmlNode anc = n.Parent; IsElement(anc); prevChild = anc, anc = anc.Parent)
+                {
+                    if (anc.Tag == "fieldset" && anc.GetAttribute("disabled") != null)
+                    {
+                        // Descendants of the fieldset's first legend child are not disabled by the fieldset.
+                        HtmlNode firstLegend = null;
+                        if (anc.Children != null)
+                        {
+                            for (int i = 0; i < anc.Children.Count; i++)
+                            {
+                                if (!anc.Children[i].IsText && anc.Children[i].Tag == "legend") { firstLegend = anc.Children[i]; break; }
+                            }
+                        }
+                        if (firstLegend != null && ReferenceEquals(prevChild, firstLegend))
+                            return false;
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+
+        private static bool IsDisabled(HtmlNode n, CssPseudoState state)
+            => (state & CssPseudoState.Disabled) != 0 ||
+               ((state & CssPseudoState.Enabled) == 0 && IsDisableable(n.Tag) && HasHtmlDisabled(n));
+
+        private static bool IsEnabled(HtmlNode n, CssPseudoState state)
+            => !IsDisabled(n, state) && ((state & CssPseudoState.Enabled) != 0 || IsDisableable(n.Tag));
+
+        private static int ElementIndex1Based(HtmlNode parent, HtmlNode child)
+        {
+            List<HtmlNode> kids = parent.Children;
+            int idx = 0;
+            for (int i = 0; i < kids.Count; i++)
+            {
+                if (kids[i].IsText) continue;
+                idx++;
+                if (ReferenceEquals(kids[i], child)) return idx;
+            }
+            return 0;
+        }
+
+        private static bool MatchesNth(int a, int b, int pos)
+        {
+            if (a == 0) return pos == b;
+            if (a > 0) return pos >= b && (pos - b) % a == 0;
+            return pos <= b && (b - pos) % (-a) == 0;
         }
 
         private static HtmlNode FirstElement(HtmlNode parent, bool fromStart)
@@ -1207,23 +1851,25 @@ namespace ZonderqOS.Web
         private static bool MatchAttribute(CssAttributeTest t, string v)
         {
             if (v == null) return false;
+            StringComparison cmp = t.IgnoreCase ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
             switch (t.Op)
             {
                 case '\0': return true;
-                case '=': return v == t.Value;
-                case '~': return HasWord(v, t.Value);
-                case '^': return t.Value.Length > 0 && v.StartsWith(t.Value, StringComparison.Ordinal);
-                case '$': return t.Value.Length > 0 && v.EndsWith(t.Value, StringComparison.Ordinal);
-                case '*': return t.Value.Length > 0 && v.IndexOf(t.Value, StringComparison.Ordinal) >= 0;
-                case '|': return v == t.Value || v.StartsWith(t.Value + "-", StringComparison.Ordinal);
+                case '=': return string.Equals(v, t.Value, cmp);
+                case '~': return t.Value.Length > 0 && HasWord(v, t.Value, cmp);
+                case '^': return t.Value.Length > 0 && v.StartsWith(t.Value, cmp);
+                case '$': return t.Value.Length > 0 && v.EndsWith(t.Value, cmp);
+                case '*': return t.Value.Length > 0 && v.IndexOf(t.Value, cmp) >= 0;
+                case '|': return string.Equals(v, t.Value, cmp) || (v.Length > t.Value.Length && v[t.Value.Length] == '-' && v.StartsWith(t.Value, cmp));
                 default: return false;
             }
         }
 
-        internal static bool HasWord(string list, string word)
+        internal static bool HasWord(string list, string word, StringComparison cmp = StringComparison.Ordinal)
         {
+            if (string.IsNullOrEmpty(word)) return false;
             int i = 0;
-            while ((i = list.IndexOf(word, i, StringComparison.Ordinal)) >= 0)
+            while ((i = list.IndexOf(word, i, cmp)) >= 0)
             {
                 bool startOk = i == 0 || char.IsWhiteSpace(list[i - 1]);
                 int e = i + word.Length;
@@ -1236,123 +1882,467 @@ namespace ZonderqOS.Web
 
         // ---- values -----------------------------------------------------------
 
-        private static void ApplyVars(CssComputed s, List<CssDeclaration> decls, ref bool owned)
+        private void ApplyVars(CssComputed s, CssComputed parent)
         {
-            foreach (CssDeclaration d in decls)
+            bool hasCustom = false;
+            for (int i = 0; i < _normal.Count && !hasCustom; i++)
+                if (_normal[i].Property.StartsWith("--", StringComparison.Ordinal)) hasCustom = true;
+            for (int i = 0; i < _important.Count && !hasCustom; i++)
+                if (_important[i].Property.StartsWith("--", StringComparison.Ordinal)) hasCustom = true;
+            if (!hasCustom)
+                return;
+
+            // Copy on write: elements without custom properties share their parent's map.
+            s.Vars = s.Vars == null
+                ? new Dictionary<string, string>(StringComparer.Ordinal)
+                : new Dictionary<string, string>(s.Vars, StringComparer.Ordinal);
+
+            _rawVars.Clear();
+            _varKeys.Clear();
+            _visitingVars.Clear();
+            _resolvedVars.Clear();
+
+            CollectRawVars(_normal, parent.Vars);
+            CollectRawVars(_important, parent.Vars);
+
+            for (int i = 0; i < _varKeys.Count; i++)
+                ResolveCustomProp(_varKeys[i], s.Vars, _rawVars, _visitingVars, _resolvedVars, out _);
+        }
+
+        private void CollectRawVars(List<CssDeclaration> decls, Dictionary<string, string> parentVars)
+        {
+            for (int i = 0; i < decls.Count; i++)
             {
+                CssDeclaration d = decls[i];
                 if (!d.Property.StartsWith("--", StringComparison.Ordinal))
                     continue;
-                if (!owned)
-                {
-                    // Copy on write: elements without custom properties share their parent's map.
-                    s.Vars = s.Vars == null
-                        ? new Dictionary<string, string>(StringComparer.Ordinal)
-                        : new Dictionary<string, string>(s.Vars, StringComparer.Ordinal);
-                    owned = true;
-                }
-                s.Vars[d.Property] = d.HasVar ? Resolve(d.Value, s.Vars, 0) : d.Value;
+                if (!_rawVars.ContainsKey(d.Property))
+                    _varKeys.Add(d.Property);
+                string trimmed = d.Value.Trim();
+                if (trimmed.Equals("initial", StringComparison.OrdinalIgnoreCase))
+                    _rawVars[d.Property] = null;
+                else if (trimmed.Equals("inherit", StringComparison.OrdinalIgnoreCase) ||
+                         trimmed.Equals("unset", StringComparison.OrdinalIgnoreCase))
+                    _rawVars[d.Property] = parentVars != null && parentVars.TryGetValue(d.Property, out string pv) ? pv : null;
+                else
+                    _rawVars[d.Property] = d.Value;
             }
         }
 
-        /// <summary>Replaces var(--name, fallback) references.</summary>
-        internal static string Resolve(string value, Dictionary<string, string> vars, int depth)
+        private static bool ResolveCustomProp(
+            string name,
+            Dictionary<string, string> sVars,
+            Dictionary<string, string> rawVars,
+            HashSet<string> visiting,
+            HashSet<string> resolved,
+            out string cycleHit)
         {
-            int p = value.IndexOf("var(", StringComparison.Ordinal);
-            if (p < 0 || depth > 8)
-                return value;
+            cycleHit = null;
+            if (resolved.Contains(name))
+                return sVars.ContainsKey(name);
+            if (!rawVars.TryGetValue(name, out string raw))
+                return sVars.ContainsKey(name);
+            if (visiting.Contains(name))
+            {
+                cycleHit = name;
+                return false;
+            }
+            if (raw == null)
+            {
+                sVars.Remove(name);
+                resolved.Add(name);
+                return false;
+            }
+            if (!CssStyleSheet.ContainsVar(raw))
+            {
+                sVars[name] = raw;
+                resolved.Add(name);
+                return true;
+            }
+            visiting.Add(name);
+            bool ok = TryResolveWithCustomResolver(raw, sVars, rawVars, visiting, resolved, 0, out string val, out cycleHit);
+            visiting.Remove(name);
+            if (ok)
+            {
+                sVars[name] = val;
+                resolved.Add(name);
+                return true;
+            }
+            sVars.Remove(name);
+            resolved.Add(name);
+            if (cycleHit == name)
+                cycleHit = null;
+            return false;
+        }
+
+        private static bool TryResolveWithCustomResolver(
+            string value,
+            Dictionary<string, string> sVars,
+            Dictionary<string, string> rawVars,
+            HashSet<string> visiting,
+            HashSet<string> resolvedSet,
+            int depth,
+            out string result,
+            out string cycleHit)
+        {
+            cycleHit = null;
+            if (depth > 12) { result = null; return false; }
+            int p = CssStyleSheet.FindVarOpen(value, 0);
+            if (p < 0) { result = value; return true; }
             var sb = new StringBuilder(value.Length + 16);
             int from = 0;
             while (p >= 0)
             {
                 sb.Append(value, from, p - from);
-                int q = p + 4, level = 1;
-                while (q < value.Length && level > 0) { if (value[q] == '(') level++; else if (value[q] == ')') level--; q++; }
-                string inner = value.Substring(p + 4, Math.Max(0, q - p - 5));
-                int comma = inner.IndexOf(',');
+                int q = FindVarClose(value, p + 4);
+                if (q < 0) { result = null; return false; }
+                string inner = value.Substring(p + 4, q - (p + 4));
+                int comma = FindTopLevelComma(inner);
                 string name = (comma < 0 ? inner : inner.Substring(0, comma)).Trim();
-                string replacement = null;
-                if (vars != null && vars.TryGetValue(name, out string v))
-                    replacement = v;
-                else if (comma >= 0)
-                    replacement = inner.Substring(comma + 1).Trim();
-                if (replacement != null)
-                    sb.Append(Resolve(replacement, vars, depth + 1));
-                from = q;
-                p = value.IndexOf("var(", from, StringComparison.Ordinal);
+                if (!name.StartsWith("--", StringComparison.Ordinal) || name.Length <= 2) { result = null; return false; }
+
+                bool ok = ResolveCustomProp(name, sVars, rawVars, visiting, resolvedSet, out string hit);
+                if (ok && sVars.TryGetValue(name, out string sub))
+                {
+                    sb.Append(sub);
+                }
+                else
+                {
+                    if (hit != null && visiting.Contains(hit))
+                    {
+                        cycleHit = hit;
+                        result = null;
+                        return false;
+                    }
+                    if (comma < 0) { result = null; return false; }
+                    string fbRaw = inner.Substring(comma + 1).Trim();
+                    if (!TryResolveWithCustomResolver(fbRaw, sVars, rawVars, visiting, resolvedSet, depth + 1, out string fb, out hit))
+                    {
+                        cycleHit = hit;
+                        result = null;
+                        return false;
+                    }
+                    sb.Append(fb);
+                }
+                from = q + 1;
+                p = CssStyleSheet.FindVarOpen(value, from);
             }
             sb.Append(value, from, value.Length - from);
-            return sb.ToString();
+            result = sb.ToString();
+            return true;
+        }
+
+        /// <summary>Replaces var(--name, fallback) references; returns false on IACVT.</summary>
+        internal static bool TryResolve(string value, Dictionary<string, string> vars, int depth, out string result)
+        {
+            if (depth > 12) { result = null; return false; }
+            int p = CssStyleSheet.FindVarOpen(value, 0);
+            if (p < 0) { result = value; return true; }
+            var sb = new StringBuilder(value.Length + 16);
+            int from = 0;
+            while (p >= 0)
+            {
+                sb.Append(value, from, p - from);
+                int q = FindVarClose(value, p + 4);
+                if (q < 0) { result = null; return false; }
+                string inner = value.Substring(p + 4, q - (p + 4));
+                int comma = FindTopLevelComma(inner);
+                string name = (comma < 0 ? inner : inner.Substring(0, comma)).Trim();
+                if (!name.StartsWith("--", StringComparison.Ordinal) || name.Length <= 2) { result = null; return false; }
+                if (vars != null && vars.TryGetValue(name, out string v) && v != null)
+                {
+                    if (!TryResolve(v, vars, depth + 1, out string sub)) { result = null; return false; }
+                    sb.Append(sub);
+                }
+                else if (comma >= 0)
+                {
+                    string fbRaw = inner.Substring(comma + 1).Trim();
+                    if (!TryResolve(fbRaw, vars, depth + 1, out string fb)) { result = null; return false; }
+                    sb.Append(fb);
+                }
+                else
+                {
+                    result = null;
+                    return false;
+                }
+                from = q + 1;
+                p = CssStyleSheet.FindVarOpen(value, from);
+            }
+            sb.Append(value, from, value.Length - from);
+            result = sb.ToString();
+            return true;
+        }
+
+        /// <summary>Replaces var(--name, fallback) references.</summary>
+        internal static string Resolve(string value, Dictionary<string, string> vars, int depth)
+            => TryResolve(value, vars, depth, out string resolved) ? resolved : string.Empty;
+
+        private static int FindVarClose(string s, int from)
+        {
+            int level = 1;
+            for (int i = from; i < s.Length; i++)
+            {
+                char c = s[i];
+                if (c == '"' || c == '\'')
+                {
+                    char q = c;
+                    i++;
+                    while (i < s.Length)
+                    {
+                        if (s[i] == '\\') { i += 2; continue; }
+                        if (s[i] == q) break;
+                        i++;
+                    }
+                    continue;
+                }
+                if (c == '\\') { i++; continue; }
+                if (c == '(') level++;
+                else if (c == ')' && --level == 0) return i;
+            }
+            return -1;
+        }
+
+        private static int FindTopLevelComma(string s)
+        {
+            int level = 0;
+            for (int i = 0; i < s.Length; i++)
+            {
+                char c = s[i];
+                if (c == '"' || c == '\'')
+                {
+                    char q = c;
+                    i++;
+                    while (i < s.Length)
+                    {
+                        if (s[i] == '\\') { i += 2; continue; }
+                        if (s[i] == q) break;
+                        i++;
+                    }
+                    continue;
+                }
+                if (c == '\\') { i++; continue; }
+                if (c == '(' || c == '[') level++;
+                else if ((c == ')' || c == ']') && level > 0) level--;
+                else if (c == ',' && level == 0) return i;
+            }
+            return -1;
         }
 
         private readonly Dictionary<string, string> _box = new Dictionary<string, string>(StringComparer.Ordinal);
 
-        private void Apply(CssComputed s, CssComputed parent, CssDeclaration d, ref Dictionary<string, string> box)
+        private void Apply(CssComputed s, CssComputed parent, CssDeclaration d, ref Dictionary<string, string> box, float rootPx)
         {
             string prop = d.Property;
             if (prop.StartsWith("--", StringComparison.Ordinal))
                 return;
-            string lv = d.Lower;
-            if (d.HasVar)
+            string resolved;
+            string lv;
+            if (!d.HasVar)
             {
-                if (lv == null || !ReferenceEquals(d.CachedVars, s.Vars))
+                resolved = d.Value;
+                lv = d.Lower;
+            }
+            else
+            {
+                if (_varCache.TryGetValue(d, out VarCacheEntry cached) && ReferenceEquals(cached.Vars, s.Vars))
                 {
-                    lv = Resolve(d.Value, s.Vars, 0).ToLowerInvariant();
-                    d.Lower = lv;
-                    d.CachedVars = s.Vars;
+                    if (!cached.Valid)
+                    {
+                        ApplyUnset(s, parent, prop, ref box);
+                        return;
+                    }
+                    resolved = cached.Resolved;
+                    lv = cached.Lower;
+                }
+                else
+                {
+                    bool ok = TryResolve(d.Value, s.Vars, 0, out resolved);
+                    if (!ok)
+                    {
+                        if (_varCache.Count < 4096)
+                            _varCache[d] = new VarCacheEntry { Vars = s.Vars, Valid = false };
+                        ApplyUnset(s, parent, prop, ref box);
+                        return;
+                    }
+                    resolved = resolved.Trim();
+                    lv = resolved.ToLowerInvariant();
+                    if (_varCache.Count < 4096)
+                        _varCache[d] = new VarCacheEntry { Vars = s.Vars, Resolved = resolved, Lower = lv, Valid = true };
                 }
             }
-            if (lv == "inherit")
-            {
-                InheritOne(s, parent, prop);
-                return;
-            }
+
+            if (lv == "initial") { ApplyInitial(s, prop, ref box); return; }
+            if (lv == "inherit") { ApplyInherit(s, parent, prop, ref box); return; }
+            if (lv == "unset") { ApplyUnset(s, parent, prop, ref box); return; }
+
             switch (prop)
             {
                 case "display":
                     switch (lv)
                     {
-                        case "none": s.Display = CssDisplay.None; break;
+                        case "none": s.Display = CssDisplay.None; s.Flex = false; s.Grid = false; break;
                         case "inline": case "inline-block": case "inline-flex": case "inline-grid": case "contents": case "inline-table":
-                            s.Display = CssDisplay.Inline; break;
+                            s.Display = CssDisplay.Inline;
+                            s.Flex = lv == "inline-flex";
+                            s.Grid = false;
+                            break;
                         case "block": case "flex": case "grid": case "list-item": case "flow-root": case "table":
-                            s.Display = CssDisplay.Block; break;
-                        default: s.Display = CssDisplay.Default; break;
+                            s.Display = CssDisplay.Block;
+                            s.Flex = lv == "flex";
+                            s.Grid = lv == "grid";
+                            break;
+                        case "table-row": case "table-cell": case "table-row-group": case "table-header-group":
+                        case "table-footer-group": case "table-column": case "table-column-group": case "table-caption":
+                        case "run-in":
+                            s.Display = CssDisplay.Default;
+                            s.Flex = false;
+                            s.Grid = false;
+                            break;
                     }
-                    s.Flex = lv == "flex" || lv == "inline-flex";
-                    s.Grid = lv == "grid";
                     break;
-                case "visibility": s.Invisible = lv == "hidden" || lv == "collapse"; break;
+                case "visibility":
+                    if (lv == "visible") s.Visibility = CssVisibility.Visible;
+                    else if (lv == "hidden") s.Visibility = CssVisibility.Hidden;
+                    else if (lv == "collapse") s.Visibility = CssVisibility.Collapse;
+                    else break;
+                    UpdateInvisible(s);
+                    break;
                 case "float":
-                    s.Float = lv == "right" || lv == "inline-end" ? CssFloat.Right : lv == "left" || lv == "inline-start" ? CssFloat.Left : CssFloat.None;
+                    if (lv == "right" || lv == "inline-end") s.Float = CssFloat.Right;
+                    else if (lv == "left" || lv == "inline-start") s.Float = CssFloat.Left;
+                    else if (lv == "none") s.Float = CssFloat.None;
                     break;
                 case "flex-direction":
                 case "flex-flow":
                     s.FlexColumn = lv.StartsWith("column", StringComparison.Ordinal);
                     (box ??= _box)[prop] = lv;
                     break;
-                case "clear": s.Clear = lv == "both" || lv == "left" || lv == "right" || lv == "inline-start" || lv == "inline-end"; break;
-                case "opacity": if (CssValues.Number(lv, out float op) && op <= 0.01f) s.Invisible = true; break;
+                case "clear":
+                    if (lv == "both" || lv == "left" || lv == "right" || lv == "inline-start" || lv == "inline-end") s.Clear = true;
+                    else if (lv == "none") s.Clear = false;
+                    break;
+                case "opacity":
+                {
+                    float op;
+                    if (lv.EndsWith("%", StringComparison.Ordinal))
+                    {
+                        if (!CssValues.Number(lv.Substring(0, lv.Length - 1), out float pct)) break;
+                        op = pct / 100f;
+                    }
+                    else if (!CssValues.Number(lv, out op)) break;
+                    s.Opacity = Math.Max(0f, Math.Min(1f, op));
+                    UpdateInvisible(s);
+                    break;
+                }
+                case "overflow":
+                    if (TryParseOverflow(lv, out CssOverflow ov))
+                    {
+                        s.Overflow = ov;
+                        s.OverflowX = ov;
+                        s.OverflowY = ov;
+                    }
+                    break;
+                case "overflow-x":
+                    if (TryParseOverflow(lv, out CssOverflow ovx))
+                    {
+                        s.OverflowX = ovx;
+                        s.Overflow = ovx;
+                    }
+                    break;
+                case "overflow-y":
+                    if (TryParseOverflow(lv, out CssOverflow ovy))
+                    {
+                        s.OverflowY = ovy;
+                        s.Overflow = ovy;
+                    }
+                    break;
+                case "z-index":
+                    if (lv == "auto") { s.ZIndex = 0; s.HasZIndex = false; }
+                    else if (CssValues.Number(lv, out float z) && Math.Abs(z - Math.Round(z)) < 0.001f)
+                    {
+                        s.ZIndex = (int)Math.Round(z);
+                        s.HasZIndex = true;
+                    }
+                    break;
                 case "color":
                     if (lv == "currentcolor") break;
                     if (CssValues.Color(lv, out uint c) && (c >> 24) >= 128) s.Color = c | 0xFF000000;
                     break;
                 case "background-color":
+                    if (lv == "currentcolor") s.Background = (s.Color >> 24) >= 24 ? s.Color : CssValues.Transparent;
+                    else s.Background = BackgroundColor(lv, false, s.Background, out _);
+                    break;
+                case "background-image":
+                    if (lv == "none") s.BackgroundImage = null;
+                    else if (lv.IndexOf("url(", StringComparison.Ordinal) >= 0 || lv.IndexOf("gradient(", StringComparison.Ordinal) >= 0)
+                        s.BackgroundImage = resolved;
+                    break;
                 case "background":
-                    s.Background = BackgroundColor(lv, prop == "background", s.Background);
+                {
+                    if (lv == "none" || lv == "transparent")
+                    {
+                        s.Background = CssValues.Transparent;
+                        s.BackgroundImage = null;
+                        break;
+                    }
+                    uint bg = BackgroundColor(lv, true, s.Background, out bool foundColor);
+                    string img = ExtractBackgroundImage(resolved);
+                    if (foundColor)
+                    {
+                        s.Background = bg;
+                        s.BackgroundImage = img;
+                    }
+                    else if (img != null)
+                    {
+                        s.BackgroundImage = img;
+                    }
+                    break;
+                }
+                case "box-shadow":
+                    s.BoxShadow = lv == "none" ? null : (resolved.Length > 0 ? resolved : s.BoxShadow);
                     break;
                 case "font-weight":
-                    if (lv == "bold" || lv == "bolder") s.Weight = 700;
-                    else if (lv == "normal" || lv == "lighter") s.Weight = 400;
-                    else if (CssValues.Number(lv, out float w)) s.Weight = (int)w;
+                    if (lv == "bold") s.Weight = 700;
+                    else if (lv == "normal") s.Weight = 400;
+                    else if (lv == "bolder") { int pw = parent.Weight > 0 ? parent.Weight : 400; s.Weight = pw < 350 ? 400 : pw < 550 ? 700 : 900; }
+                    else if (lv == "lighter") { int pw = parent.Weight > 0 ? parent.Weight : 400; s.Weight = pw < 550 ? 100 : pw < 750 ? 400 : 700; }
+                    else if (CssValues.Number(lv, out float w) && w >= 1f && w <= 1000f) s.Weight = (int)Math.Round(w);
                     break;
                 case "font-size":
-                    SetFontSize(s, parent, lv);
+                    SetFontSize(s, parent, lv, rootPx);
                     break;
                 case "font-family":
-                    s.Mono = lv.Contains("monospace") || lv.Contains("courier") || lv.Contains("consolas") || lv.Contains("menlo");
+                    s.FontFamily = resolved;
+                    s.Mono = IsMonoFontFamily(resolved);
                     break;
                 case "font":
-                    ApplyFontShorthand(s, parent, lv);
+                    ApplyFontShorthand(s, parent, resolved, rootPx, box);
+                    break;
+                case "line-height":
+                    if (ApplyLineHeight(s, lv, rootPx))
+                        (box ??= _box)[prop] = lv;
+                    break;
+                case "letter-spacing":
+                    if (ApplyLetterSpacing(s, lv, rootPx))
+                        (box ??= _box)[prop] = lv;
+                    break;
+                case "word-break":
+                    switch (lv)
+                    {
+                        case "normal": s.WordBreak = CssWordBreakMode.Normal; break;
+                        case "break-all": s.WordBreak = CssWordBreakMode.BreakAll; break;
+                        case "keep-all": s.WordBreak = CssWordBreakMode.KeepAll; break;
+                        case "break-word": s.WordBreak = CssWordBreakMode.BreakWord; break;
+                    }
+                    break;
+                case "overflow-wrap":
+                case "word-wrap":
+                    switch (lv)
+                    {
+                        case "normal": s.OverflowWrap = CssOverflowWrapMode.Normal; break;
+                        case "break-word": s.OverflowWrap = CssOverflowWrapMode.BreakWord; break;
+                        case "anywhere": s.OverflowWrap = CssOverflowWrapMode.Anywhere; break;
+                    }
                     break;
                 case "text-align":
                     s.Align = lv == "center" || lv == "-webkit-center" ? CssAlign.Center
@@ -1361,56 +2351,628 @@ namespace ZonderqOS.Web
                     break;
                 case "text-decoration":
                 case "text-decoration-line":
-                    s.Decoration = lv.Contains("underline") ? CssDecoration.Underline : lv.StartsWith("none", StringComparison.Ordinal) ? CssDecoration.None : s.Decoration;
+                {
+                    CssDecoration dec = ParseDecoration(lv);
+                    if (dec != CssDecoration.Default) s.Decoration = dec;
                     break;
+                }
                 case "white-space":
-                    s.Pre = lv == "pre" || lv == "pre-wrap" || lv == "break-spaces";
+                    switch (lv)
+                    {
+                        case "normal": s.WhiteSpace = CssWhiteSpaceMode.Normal; s.Pre = false; break;
+                        case "nowrap": s.WhiteSpace = CssWhiteSpaceMode.Nowrap; s.Pre = false; break;
+                        case "pre": s.WhiteSpace = CssWhiteSpaceMode.Pre; s.Pre = true; break;
+                        case "pre-wrap": s.WhiteSpace = CssWhiteSpaceMode.PreWrap; s.Pre = true; break;
+                        case "pre-line": s.WhiteSpace = CssWhiteSpaceMode.PreLine; s.Pre = false; break;
+                        case "break-spaces": s.WhiteSpace = CssWhiteSpaceMode.BreakSpaces; s.Pre = true; break;
+                    }
                     break;
                 case "list-style":
                 case "list-style-type":
                     s.ListNone = lv == "none" || lv.StartsWith("none ", StringComparison.Ordinal) || lv.EndsWith(" none", StringComparison.Ordinal);
                     break;
+                case "margin":
+                {
+                    string[] q = Sides(lv);
+                    var b = box ??= _box;
+                    b["margin-top"] = q[0];
+                    b["margin-right"] = q[1];
+                    b["margin-bottom"] = q[2];
+                    b["margin-left"] = q[3];
+                    b.Remove("margin");
+                    break;
+                }
+                case "padding":
+                {
+                    string[] q = Sides(lv);
+                    var b = box ??= _box;
+                    b["padding-top"] = q[0];
+                    b["padding-right"] = q[1];
+                    b["padding-bottom"] = q[2];
+                    b["padding-left"] = q[3];
+                    b.Remove("padding");
+                    break;
+                }
+                case "border":
+                    ApplyBorderShorthand(lv, 0xF, ref box);
+                    break;
+                case "border-top": ApplyBorderShorthand(lv, 1, ref box); break;
+                case "border-right": ApplyBorderShorthand(lv, 2, ref box); break;
+                case "border-bottom": ApplyBorderShorthand(lv, 4, ref box); break;
+                case "border-left": ApplyBorderShorthand(lv, 8, ref box); break;
+                case "border-width":
+                {
+                    string[] q = Sides(lv);
+                    var b = box ??= _box;
+                    if (IsValidBorderWidth(q[0])) b["border-top-width"] = q[0];
+                    if (IsValidBorderWidth(q[1])) b["border-right-width"] = q[1];
+                    if (IsValidBorderWidth(q[2])) b["border-bottom-width"] = q[2];
+                    if (IsValidBorderWidth(q[3])) b["border-left-width"] = q[3];
+                    break;
+                }
+                case "border-style":
+                {
+                    string[] q = Sides(lv);
+                    var b = box ??= _box;
+                    if (TryParseBorderStyle(q[0], out _)) b["border-top-style"] = q[0];
+                    if (TryParseBorderStyle(q[1], out _)) b["border-right-style"] = q[1];
+                    if (TryParseBorderStyle(q[2], out _)) b["border-bottom-style"] = q[2];
+                    if (TryParseBorderStyle(q[3], out _)) b["border-left-style"] = q[3];
+                    break;
+                }
+                case "border-color":
+                {
+                    string[] q = Sides(lv);
+                    var b = box ??= _box;
+                    if (q[0] == "currentcolor" || CssValues.Color(q[0], out _)) b["border-top-color"] = q[0];
+                    if (q[1] == "currentcolor" || CssValues.Color(q[1], out _)) b["border-right-color"] = q[1];
+                    if (q[2] == "currentcolor" || CssValues.Color(q[2], out _)) b["border-bottom-color"] = q[2];
+                    if (q[3] == "currentcolor" || CssValues.Color(q[3], out _)) b["border-left-color"] = q[3];
+                    break;
+                }
+                case "border-top-width": case "border-right-width": case "border-bottom-width": case "border-left-width":
+                    if (IsValidBorderWidth(lv)) (box ??= _box)[prop] = lv;
+                    break;
+                case "border-top-style": case "border-right-style": case "border-bottom-style": case "border-left-style":
+                    if (TryParseBorderStyle(lv, out _)) (box ??= _box)[prop] = lv;
+                    break;
+                case "border-top-color": case "border-right-color": case "border-bottom-color": case "border-left-color":
+                    if (lv == "currentcolor" || CssValues.Color(lv, out _)) (box ??= _box)[prop] = lv;
+                    break;
+                case "border-radius":
+                {
+                    int slash = lv.IndexOf('/');
+                    string horiz = slash >= 0 ? lv.Substring(0, slash).Trim() : lv;
+                    string[] q = Sides(horiz);
+                    var b = box ??= _box;
+                    b["border-top-left-radius"] = q[0];
+                    b["border-top-right-radius"] = q[1];
+                    b["border-bottom-right-radius"] = q[2];
+                    b["border-bottom-left-radius"] = q[3];
+                    break;
+                }
                 default:
-                    // Box and position properties are combined in FinishBox (margin + padding, position + offsets).
-                    // Item-only properties matter just inside a flex or grid container (or in one).
-                    if (!(parent.Flex || parent.Grid || s.Flex || s.Grid) &&
-                        (prop == "min-width" || prop == "min-height" || prop == "max-height" || prop == "padding-right" || prop == "box-sizing"))
-                        break;
                     (box ??= _box)[prop] = lv;
                     break;
             }
         }
 
-        private static void InheritOne(CssComputed s, CssComputed parent, string prop)
+        private static void UpdateInvisible(CssComputed s)
+            => s.Invisible = (s.Visibility != CssVisibility.Visible) || (s.Opacity <= 0.01f);
+
+        private static bool IsInheritedProperty(string prop)
+        {
+            switch (prop)
+            {
+                case "color":
+                case "font-size":
+                case "font-weight":
+                case "font-family":
+                case "font":
+                case "text-align":
+                case "visibility":
+                case "white-space":
+                case "list-style":
+                case "list-style-type":
+                case "line-height":
+                case "letter-spacing":
+                case "word-break":
+                case "overflow-wrap":
+                case "word-wrap":
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
+        private void ApplyUnset(CssComputed s, CssComputed parent, string prop, ref Dictionary<string, string> box)
+        {
+            if (IsInheritedProperty(prop)) ApplyInherit(s, parent, prop, ref box);
+            else ApplyInitial(s, prop, ref box);
+        }
+
+        private void ApplyInitial(CssComputed s, string prop, ref Dictionary<string, string> box)
+        {
+            switch (prop)
+            {
+                case "display": s.Display = CssDisplay.Default; s.Flex = false; s.Grid = false; break;
+                case "visibility": s.Visibility = CssVisibility.Visible; UpdateInvisible(s); break;
+                case "opacity": s.Opacity = 1f; UpdateInvisible(s); break;
+                case "color": s.Color = 0; break;
+                case "background-color": s.Background = CssValues.Transparent; break;
+                case "background-image": s.BackgroundImage = null; break;
+                case "background": s.Background = CssValues.Transparent; s.BackgroundImage = null; break;
+                case "font-weight": s.Weight = 400; break;
+                case "font-size":
+                    s.FontPx = 16f;
+                    s.FontSet = false;
+                    if (s.LineHeightFactor > 0f) s.LineHeight = s.FontPx * s.LineHeightFactor;
+                    break;
+                case "font-family": s.Mono = false; s.FontFamily = null; break;
+                case "font":
+                    s.FontPx = 16f; s.FontSet = false; s.Weight = 400; s.Mono = false; s.FontFamily = null;
+                    s.LineHeight = 0f; s.LineHeightFactor = 0f;
+                    box?.Remove("line-height");
+                    break;
+                case "text-align": s.Align = CssAlign.Default; break;
+                case "text-decoration": case "text-decoration-line": s.Decoration = CssDecoration.None; break;
+                case "white-space": s.WhiteSpace = CssWhiteSpaceMode.Normal; s.Pre = false; break;
+                case "list-style": case "list-style-type": s.ListNone = false; break;
+                case "line-height": s.LineHeight = 0f; s.LineHeightFactor = 0f; box?.Remove("line-height"); break;
+                case "letter-spacing": s.LetterSpacing = 0f; box?.Remove("letter-spacing"); break;
+                case "word-break": s.WordBreak = CssWordBreakMode.Normal; break;
+                case "overflow-wrap": case "word-wrap": s.OverflowWrap = CssOverflowWrapMode.Normal; break;
+                case "float": s.Float = CssFloat.None; break;
+                case "clear": s.Clear = false; break;
+                case "z-index": s.ZIndex = 0; s.HasZIndex = false; break;
+                case "box-shadow": s.BoxShadow = null; break;
+                case "overflow": s.Overflow = CssOverflow.Visible; s.OverflowX = CssOverflow.Visible; s.OverflowY = CssOverflow.Visible; break;
+                case "overflow-x": s.OverflowX = CssOverflow.Visible; s.Overflow = s.OverflowY; break;
+                case "overflow-y": s.OverflowY = CssOverflow.Visible; s.Overflow = s.OverflowX; break;
+                case "box-sizing": (box ??= _box)["box-sizing"] = "content-box"; break;
+                case "margin":
+                {
+                    var b = box ??= _box;
+                    b["margin-top"] = "0"; b["margin-right"] = "0"; b["margin-bottom"] = "0"; b["margin-left"] = "0";
+                    b.Remove("margin");
+                    break;
+                }
+                case "margin-top": case "margin-right": case "margin-bottom": case "margin-left":
+                    (box ??= _box)[prop] = "0"; break;
+                case "padding":
+                {
+                    var b = box ??= _box;
+                    b["padding-top"] = "0"; b["padding-right"] = "0"; b["padding-bottom"] = "0"; b["padding-left"] = "0";
+                    b.Remove("padding");
+                    break;
+                }
+                case "padding-top": case "padding-right": case "padding-bottom": case "padding-left":
+                    (box ??= _box)[prop] = "0"; break;
+                case "border": SetBorderFields(0xF, "medium", "none", "currentcolor", ref box); break;
+                case "border-top": SetBorderFields(1, "medium", "none", "currentcolor", ref box); break;
+                case "border-right": SetBorderFields(2, "medium", "none", "currentcolor", ref box); break;
+                case "border-bottom": SetBorderFields(4, "medium", "none", "currentcolor", ref box); break;
+                case "border-left": SetBorderFields(8, "medium", "none", "currentcolor", ref box); break;
+                case "border-width": SetBorderFields(0xF, "medium", null, null, ref box); break;
+                case "border-style": SetBorderFields(0xF, null, "none", null, ref box); break;
+                case "border-color": SetBorderFields(0xF, null, null, "currentcolor", ref box); break;
+                case "border-top-width": case "border-right-width": case "border-bottom-width": case "border-left-width":
+                    (box ??= _box)[prop] = "medium"; break;
+                case "border-top-style": case "border-right-style": case "border-bottom-style": case "border-left-style":
+                    (box ??= _box)[prop] = "none"; break;
+                case "border-top-color": case "border-right-color": case "border-bottom-color": case "border-left-color":
+                    (box ??= _box)[prop] = "currentcolor"; break;
+                case "border-radius":
+                {
+                    var b = box ??= _box;
+                    b["border-top-left-radius"] = "0"; b["border-top-right-radius"] = "0";
+                    b["border-bottom-right-radius"] = "0"; b["border-bottom-left-radius"] = "0";
+                    break;
+                }
+                case "border-top-left-radius": case "border-top-right-radius": case "border-bottom-right-radius": case "border-bottom-left-radius":
+                    (box ??= _box)[prop] = "0"; break;
+                case "width": case "height": case "left": case "top": case "right": case "bottom": case "clip":
+                case "flex-basis": case "align-self": case "justify-self":
+                case "grid-column": case "grid-row": case "grid-area":
+                case "grid-column-start": case "grid-column-end": case "grid-row-start": case "grid-row-end":
+                case "grid-auto-rows": case "grid-auto-columns":
+                    (box ??= _box)[prop] = "auto"; break;
+                case "min-width": case "min-height":
+                case "flex-grow": case "order": case "gap": case "row-gap": case "column-gap":
+                case "grid-gap": case "grid-row-gap": case "grid-column-gap":
+                    (box ??= _box)[prop] = "0"; break;
+                case "max-width": case "max-height": case "clip-path":
+                case "grid-template-columns": case "grid-template-rows": case "grid-template-areas": case "grid-template":
+                    (box ??= _box)[prop] = "none"; break;
+                case "position": (box ??= _box)["position"] = "static"; break;
+                case "flex-direction": s.FlexColumn = false; (box ??= _box)["flex-direction"] = "row"; break;
+                case "flex-wrap": (box ??= _box)["flex-wrap"] = "nowrap"; break;
+                case "flex-flow": s.FlexColumn = false; (box ??= _box)["flex-direction"] = "row"; box["flex-wrap"] = "nowrap"; break;
+                case "flex": (box ??= _box)["flex"] = "initial"; break;
+                case "flex-shrink": (box ??= _box)["flex-shrink"] = "1"; break;
+                case "justify-content": case "align-items": case "align-content": case "justify-items":
+                case "place-items": case "place-content": case "place-self":
+                    (box ??= _box)[prop] = "normal"; break;
+                case "grid-auto-flow": (box ??= _box)["grid-auto-flow"] = "row"; break;
+            }
+        }
+
+        private void ApplyInherit(CssComputed s, CssComputed parent, string prop, ref Dictionary<string, string> box)
         {
             switch (prop)
             {
                 case "color": s.Color = parent.Color; break;
-                case "background-color": case "background": s.Background = parent.Background; break;
-                case "font-size": s.FontPx = parent.FontPx; s.FontSet = parent.FontSet; break;
+                case "background-color": s.Background = parent.Background; break;
+                case "background-image": s.BackgroundImage = parent.BackgroundImage; break;
+                case "background": s.Background = parent.Background; s.BackgroundImage = parent.BackgroundImage; break;
+                case "font-size":
+                    s.FontPx = parent.FontPx;
+                    s.FontSet = parent.FontSet;
+                    if (s.LineHeightFactor > 0f) s.LineHeight = s.FontPx * s.LineHeightFactor;
+                    break;
                 case "font-weight": s.Weight = parent.Weight; break;
+                case "font-family": s.Mono = parent.Mono; s.FontFamily = parent.FontFamily; break;
+                case "font":
+                    s.FontPx = parent.FontPx; s.FontSet = parent.FontSet; s.Weight = parent.Weight;
+                    s.Mono = parent.Mono; s.FontFamily = parent.FontFamily;
+                    s.LineHeight = parent.LineHeight; s.LineHeightFactor = parent.LineHeightFactor;
+                    box?.Remove("line-height");
+                    break;
+                case "text-align": s.Align = parent.Align; break;
+                case "text-decoration": case "text-decoration-line": s.Decoration = parent.Decoration; break;
+                case "display": s.Display = parent.Display; s.Flex = parent.Flex; s.Grid = parent.Grid; break;
+                case "visibility": s.Visibility = parent.Visibility; UpdateInvisible(s); break;
+                case "opacity": s.Opacity = parent.Opacity; UpdateInvisible(s); break;
+                case "white-space": s.WhiteSpace = parent.WhiteSpace; s.Pre = parent.Pre; break;
+                case "list-style": case "list-style-type": s.ListNone = parent.ListNone; break;
+                case "line-height":
+                    s.LineHeight = parent.LineHeight;
+                    s.LineHeightFactor = parent.LineHeightFactor;
+                    box?.Remove("line-height");
+                    break;
+                case "letter-spacing":
+                    s.LetterSpacing = parent.LetterSpacing;
+                    box?.Remove("letter-spacing");
+                    break;
+                case "word-break": s.WordBreak = parent.WordBreak; break;
+                case "overflow-wrap": case "word-wrap": s.OverflowWrap = parent.OverflowWrap; break;
+                case "float": s.Float = parent.Float; break;
+                case "clear": s.Clear = parent.Clear; break;
+                case "z-index": s.ZIndex = parent.ZIndex; s.HasZIndex = parent.HasZIndex; break;
+                case "box-shadow": s.BoxShadow = parent.BoxShadow; break;
+                case "overflow": s.Overflow = parent.Overflow; s.OverflowX = parent.OverflowX; s.OverflowY = parent.OverflowY; break;
+                case "overflow-x": s.OverflowX = parent.OverflowX; s.Overflow = parent.OverflowX; break;
+                case "overflow-y": s.OverflowY = parent.OverflowY; s.Overflow = parent.OverflowY; break;
+                case "box-sizing": (box ??= _box)["box-sizing"] = parent.BorderBox ? "border-box" : "content-box"; break;
+                case "margin":
+                {
+                    var b = box ??= _box;
+                    b["margin-top"] = parent.MarginTop >= 0 ? parent.MarginTop + "px" : "0";
+                    b["margin-right"] = parent.MarginRight >= 0 ? parent.MarginRight + "px" : "0";
+                    b["margin-bottom"] = parent.MarginBottom >= 0 ? parent.MarginBottom + "px" : "0";
+                    b["margin-left"] = parent.MarginLeft >= 0 ? parent.MarginLeft + "px" : "0";
+                    b.Remove("margin");
+                    break;
+                }
+                case "margin-top": (box ??= _box)["margin-top"] = parent.MarginTop >= 0 ? parent.MarginTop + "px" : "0"; break;
+                case "margin-right": (box ??= _box)["margin-right"] = parent.MarginRight >= 0 ? parent.MarginRight + "px" : "0"; break;
+                case "margin-bottom": (box ??= _box)["margin-bottom"] = parent.MarginBottom >= 0 ? parent.MarginBottom + "px" : "0"; break;
+                case "margin-left": (box ??= _box)["margin-left"] = parent.MarginLeft >= 0 ? parent.MarginLeft + "px" : "0"; break;
+                case "padding":
+                {
+                    var b = box ??= _box;
+                    b["padding-top"] = parent.PadTop + "px";
+                    b["padding-right"] = parent.PadRight + "px";
+                    b["padding-bottom"] = parent.PadBottom + "px";
+                    b["padding-left"] = parent.PadLeft + "px";
+                    b.Remove("padding");
+                    break;
+                }
+                case "padding-top": (box ??= _box)["padding-top"] = parent.PadTop + "px"; break;
+                case "padding-right": (box ??= _box)["padding-right"] = parent.PadRight + "px"; break;
+                case "padding-bottom": (box ??= _box)["padding-bottom"] = parent.PadBottom + "px"; break;
+                case "padding-left": (box ??= _box)["padding-left"] = parent.PadLeft + "px"; break;
+                case "width": (box ??= _box)["width"] = parent.Width >= 0 ? parent.Width + "px" : "auto"; break;
+                case "min-width": (box ??= _box)["min-width"] = parent.MinWidth >= 0 ? parent.MinWidth + "px" : "0"; break;
+                case "max-width": (box ??= _box)["max-width"] = parent.MaxWidth >= 0 ? parent.MaxWidth + "px" : "none"; break;
+                case "height": (box ??= _box)["height"] = parent.Height >= 0 ? parent.Height + "px" : "auto"; break;
+                case "min-height": (box ??= _box)["min-height"] = parent.MinHeight >= 0 ? parent.MinHeight + "px" : "0"; break;
+                case "max-height": (box ??= _box)["max-height"] = parent.MaxHeight >= 0 ? parent.MaxHeight + "px" : "none"; break;
+                case "position": (box ??= _box)["position"] = PositionName(parent.Position); break;
+                case "left": (box ??= _box)["left"] = parent.Left != int.MinValue ? parent.Left + "px" : "auto"; break;
+                case "top": (box ??= _box)["top"] = parent.Top != int.MinValue ? parent.Top + "px" : "auto"; break;
+                case "right": (box ??= _box)["right"] = parent.Right != int.MinValue ? parent.Right + "px" : "auto"; break;
+                case "bottom": (box ??= _box)["bottom"] = parent.Bottom != int.MinValue ? parent.Bottom + "px" : "auto"; break;
+                case "border":
+                    InheritBorderSide("top", parent.BorderTop, true, true, true, ref box);
+                    InheritBorderSide("right", parent.BorderRight, true, true, true, ref box);
+                    InheritBorderSide("bottom", parent.BorderBottom, true, true, true, ref box);
+                    InheritBorderSide("left", parent.BorderLeft, true, true, true, ref box);
+                    break;
+                case "border-top": InheritBorderSide("top", parent.BorderTop, true, true, true, ref box); break;
+                case "border-right": InheritBorderSide("right", parent.BorderRight, true, true, true, ref box); break;
+                case "border-bottom": InheritBorderSide("bottom", parent.BorderBottom, true, true, true, ref box); break;
+                case "border-left": InheritBorderSide("left", parent.BorderLeft, true, true, true, ref box); break;
+                case "border-width":
+                    InheritBorderSide("top", parent.BorderTop, true, false, false, ref box);
+                    InheritBorderSide("right", parent.BorderRight, true, false, false, ref box);
+                    InheritBorderSide("bottom", parent.BorderBottom, true, false, false, ref box);
+                    InheritBorderSide("left", parent.BorderLeft, true, false, false, ref box);
+                    break;
+                case "border-style":
+                    InheritBorderSide("top", parent.BorderTop, false, true, false, ref box);
+                    InheritBorderSide("right", parent.BorderRight, false, true, false, ref box);
+                    InheritBorderSide("bottom", parent.BorderBottom, false, true, false, ref box);
+                    InheritBorderSide("left", parent.BorderLeft, false, true, false, ref box);
+                    break;
+                case "border-color":
+                    InheritBorderSide("top", parent.BorderTop, false, false, true, ref box);
+                    InheritBorderSide("right", parent.BorderRight, false, false, true, ref box);
+                    InheritBorderSide("bottom", parent.BorderBottom, false, false, true, ref box);
+                    InheritBorderSide("left", parent.BorderLeft, false, false, true, ref box);
+                    break;
+                case "border-top-width": InheritBorderSide("top", parent.BorderTop, true, false, false, ref box); break;
+                case "border-right-width": InheritBorderSide("right", parent.BorderRight, true, false, false, ref box); break;
+                case "border-bottom-width": InheritBorderSide("bottom", parent.BorderBottom, true, false, false, ref box); break;
+                case "border-left-width": InheritBorderSide("left", parent.BorderLeft, true, false, false, ref box); break;
+                case "border-top-style": InheritBorderSide("top", parent.BorderTop, false, true, false, ref box); break;
+                case "border-right-style": InheritBorderSide("right", parent.BorderRight, false, true, false, ref box); break;
+                case "border-bottom-style": InheritBorderSide("bottom", parent.BorderBottom, false, true, false, ref box); break;
+                case "border-left-style": InheritBorderSide("left", parent.BorderLeft, false, true, false, ref box); break;
+                case "border-top-color": InheritBorderSide("top", parent.BorderTop, false, false, true, ref box); break;
+                case "border-right-color": InheritBorderSide("right", parent.BorderRight, false, false, true, ref box); break;
+                case "border-bottom-color": InheritBorderSide("bottom", parent.BorderBottom, false, false, true, ref box); break;
+                case "border-left-color": InheritBorderSide("left", parent.BorderLeft, false, false, true, ref box); break;
+                case "border-radius":
+                {
+                    var b = box ??= _box;
+                    b["border-top-left-radius"] = parent.BorderRadiusTL + "px";
+                    b["border-top-right-radius"] = parent.BorderRadiusTR + "px";
+                    b["border-bottom-right-radius"] = parent.BorderRadiusBR + "px";
+                    b["border-bottom-left-radius"] = parent.BorderRadiusBL + "px";
+                    break;
+                }
+                case "border-top-left-radius": (box ??= _box)[prop] = parent.BorderRadiusTL + "px"; break;
+                case "border-top-right-radius": (box ??= _box)[prop] = parent.BorderRadiusTR + "px"; break;
+                case "border-bottom-right-radius": (box ??= _box)[prop] = parent.BorderRadiusBR + "px"; break;
+                case "border-bottom-left-radius": (box ??= _box)[prop] = parent.BorderRadiusBL + "px"; break;
+                case "flex-direction":
+                    s.FlexColumn = parent.FlexColumn;
+                    (box ??= _box)["flex-direction"] = parent.Fx != null ? DirName(parent.Fx.Dir) : (parent.FlexColumn ? "column" : "row");
+                    break;
+                case "flex-flow":
+                    s.FlexColumn = parent.FlexColumn;
+                    (box ??= _box)["flex-direction"] = parent.Fx != null ? DirName(parent.Fx.Dir) : (parent.FlexColumn ? "column" : "row");
+                    box["flex-wrap"] = parent.Fx != null ? WrapName(parent.Fx.Wrap) : "nowrap";
+                    break;
+                case "flex-wrap":
+                    (box ??= _box)[prop] = parent.Fx != null ? WrapName(parent.Fx.Wrap) : "nowrap";
+                    break;
+                case "flex-grow":
+                    (box ??= _box)[prop] = (parent.Fx?.Grow ?? 0f).ToString(System.Globalization.CultureInfo.InvariantCulture);
+                    break;
+                case "flex-shrink":
+                    (box ??= _box)[prop] = (parent.Fx?.Shrink ?? 1f).ToString(System.Globalization.CultureInfo.InvariantCulture);
+                    break;
+                case "flex-basis":
+                    (box ??= _box)[prop] = parent.Fx?.Basis ?? "auto";
+                    break;
+                case "order":
+                    (box ??= _box)[prop] = (parent.Fx?.Order ?? 0).ToString(System.Globalization.CultureInfo.InvariantCulture);
+                    break;
+                case "row-gap": case "grid-row-gap":
+                    (box ??= _box)[prop] = (parent.Fx?.RowGap ?? 0) + "px";
+                    break;
+                case "column-gap": case "grid-column-gap":
+                    (box ??= _box)[prop] = (parent.Fx?.ColGap ?? 0) + "px";
+                    break;
+                case "gap": case "grid-gap":
+                    (box ??= _box)[prop] = (parent.Fx?.RowGap ?? 0) + "px " + (parent.Fx?.ColGap ?? 0) + "px";
+                    break;
             }
         }
 
-        private static uint BackgroundColor(string v, bool shorthand, uint current)
+        private void InheritBorderSide(string side, CssBorderSide src, bool w, bool st, bool c, ref Dictionary<string, string> box)
         {
-            if (!shorthand)
-                return CssValues.Color(v, out uint c) && (c >> 24) >= 24 ? c : CssValues.Transparent;
-            if (v == "none" || v == "transparent") return CssValues.Transparent;
-            // The colour of a "background" shorthand is one of its space-separated parts.
-            foreach (string part in CssStyleSheet.SplitTopLevel(v, ' '))
+            var b = box ??= _box;
+            if (w) b["border-" + side + "-width"] = src.Style == CssBorderStyle.None || src.Style == CssBorderStyle.Hidden ? "0px" : src.Width + "px";
+            if (st) b["border-" + side + "-style"] = BorderStyleName(src.Style);
+            if (c) b["border-" + side + "-color"] = src.Color != 0 ? ColorToHexRgba(src.Color) : "currentcolor";
+        }
+
+        private static string ColorToHexRgba(uint argb)
+        {
+            uint a = (argb >> 24) & 0xFF;
+            uint r = (argb >> 16) & 0xFF;
+            uint g = (argb >> 8) & 0xFF;
+            uint b = argb & 0xFF;
+            return "#" + r.ToString("x2") + g.ToString("x2") + b.ToString("x2") + a.ToString("x2");
+        }
+
+        private static string PositionName(CssPosition pos)
+        {
+            switch (pos)
             {
-                string t = part.Trim();
-                if (t.Length == 0 || t.StartsWith("url(", StringComparison.Ordinal) || t.Contains("gradient(")) continue;
-                if (CssValues.Color(t, out uint c))
-                    return (c >> 24) >= 24 ? c : CssValues.Transparent;
+                case CssPosition.Relative: return "relative";
+                case CssPosition.Absolute: return "absolute";
+                case CssPosition.Fixed: return "fixed";
+                case CssPosition.Sticky: return "sticky";
+                default: return "static";
             }
-            return CssValues.Transparent;
         }
 
-        private static void SetFontSize(CssComputed s, CssComputed parent, string v)
+        private static string DirName(byte dir) => dir == 1 ? "row-reverse" : dir == 2 ? "column" : dir == 3 ? "column-reverse" : "row";
+        private static string WrapName(byte wrap) => wrap == 1 ? "wrap" : wrap == 2 ? "wrap-reverse" : "nowrap";
+
+        private static string BorderStyleName(CssBorderStyle st)
         {
-            float px;
+            switch (st)
+            {
+                case CssBorderStyle.Hidden: return "hidden";
+                case CssBorderStyle.Solid: return "solid";
+                case CssBorderStyle.Dotted: return "dotted";
+                case CssBorderStyle.Dashed: return "dashed";
+                case CssBorderStyle.Double: return "double";
+                case CssBorderStyle.Groove: return "groove";
+                case CssBorderStyle.Ridge: return "ridge";
+                case CssBorderStyle.Inset: return "inset";
+                case CssBorderStyle.Outset: return "outset";
+                default: return "none";
+            }
+        }
+
+        private static bool TryParseBorderStyle(string s, out CssBorderStyle st)
+        {
+            switch (s)
+            {
+                case "none": st = CssBorderStyle.None; return true;
+                case "hidden": st = CssBorderStyle.Hidden; return true;
+                case "solid": st = CssBorderStyle.Solid; return true;
+                case "dotted": st = CssBorderStyle.Dotted; return true;
+                case "dashed": st = CssBorderStyle.Dashed; return true;
+                case "double": st = CssBorderStyle.Double; return true;
+                case "groove": st = CssBorderStyle.Groove; return true;
+                case "ridge": st = CssBorderStyle.Ridge; return true;
+                case "inset": st = CssBorderStyle.Inset; return true;
+                case "outset": st = CssBorderStyle.Outset; return true;
+                default: st = CssBorderStyle.None; return false;
+            }
+        }
+
+        private static bool IsValidBorderWidth(string s)
+        {
+            if (s == "thin" || s == "medium" || s == "thick") return true;
+            return CssValues.TryLengthPxFloat(s, 16f, 16f, -1, out float px) && px >= 0f;
+        }
+
+        private void ApplyBorderShorthand(string lv, int sideMask, ref Dictionary<string, string> box)
+        {
+            if (lv == "none" || lv == "0")
+            {
+                SetBorderFields(sideMask, "0", "none", "currentcolor", ref box);
+                return;
+            }
+            List<string> tokens = SplitTopLevelSpaces(lv);
+            if (tokens.Count == 0 || tokens.Count > 3) return;
+            string width = null, style = null, color = null;
+            for (int i = 0; i < tokens.Count; i++)
+            {
+                string t = tokens[i];
+                if (style == null && TryParseBorderStyle(t, out _)) { style = t; continue; }
+                if (width == null && IsValidBorderWidth(t)) { width = t; continue; }
+                if (color == null && (t == "currentcolor" || CssValues.Color(t, out _))) { color = t; continue; }
+                return; // unsupported or duplicate token: leave prior border intact
+            }
+            SetBorderFields(sideMask, width ?? "medium", style ?? "none", color ?? "currentcolor", ref box);
+        }
+
+        private void SetBorderFields(int sideMask, string width, string style, string color, ref Dictionary<string, string> box)
+        {
+            var b = box ??= _box;
+            if ((sideMask & 1) != 0) SetBorderSide(b, "top", width, style, color);
+            if ((sideMask & 2) != 0) SetBorderSide(b, "right", width, style, color);
+            if ((sideMask & 4) != 0) SetBorderSide(b, "bottom", width, style, color);
+            if ((sideMask & 8) != 0) SetBorderSide(b, "left", width, style, color);
+        }
+
+        private static void SetBorderSide(Dictionary<string, string> b, string side, string width, string style, string color)
+        {
+            if (width != null) b["border-" + side + "-width"] = width;
+            if (style != null) b["border-" + side + "-style"] = style;
+            if (color != null) b["border-" + side + "-color"] = color;
+        }
+
+        private static bool TryParseOverflow(string lv, out CssOverflow ov)
+        {
+            switch (lv)
+            {
+                case "visible": ov = CssOverflow.Visible; return true;
+                case "hidden": ov = CssOverflow.Hidden; return true;
+                case "scroll": ov = CssOverflow.Scroll; return true;
+                case "auto": ov = CssOverflow.Auto; return true;
+                case "clip": ov = CssOverflow.Clip; return true;
+                default: ov = CssOverflow.Visible; return false;
+            }
+        }
+
+        private static CssDecoration ParseDecoration(string lv)
+        {
+            CssDecoration flags = CssDecoration.Default;
+            foreach (string part in SplitTopLevelSpaces(lv))
+            {
+                if (part == "none") return CssDecoration.None;
+                if (part == "underline") flags |= CssDecoration.Underline;
+                else if (part == "line-through") flags |= CssDecoration.LineThrough;
+                else if (part == "overline") flags |= CssDecoration.Overline;
+            }
+            return flags;
+        }
+
+        private static uint BackgroundColor(string v, bool shorthand, uint current, out bool foundColor)
+        {
+            foundColor = false;
+            if (!shorthand)
+            {
+                if (CssValues.Color(v, out uint c))
+                {
+                    foundColor = true;
+                    return (c >> 24) >= 24 ? c : CssValues.Transparent;
+                }
+                return current;
+            }
+            if (v == "none" || v == "transparent") { foundColor = true; return CssValues.Transparent; }
+            // The colour of a "background" shorthand is one of its top-level space/comma-separated parts.
+            foreach (string layer in CssStyleSheet.SplitTopLevel(v, ','))
+            {
+                foreach (string part in SplitTopLevelSpaces(layer))
+                {
+                    string t = part.Trim();
+                    if (t.Length == 0 || t == "/" || t.StartsWith("url(", StringComparison.Ordinal) || t.Contains("gradient("))
+                        continue;
+                    if (CssValues.Color(t, out uint c))
+                    {
+                        foundColor = true;
+                        return (c >> 24) >= 24 ? c : CssValues.Transparent;
+                    }
+                }
+            }
+            return current;
+        }
+
+        private static string ExtractBackgroundImage(string resolved)
+        {
+            if (string.IsNullOrEmpty(resolved)) return null;
+            StringBuilder sb = null;
+            foreach (string layer in CssStyleSheet.SplitTopLevel(resolved, ','))
+            {
+                foreach (string part in SplitTopLevelSpaces(layer))
+                {
+                    string t = part.Trim();
+                    if (t.StartsWith("url(", StringComparison.OrdinalIgnoreCase) ||
+                        t.IndexOf("gradient(", StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        if (sb == null) sb = new StringBuilder(t);
+                        else { sb.Append(", ").Append(t); }
+                    }
+                }
+            }
+            return sb?.ToString();
+        }
+
+        private static bool SetFontSize(CssComputed s, CssComputed parent, string v, float rootPx)
+        {
+            if (!TryParseFontSize(v, parent, rootPx, out float px))
+                return false;
+            s.FontPx = px;
+            s.FontSet = true;
+            if (s.LineHeightFactor > 0f)
+                s.LineHeight = s.FontPx * s.LineHeightFactor;
+            return true;
+        }
+
+        private static bool TryParseFontSize(string v, CssComputed parent, float rootPx, out float px)
+        {
+            px = 0f;
             switch (v)
             {
                 case "xx-small": px = 9; break;
@@ -1425,44 +2987,182 @@ namespace ZonderqOS.Web
                 default:
                     if (v.EndsWith("%", StringComparison.Ordinal))
                     {
-                        if (!CssValues.Number(v.Substring(0, v.Length - 1), out float pct)) return;
+                        if (!CssValues.Number(v.Substring(0, v.Length - 1), out float pct) || pct <= 0f) return false;
                         px = parent.FontPx * pct / 100f;
                     }
                     else
                     {
-                        int l = CssValues.LengthPx(v, parent.FontPx, 16, -1);
-                        if (l <= 0) return;
-                        px = l;
-                        if (v.EndsWith("em", StringComparison.Ordinal) && !v.EndsWith("rem", StringComparison.Ordinal) &&
-                            CssValues.Number(v.Substring(0, v.Length - 2), out float em))
-                            px = parent.FontPx * em;
-                        else if (v.EndsWith("rem", StringComparison.Ordinal) && CssValues.Number(v.Substring(0, v.Length - 3), out float rem))
-                            px = 16 * rem;
+                        if (!CssValues.TryLengthPxFloat(v, parent.FontPx, rootPx, -1, out float fpx) || fpx <= 0f) return false;
+                        px = fpx;
                     }
                     break;
             }
-            s.FontPx = Math.Max(6, Math.Min(96, px));
-            s.FontSet = true;
+            px = Math.Max(6, Math.Min(96, px));
+            return true;
         }
 
-        private static void ApplyFontShorthand(CssComputed s, CssComputed parent, string v)
+        private static bool ApplyLineHeight(CssComputed s, string v, float rootPx)
         {
-            foreach (string part in v.Split(' '))
+            if (v == "normal")
             {
-                string t = part.Trim().TrimEnd(',');
-                if (t.Length == 0) continue;
-                if (t == "bold" || t == "bolder" || t == "600" || t == "700" || t == "800" || t == "900") s.Weight = 700;
-                else if (t == "normal" || t == "400") { }
-                else if (char.IsDigit(t[0]) || t[0] == '.')
+                s.LineHeight = 0f;
+                s.LineHeightFactor = 0f;
+                return true;
+            }
+            if (CssValues.Number(v, out float mult) && mult >= 0f)
+            {
+                s.LineHeightFactor = mult;
+                s.LineHeight = s.FontPx * mult;
+                return true;
+            }
+            if (v.EndsWith("%", StringComparison.Ordinal))
+            {
+                if (!CssValues.Number(v.Substring(0, v.Length - 1), out float pct) || pct < 0f) return false;
+                s.LineHeightFactor = 0f;
+                s.LineHeight = s.FontPx * pct / 100f;
+                return true;
+            }
+            if (CssValues.TryLengthPxFloat(v, s.FontPx, rootPx, -1, out float px) && px >= 0f)
+            {
+                s.LineHeightFactor = 0f;
+                s.LineHeight = px;
+                return true;
+            }
+            return false;
+        }
+
+        private static bool ApplyLetterSpacing(CssComputed s, string v, float rootPx)
+        {
+            if (v == "normal")
+            {
+                s.LetterSpacing = 0f;
+                return true;
+            }
+            if (CssValues.TryLengthPxFloat(v, s.FontPx, rootPx, -1, out float px))
+            {
+                s.LetterSpacing = px;
+                return true;
+            }
+            return false;
+        }
+
+        private static bool IsMonoFontFamily(string family)
+        {
+            if (string.IsNullOrEmpty(family)) return false;
+            foreach (string raw in CssStyleSheet.SplitTopLevel(family, ','))
+            {
+                string f = raw.Trim();
+                if (f.Length >= 2 && ((f[0] == '"' && f[f.Length - 1] == '"') || (f[0] == '\'' && f[f.Length - 1] == '\'')))
+                    f = f.Substring(1, f.Length - 2);
+                f = f.Trim().ToLowerInvariant();
+                if (f.Length == 0) continue;
+                if (f == "monospace" || f.Contains("monospace") || f.Contains("courier") ||
+                    f.Contains("consolas") || f.Contains("menlo") || f.Contains("monaco") ||
+                    f.Contains("fira code") || f.Contains("jetbrains mono") || f.Contains("source code") ||
+                    f.Contains("sf mono") || f.Contains("cascadia") || f.Contains("inconsolata") ||
+                    f.EndsWith(" mono", StringComparison.Ordinal))
+                    return true;
+            }
+            return false;
+        }
+
+        private static void ApplyFontShorthand(CssComputed s, CssComputed parent, string resolved, float rootPx, Dictionary<string, string> box)
+        {
+            List<string> tokens = SplitTopLevelSpaces(resolved);
+            if (tokens.Count == 0) return;
+            if (tokens.Count == 1)
+            {
+                string single = tokens[0].ToLowerInvariant();
+                if (single == "caption" || single == "icon" || single == "menu" ||
+                    single == "message-box" || single == "small-caption" || single == "status-bar")
+                    return;
+            }
+
+            int weight = 400;
+            bool hasWeight = false;
+            bool sizeFound = false;
+            float sizeVal = 16f;
+            string lhTok = null;
+            int familyStart = tokens.Count;
+
+            for (int i = 0; i < tokens.Count; i++)
+            {
+                string rawTok = tokens[i];
+                if (rawTok[0] == '"' || rawTok[0] == '\'') return; // quoted token cannot precede font-size
+                string t = rawTok.ToLowerInvariant();
+                if (t == "normal" || t == "italic" || t == "oblique" || t == "small-caps" ||
+                    t == "condensed" || t == "expanded" || t == "semi-condensed" || t == "semi-expanded" ||
+                    t == "extra-condensed" || t == "extra-expanded" || t == "ultra-condensed" || t == "ultra-expanded")
+                    continue;
+                if (t == "bold" || t == "bolder") { weight = 700; hasWeight = true; continue; }
+                if (t == "lighter") { weight = 300; hasWeight = true; continue; }
+                if (CssValues.Number(t, out float wn) && wn >= 1f && wn <= 1000f)
                 {
-                    int slash = t.IndexOf('/');
-                    SetFontSize(s, parent, slash < 0 ? t : t.Substring(0, slash));
+                    weight = (int)Math.Round(wn);
+                    hasWeight = true;
+                    continue;
                 }
-                else if (t.Contains("monospace")) s.Mono = true;
+
+                int slash = t.IndexOf('/');
+                string sizeTok = slash >= 0 ? t.Substring(0, slash) : t;
+                if (!TryParseFontSize(sizeTok, parent, rootPx, out sizeVal))
+                    return;
+                sizeFound = true;
+                if (slash >= 0)
+                {
+                    string afterSlash = t.Substring(slash + 1);
+                    if (afterSlash.Length > 0) lhTok = afterSlash;
+                    else if (i + 1 < tokens.Count) lhTok = tokens[++i].ToLowerInvariant();
+                }
+                else if (i + 1 < tokens.Count)
+                {
+                    string next = tokens[i + 1].ToLowerInvariant();
+                    if (next == "/")
+                    {
+                        if (i + 2 < tokens.Count) { lhTok = tokens[i + 2].ToLowerInvariant(); i += 2; }
+                    }
+                    else if (next.StartsWith("/", StringComparison.Ordinal) && next.Length > 1)
+                    {
+                        lhTok = next.Substring(1);
+                        i++;
+                    }
+                }
+                familyStart = i + 1;
+                break;
+            }
+
+            if (!sizeFound)
+                return;
+
+            s.Weight = hasWeight ? weight : 400;
+            s.FontPx = sizeVal;
+            s.FontSet = true;
+            s.LineHeightFactor = 0f;
+            s.LineHeight = 0f;
+            box?.Remove("line-height");
+            if (lhTok != null)
+                ApplyLineHeight(s, lhTok, rootPx);
+
+            if (familyStart < tokens.Count)
+            {
+                var sb = new StringBuilder();
+                for (int i = familyStart; i < tokens.Count; i++)
+                {
+                    if (i > familyStart) sb.Append(' ');
+                    sb.Append(tokens[i]);
+                }
+                string fam = sb.ToString().Trim();
+                s.FontFamily = fam.Length > 0 ? fam : null;
+                s.Mono = IsMonoFontFamily(s.FontFamily);
+            }
+            else
+            {
+                s.FontFamily = null;
+                s.Mono = false;
             }
         }
 
-        /// <summary>Margins, padding, width and positioning, from this element's own declarations.</summary>
+        /// <summary>Margins, padding, width, borders, radius and positioning, from this element's own declarations.</summary>
         private static void FinishBox(CssComputed s, Dictionary<string, string> p, CssComputed parent)
         {
             if (p == null)
@@ -1470,70 +3170,200 @@ namespace ZonderqOS.Web
             if (s.Flex || s.Grid || parent.Flex || parent.Grid || CssFlexData.HasFlexKey(p))
                 s.Fx = CssFlexData.Parse(p, s);
             float fp = s.FontPx;
-            int top = -1, bottom = -1, left = 0, padLeft = 0, padTop = 0, padBottom = 0;
+            float rp = s.RootFontPx > 0f ? s.RootFontPx : 16f;
+
+            if (p.TryGetValue("line-height", out string lh))
+                ApplyLineHeight(s, lh, rp);
+            if (p.TryGetValue("letter-spacing", out string ls))
+                ApplyLetterSpacing(s, ls, rp);
+
+            int top = -1, bottom = -1, left = -1, right = -1;
+            int padLeft = 0, padRight = 0, padTop = 0, padBottom = 0;
             bool autoLeft = false, autoRight = false;
-            if (p.TryGetValue("margin", out string m))
-            {
-                string[] q = Sides(m);
-                top = CssValues.LengthPx(q[0], fp, 16, -1);
-                bottom = CssValues.LengthPx(q[2], fp, 16, -1);
-                left = CssValues.LengthPx(q[3], fp, 16, 0);
-                autoLeft = q[3] == "auto";
-                autoRight = q[1] == "auto";
-            }
-            if (p.TryGetValue("margin-top", out string v)) top = CssValues.LengthPx(v, fp, 16, top);
-            if (p.TryGetValue("margin-bottom", out v)) bottom = CssValues.LengthPx(v, fp, 16, bottom);
-            if (p.TryGetValue("margin-left", out v)) { left = CssValues.LengthPx(v, fp, 16, 0); autoLeft = v == "auto"; }
-            if (p.TryGetValue("margin-right", out v)) autoRight = v == "auto";
-            if (p.TryGetValue("padding", out string pad))
-            {
-                string[] q = Sides(pad);
-                padTop = CssValues.LengthPx(q[0], fp, 16, 0);
-                padBottom = CssValues.LengthPx(q[2], fp, 16, 0);
-                padLeft = CssValues.LengthPx(q[3], fp, 16, 0);
-            }
-            if (p.TryGetValue("padding-left", out v)) padLeft = CssValues.LengthPx(v, fp, 16, 0);
-            if (p.TryGetValue("padding-top", out v)) padTop = CssValues.LengthPx(v, fp, 16, 0);
-            if (p.TryGetValue("padding-bottom", out v)) padBottom = CssValues.LengthPx(v, fp, 16, 0);
+            if (p.TryGetValue("margin-top", out string v)) top = CssValues.LengthPx(v, fp, rp, top);
+            if (p.TryGetValue("margin-bottom", out v)) bottom = CssValues.LengthPx(v, fp, rp, bottom);
+            if (p.TryGetValue("margin-left", out v)) { autoLeft = v == "auto"; left = autoLeft ? -1 : CssValues.LengthPx(v, fp, rp, -1); }
+            if (p.TryGetValue("margin-right", out v)) { autoRight = v == "auto"; right = autoRight ? -1 : CssValues.LengthPx(v, fp, rp, -1); }
+            if (p.TryGetValue("padding-left", out v)) padLeft = Math.Max(0, CssValues.LengthPx(v, fp, rp, 0));
+            if (p.TryGetValue("padding-right", out v)) padRight = Math.Max(0, CssValues.LengthPx(v, fp, rp, 0));
+            if (p.TryGetValue("padding-top", out v)) padTop = Math.Max(0, CssValues.LengthPx(v, fp, rp, 0));
+            if (p.TryGetValue("padding-bottom", out v)) padBottom = Math.Max(0, CssValues.LengthPx(v, fp, rp, 0));
 
             s.MarginTop = top < 0 ? -1 : Math.Min(top, 48);
             s.MarginBottom = bottom < 0 ? -1 : Math.Min(bottom, 48);
-            s.Indent = Math.Max(0, Math.Min(left, 80)) + Math.Max(0, Math.Min(padLeft, 48));
+            s.MarginLeft = left < 0 ? -1 : left;
+            s.MarginRight = right < 0 ? -1 : right;
+            int indentMargin = left > 0 ? left : 0;
+            s.Indent = Math.Max(0, Math.Min(indentMargin, 80)) + Math.Max(0, Math.Min(padLeft, 48));
             s.PadTop = Math.Max(0, Math.Min(padTop, 32));
             s.PadBottom = Math.Max(0, Math.Min(padBottom, 32));
+            s.PadLeft = padLeft;
+            s.PadRight = padRight;
             s.CenterBox = autoLeft && autoRight;
+            if (p.TryGetValue("box-sizing", out v))
+                s.BorderBox = v == "border-box";
 
-            int width = -1;
-            if (p.TryGetValue("width", out v)) width = CssValues.LengthPx(v, fp, 16, -1);
+            int width = -1, minWidth = -1, maxWidth = -1;
+            if (p.TryGetValue("width", out v)) width = CssValues.LengthPx(v, fp, rp, -1);
             if (p.TryGetValue("max-width", out v))
             {
-                int mw = CssValues.LengthPx(v, fp, 16, -1);
+                int mw = CssValues.LengthPx(v, fp, rp, -1);
+                if (mw >= 0) maxWidth = mw;
                 if (mw > 0 && (width < 0 || mw < width)) width = mw;
             }
+            if (p.TryGetValue("min-width", out v))
+            {
+                int mnw = CssValues.LengthPx(v, fp, rp, -1);
+                if (mnw >= 0) minWidth = mnw;
+                if (width >= 0 && mnw > width) width = mnw;
+            }
             s.Width = width;
+            s.MinWidth = minWidth;
+            s.MaxWidth = maxWidth;
+
+            int height = -1, minHeight = -1, maxHeight = -1;
+            if (p.TryGetValue("height", out v)) height = CssValues.LengthPx(v, fp, rp, -1);
+            if (p.TryGetValue("max-height", out v))
+            {
+                int mh = CssValues.LengthPx(v, fp, rp, -1);
+                if (mh >= 0) maxHeight = mh;
+                if (mh >= 0 && height > mh) height = mh;
+            }
+            if (p.TryGetValue("min-height", out v))
+            {
+                int mnh = CssValues.LengthPx(v, fp, rp, -1);
+                if (mnh >= 0) minHeight = mnh;
+                if (height >= 0 && mnh > height) height = mnh;
+            }
+            s.Height = height;
+            s.MinHeight = minHeight;
+            s.MaxHeight = maxHeight;
+
+            s.BorderTop = ResolveBorderSide(p, "top", fp, rp, s.Color);
+            s.BorderRight = ResolveBorderSide(p, "right", fp, rp, s.Color);
+            s.BorderBottom = ResolveBorderSide(p, "bottom", fp, rp, s.Color);
+            s.BorderLeft = ResolveBorderSide(p, "left", fp, rp, s.Color);
+
+            int radBasis = s.Width > 0 ? s.Width : -1;
+            s.BorderRadiusTL = ResolveRadius(p, "border-top-left-radius", fp, rp, radBasis);
+            s.BorderRadiusTR = ResolveRadius(p, "border-top-right-radius", fp, rp, radBasis);
+            s.BorderRadiusBR = ResolveRadius(p, "border-bottom-right-radius", fp, rp, radBasis);
+            s.BorderRadiusBL = ResolveRadius(p, "border-bottom-left-radius", fp, rp, radBasis);
+
+            if (p.TryGetValue("position", out string pos))
+            {
+                switch (pos)
+                {
+                    case "relative": s.Position = CssPosition.Relative; break;
+                    case "absolute": s.Position = CssPosition.Absolute; break;
+                    case "fixed": s.Position = CssPosition.Fixed; break;
+                    case "sticky": s.Position = CssPosition.Sticky; break;
+                    default: s.Position = CssPosition.Static; break;
+                }
+            }
+            if (p.TryGetValue("left", out v)) s.Left = v == "auto" ? int.MinValue : CssValues.LengthPx(v, fp, rp, int.MinValue);
+            if (p.TryGetValue("top", out v)) s.Top = v == "auto" ? int.MinValue : CssValues.LengthPx(v, fp, rp, int.MinValue);
+            if (p.TryGetValue("right", out v)) s.Right = v == "auto" ? int.MinValue : CssValues.LengthPx(v, fp, rp, int.MinValue);
+            if (p.TryGetValue("bottom", out v)) s.Bottom = v == "auto" ? int.MinValue : CssValues.LengthPx(v, fp, rp, int.MinValue);
 
             // Hidden by position: "visually hidden" helpers and off-screen skip links.
-            p.TryGetValue("position", out string pos);
-            if (pos == "absolute" || pos == "fixed")
+            if (s.Position == CssPosition.Absolute || s.Position == CssPosition.Fixed)
             {
                 bool clipped = (p.TryGetValue("clip", out v) && v != "auto") ||
                                (p.TryGetValue("clip-path", out v) && v != "none");
-                bool away = (p.TryGetValue("left", out v) && CssValues.LengthPx(v, fp, 16, 0) <= -500) ||
-                            (p.TryGetValue("top", out v) && CssValues.LengthPx(v, fp, 16, 0) <= -500);
-                bool tiny = p.TryGetValue("width", out v) && CssValues.LengthPx(v, fp, 16, 99) <= 1 &&
-                            p.TryGetValue("height", out string h) && CssValues.LengthPx(h, fp, 16, 99) <= 1;
+                bool away = (s.Left != int.MinValue && s.Left <= -500) ||
+                            (s.Top != int.MinValue && s.Top <= -500);
+                bool tiny = p.TryGetValue("width", out v) && CssValues.LengthPx(v, fp, rp, 99) <= 1 &&
+                            p.TryGetValue("height", out string h) && CssValues.LengthPx(h, fp, rp, 99) <= 1;
                 s.OffScreen = clipped || away || tiny;
             }
-            if (p.TryGetValue("height", out v) && CssValues.LengthPx(v, fp, 16, 99) == 0 &&
-                p.TryGetValue("overflow", out string ov) && ov == "hidden")
+            if (p.TryGetValue("height", out v) && CssValues.LengthPx(v, fp, rp, 99) == 0 &&
+                (s.Overflow == CssOverflow.Hidden || (s.OverflowX == CssOverflow.Hidden && s.OverflowY == CssOverflow.Hidden)))
                 s.OffScreen = true;
+        }
+
+        private static CssBorderSide ResolveBorderSide(Dictionary<string, string> p, string side, float fp, float rp, uint currentColor)
+        {
+            CssBorderStyle style = CssBorderStyle.None;
+            if (p.TryGetValue("border-" + side + "-style", out string stStr))
+                TryParseBorderStyle(stStr, out style);
+            if (style == CssBorderStyle.None || style == CssBorderStyle.Hidden)
+                return new CssBorderSide { Width = 0, Color = 0, Style = style };
+
+            int width = 3; // medium
+            if (p.TryGetValue("border-" + side + "-width", out string wStr))
+            {
+                if (wStr == "thin") width = 1;
+                else if (wStr == "medium") width = 3;
+                else if (wStr == "thick") width = 5;
+                else
+                {
+                    int w = CssValues.LengthPx(wStr, fp, rp, -1);
+                    if (w >= 0) width = w;
+                }
+            }
+
+            uint color = currentColor;
+            if (p.TryGetValue("border-" + side + "-color", out string cStr) && cStr != "currentcolor")
+            {
+                if (CssValues.Color(cStr, out uint parsed))
+                    color = parsed;
+            }
+            return new CssBorderSide { Width = width, Color = color, Style = style };
+        }
+
+        private static int ResolveRadius(Dictionary<string, string> p, string key, float fp, float rp, int basis)
+        {
+            if (!p.TryGetValue(key, out string v) || string.IsNullOrEmpty(v))
+                return 0;
+            List<string> parts = SplitTopLevelSpaces(v);
+            if (parts.Count == 0) return 0;
+            int px = CssValues.LengthPx(parts[0], fp, rp, basis, 0);
+            return px > 0 ? px : 0;
+        }
+
+        private static List<string> SplitTopLevelSpaces(string s)
+        {
+            var list = new List<string>(4);
+            int level = 0, start = -1;
+            for (int i = 0; i <= s.Length; i++)
+            {
+                char c = i < s.Length ? s[i] : ' ';
+                if (i < s.Length)
+                {
+                    if (c == '"' || c == '\'')
+                    {
+                        if (start < 0) start = i;
+                        char q = c;
+                        i++;
+                        while (i < s.Length)
+                        {
+                            if (s[i] == '\\') { i += 2; continue; }
+                            if (s[i] == q) break;
+                            i++;
+                        }
+                        continue;
+                    }
+                    if (c == '(' || c == '[') level++;
+                    else if ((c == ')' || c == ']') && level > 0) level--;
+                }
+                if (char.IsWhiteSpace(c) && level == 0)
+                {
+                    if (start >= 0) { list.Add(s.Substring(start, i - start)); start = -1; }
+                }
+                else if (start < 0)
+                {
+                    start = i;
+                }
+            }
+            return list;
         }
 
         /// <summary>Expands a 1-4 value box shorthand to top, right, bottom, left.</summary>
         private static string[] Sides(string v)
         {
-            string[] t = v.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
-            switch (t.Length)
+            List<string> t = SplitTopLevelSpaces(v);
+            switch (t.Count)
             {
                 case 0: return new[] { "0", "0", "0", "0" };
                 case 1: return new[] { t[0], t[0], t[0], t[0] };
