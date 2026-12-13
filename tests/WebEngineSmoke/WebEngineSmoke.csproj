@@ -24,11 +24,16 @@
     <Compile Include="../../source/Core/Networking/HttpCookieHook.cs" Link="Core/HttpCookieHook.cs" />
     <Compile Include="../../source/Web/WebCookieRules.cs" Link="Web/WebCookieRules.cs" />
     <Compile Include="../../source/Web/WebCookieJar.cs" Link="Web/WebCookieJar.cs" />
+    <Compile Include="../../source/Web/BrowserTab.cs" Link="Web/BrowserTab.cs" />
+    <Compile Include="../../source/Web/DownloadManager.cs" Link="Web/DownloadManager.cs" />
     <Compile Include="CookieTests.cs" />
+    <Compile Include="HttpCancellationStub.cs" />
     <Compile Include="../../source/Web/WebFlexGrid.cs" Link="Web/WebFlexGrid.cs" />
     <Compile Include="../../source/Web/WebFlexGridLayout.cs" Link="Web/WebFlexGridLayout.cs" />
     <Compile Include="../../source/Web/WebGridLayout.cs" Link="Web/WebGridLayout.cs" />
     <Compile Include="Program.cs" />
     <Compile Include="LayoutTests.cs" />
+    <Compile Include="BrowserTabTests.cs" />
+    <Compile Include="DownloadManagerTests.cs" />
   </ItemGroup>
 </Project>

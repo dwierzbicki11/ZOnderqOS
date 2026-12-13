@@ -4,6 +4,7 @@ using System.Text;
 using System.IO;
 using System.Diagnostics;
 using ZonderqOS.Web;
+using ZonderqOS.SystemCore.Networking;
 
 // Host tests for the ZonderqOS browser engine (source/Web): HTML parsing,
 // character references and encodings, URL resolution, layout and hit testing.
@@ -182,6 +183,8 @@ internal static class Program
         LayoutTests.Run(Check);
         Robustness();
         CookieTests.Run(Check);
+        BrowserTabTests.Run(Check);
+        DownloadManagerTests.Run(Check);
         Console.WriteLine(_failures == 0
             ? "WebEngineSmoke: PASS (" + _checks + " checks)"
             : "WebEngineSmoke: FAIL (" + _failures + " of " + _checks + " checks)");
