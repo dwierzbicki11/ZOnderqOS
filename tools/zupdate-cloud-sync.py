@@ -5,6 +5,7 @@ import importlib.util
 import os
 from pathlib import Path
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -104,7 +105,12 @@ def main():
     print(f'Staged verified update {values["VERSION"]} (build {values["BUILD"]}).')
 
 
+def interrupted(_signal, _frame):
+    raise KeyboardInterrupt("Interrupted")
+
+
 if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, interrupted)
     try:
         main()
     except (OSError, ValueError, subprocess.SubprocessError, KeyboardInterrupt) as error:

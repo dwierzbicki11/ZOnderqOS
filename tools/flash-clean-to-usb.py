@@ -3,6 +3,7 @@
 import argparse
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import stat
@@ -12,7 +13,7 @@ import sys
 
 def inventory():
     return json.loads(subprocess.check_output([
-        "lsblk", "--json", "--bytes", "--paths", "--output",
+        "lsblk", "--json", "--tree", "--bytes", "--paths", "--output",
         "PATH,TYPE,TRAN,MODEL,SIZE,SERIAL,WWN,MAJ:MIN,MOUNTPOINTS,FSTYPE,PARTTYPE",
     ]))["blockdevices"]
 
@@ -26,12 +27,15 @@ def validate(devices, path):
         raise ValueError("Target must be a whole USB disk.")
     field = "wwn" if disk["wwn"] else "serial"
     identifier = (disk[field] or "").strip()
-    if not identifier or sum((item[field] or "").strip() == identifier
-                             for item in devices) != 1:
+    if (not re.fullmatch(r"[A-Za-z0-9_.:+-]+", identifier) or
+            not identifier.lower().removeprefix("0x").strip("0") or
+            sum((item[field] or "").strip().casefold() == identifier.casefold()
+                for item in devices) != 1):
         raise ValueError("Missing or ambiguous USB hardware identifier.")
-    for item in [disk, *disk.get("children", [])]:
-        if (item.get("children") or item["type"] not in ("disk", "part")) and item is not disk:
-            raise ValueError("Target has dependent block devices.")
+    partitions = disk.get("children", [])
+    if any(item["type"] != "part" or item.get("children") for item in partitions):
+        raise ValueError("Target has dependent block devices.")
+    for item in [disk, *partitions]:
         if any(item["mountpoints"] or []):
             raise ValueError("Target contains a mounted filesystem or active swap.")
         if item["fstype"] in {"swap", "LVM2_member", "crypto_LUKS", "linux_raid_member",
@@ -46,7 +50,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("device", type=Path)
     parser.add_argument("iso", type=Path)
-    parser.add_argument("--apply", action="store_true", help="Ask for confirmation and write the ISO")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--apply", action="store_true", help="Ask for confirmation and write the ISO")
+    mode.add_argument("--dry-run", action="store_true", help="Validate the target without writing (default)")
     opts = parser.parse_args()
     path = str(opts.device.resolve(strict=True))
     with opts.iso.open("rb") as image:
@@ -56,8 +62,8 @@ def main():
         disk, identifier = validate(inventory(), path)
         if info.st_size > disk["size"]:
             raise ValueError("Image exceeds target capacity.")
-        print(f'{path} | {disk["model"] or "unknown model"} | {disk["size"]} bytes | '
-              f'serial={disk["serial"] or "unavailable"} | WWN={disk["wwn"] or "unavailable"}')
+        print(f'{path} | model={disk["model"] or "unknown"!r} | {disk["size"]} bytes | '
+              f'serial={disk["serial"] or "unavailable"!r} | WWN={disk["wwn"] or "unavailable"!r}')
         if not opts.apply:
             print("Dry run. No data written.")
             return

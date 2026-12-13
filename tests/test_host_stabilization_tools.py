@@ -53,7 +53,7 @@ def test_flash_accepts_idle_identified_usb():
     assert flash.validate([device], device["path"]) == (device, "unique")
 
 
-@pytest.mark.parametrize("condition", ["valid", "corrupt", "unsigned", "wrong-arch", "old", "interrupted"])
+@pytest.mark.parametrize("condition", ["valid", "corrupt", "unsigned", "bad-signature", "wrong-arch", "old", "interrupted"])
 def test_ota_publishes_only_verified_new_bundle(tmp_path, monkeypatch, condition):
     key, public = tmp_path / "test.key", tmp_path / "test.pub"
     subprocess.run(["openssl", "genpkey", "-algorithm", "ED25519", "-out", key], check=True)
@@ -70,6 +70,11 @@ def test_ota_publishes_only_verified_new_bundle(tmp_path, monkeypatch, condition
         (release / "kernel.elf").write_bytes(b"corrupted")
     if condition == "unsigned":
         (release / "update.manifest.sig").unlink()
+    if condition == "bad-signature":
+        signature = release / "update.manifest.sig"
+        data = bytearray(signature.read_bytes())
+        data[0] ^= 1
+        signature.write_bytes(data)
 
     def download(base, relative, output, limit):
         if condition == "interrupted" and str(relative) == "kernel.elf":
@@ -86,6 +91,6 @@ def test_ota_publishes_only_verified_new_bundle(tmp_path, monkeypatch, condition
         assert ota.stage("https://example.test/release", volume, public, arch, current)["BUILD"] == "42"
         assert (volume / "updates/kernel.elf").read_bytes() == b"test kernel"
     else:
-        with pytest.raises((OSError, ValueError, KeyboardInterrupt)):
+        with pytest.raises((OSError, ValueError, subprocess.CalledProcessError, KeyboardInterrupt)):
             ota.stage("https://example.test/release", volume, public, arch, current)
         assert not list(volume.iterdir())
