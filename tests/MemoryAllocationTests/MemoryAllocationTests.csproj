@@ -5,9 +5,10 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>disable</ImplicitUsings>
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="../source/Core/NativeScratchBuffer.cs" Link="NativeScratchBuffer.cs" />
+    <Compile Include="../../source/Core/NativeScratchBuffer.cs" Link="NativeScratchBuffer.cs" />
     <Compile Include="MemoryAllocationTests.cs" />
     <Compile Include="Program.cs" />
   </ItemGroup>

@@ -1,77 +1,80 @@
 using System;
-using System.IO;
+using System.Collections.Generic;
 using ZonderqOS.SystemCore;
 
 internal static class MemoryAllocationTests
 {
-    public static void Run()
+    private static void Require(bool ok, string message)
     {
-        // Test NativeScratchBuffer allocation patterns
-        using (var buffer = new NativeScratchBuffer<byte>())
-        {
-            // Allocate small buffer
-            buffer.Allocate(1024);
-            if (buffer.Length != 1024) throw new InvalidOperationException("small allocation failed");
+        if (!ok)
+            throw new InvalidOperationException(message);
+    }
 
-            // Allocate larger buffer
-            buffer.Allocate(8192);
-            if (buffer.Length != 8192) throw new InvalidOperationException("large allocation failed");
+    private static unsafe void Check<T>(T value)
+        where T : unmanaged
+    {
+        var buffer = new NativeScratchBuffer<T>();
 
-            // Test allocation with fallback managed buffer
-            buffer.Allocate(500);
-            if (buffer.Length != 500) throw new InvalidOperationException("medium allocation failed");
-
-            // Test disposal
-            buffer.Dispose();
-            if (buffer.IsAllocated) throw new InvalidOperationException("after dispose buffer should not be allocated");
-        }
-
-        // Test TmpFs file allocation
-        string tempFile = Path.Combine(Path.GetTempPath(), "tmpfs_test_" + Guid.NewGuid().ToString("N"));
         try
         {
-            // Write content
-            File.WriteAllText(tempFile, "test content");
-
-            // Read content
-            string content = File.ReadAllText(tempFile);
-            if (content != "test content") throw new InvalidOperationException("file read failed");
-
-            // Test file size limit (128KB + 1KB)
-            string largeContent = new string('x', 128 * 1024 + 1024);
-            File.WriteAllText(tempFile, largeContent);
-            if (!File.Exists(tempFile)) throw new InvalidOperationException("large file creation failed");
-
-            // Test file size limit enforcement
-            string tooLarge = new string('x', 128 * 1024 + 1025);
-            try
+            foreach (int size in new[] { 1, 128, 4096, 8192, 500 })
             {
-                File.WriteAllText(tempFile, tooLarge);
-                throw new InvalidOperationException("oversized file should be rejected");
+                buffer.Allocate(size);
+
+                Require(buffer.IsAllocated, "Allocation");
+                Require(buffer.Length == size, "Length");
+                Require(buffer.AsSpan().Length == size, "Span length");
+
+                foreach (T item in buffer.AsSpan())
+                    Require(
+                        EqualityComparer<T>.Default.Equals(item, default),
+                        "Zero initialization");
+
+                buffer[0] = value;
+                buffer[size - 1] = value;
+
+                Require(
+                    EqualityComparer<T>.Default.Equals(buffer[0], value),
+                    "Write/read");
+
+                buffer.Clear();
+
+                Require(
+                    EqualityComparer<T>.Default.Equals(buffer[0], default),
+                    "Clear");
+
+                if ((long)size * sizeof(T) < 4096)
+                    Require(buffer.Pointer == null, "Managed storage");
             }
-            catch (Exception)
-            {
-                // Expected - oversized file correctly rejected
-            }
+
+            buffer.Allocate(0);
+            Require(!buffer.IsAllocated, "Zero allocation");
+
+            buffer.Allocate(8192);
+            Require(buffer.Pointer != null, "Native allocation");
+
+            buffer.Dispose();
+            buffer.Dispose();
+
+            Require(!buffer.IsAllocated, "Disposal");
+            Require(buffer.Length == 0, "Disposed length");
+            Require(buffer.AsSpan().IsEmpty, "Disposed span");
         }
         finally
         {
-            try { File.Delete(tempFile); } catch { }
+            buffer.Dispose();
         }
+    }
 
-        // Test NativeScratchBuffer with different element types
-        using (var intBuffer = new NativeScratchBuffer<int>())
+    public static void Run()
+    {
+        for (int i = 0; i < 128; i++)
         {
-            intBuffer.Allocate(1024);
-            if (intBuffer.Length != 1024) throw new InvalidOperationException("int buffer allocation failed");
+            Check<byte>(42);
+            Check<int>(12345);
+            Check<float>(1.25f);
         }
 
-        using (var floatBuffer = new NativeScratchBuffer<float>())
-        {
-            floatBuffer.Allocate(2048);
-            if (floatBuffer.Length != 2048) throw new InvalidOperationException("float buffer allocation failed");
-        }
-
-        Console.WriteLine("MemoryAllocationTests passed");
+        Console.WriteLine("MemoryAllocationTests: PASS");
     }
 }
