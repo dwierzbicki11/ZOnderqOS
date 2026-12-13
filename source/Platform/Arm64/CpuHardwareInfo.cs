@@ -29,6 +29,7 @@ namespace ZonderqOS.Platform
         public bool HypervisorPresent = true;
         public bool VirtualizationSupported;
         public bool CpuidAvailable;
+        public bool SmtSupported;
 
         private static CpuHardwareInfo cachedInfo;
         private static int cachedCpuCount = -1;
