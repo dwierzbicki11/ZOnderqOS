@@ -1,6 +1,8 @@
 using System;
 using System.IO;
 using System.Text;
+using System.Threading;
+using ZonderqOS.SystemCore;
 
 namespace ZonderqOS
 {
@@ -13,10 +15,25 @@ namespace ZonderqOS
         Critical = 4
     }
 
+    public enum SystemEventCategory
+    {
+        Kernel, Memory, Storage, Network, Drivers, Security, Applications, Boot
+    }
+
+    public enum SystemEventCode
+    {
+        Message, BootReady, DiagnosticsSelfTest, KernelFailure, MemoryPressure, StorageFailure,
+        NetworkFailure, DriverFailure, SecurityFailure, ApplicationFailure, BootFailure
+    }
+
     public struct SystemLogEntry
     {
         public long Sequence;
         public SystemLogLevel Level;
+        public SystemEventCategory Category;
+        public SystemEventCode Code;
+        public long UptimeSeconds;
+        public uint RepeatCount;
         public string Source;
         public string Message;
         public string TimeText;
@@ -26,7 +43,10 @@ namespace ZonderqOS
     {
         public const string LogPath = "/var/log/system.log";
         private const string BackupLogPath = "/var/log/system.log.1";
-        private const int Capacity = 96;
+        public const int Capacity = 96;
+        private const int MaximumMessageChars = 512;
+        private const int RepeatLookback = 16;
+        private const int RepeatWindowSeconds = 5;
         private const long MaxLogBytes = 512 * 1024;
         private const int StatRefreshInterval = 32;
 
@@ -40,6 +60,25 @@ namespace ZonderqOS
         private static int count;
         private static long nextSequence = 1;
         private static bool initialized;
+        private static long revision;
+        private static volatile bool debugEnabled;
+
+        public static long Revision => Volatile.Read(ref revision);
+
+        public static bool DebugEnabled
+        {
+            get => debugEnabled;
+            set => debugEnabled = value;
+        }
+
+        // Structured producers can submit events without entering the disk persistence path.
+        public static void Record(SystemLogLevel level, SystemEventCategory category,
+            SystemEventCode code, string message)
+        {
+            LogCore(level, CategoryName(category), message, flushToDisk: false,
+                category: category, code: code, memoryOnly: true);
+        }
+
         private static long approxLogBytes = -1;
         private static int writesSinceStat;
 
@@ -95,13 +134,14 @@ namespace ZonderqOS
                         for (int i = 0; i < count; i++)
                         {
                             int index = (start + i) % Capacity;
+                            if (Entries[index].TimeText == null)
+                                continue;
                             AppendFormattedToBuilder(PendingFlushBuilder, Entries[index]);
                             PendingFlushBuilder.Append('\n');
                         }
 
                         if (PendingFlushBuilder.Length > 0)
                         {
-                            RotateIfNeededLocked(PendingFlushBuilder.Length);
                             AppendPersistentBatchLocked(PendingFlushBuilder.ToString());
                         }
                     }
@@ -154,40 +194,52 @@ namespace ZonderqOS
 
         internal static string GetTimestampCached() => GetTimestamp();
 
-        private static void LogCore(SystemLogLevel level, string source, string message, bool flushToDisk)
+        private static void LogCore(SystemLogLevel level, string source, string message, bool flushToDisk,
+            SystemEventCategory? category = null, SystemEventCode code = SystemEventCode.Message,
+            bool memoryOnly = false)
         {
+            if (level == SystemLogLevel.Debug && !debugEnabled)
+                return;
+
             try
             {
-                string normalizedSource = NormalizeSource(source);
+                string normalizedSource = memoryOnly ? source : NormalizeSource(source);
                 string normalizedMessage = NormalizeMessage(message);
-                string timestamp = GetTimestamp();
+                SystemEventCategory resolvedCategory = category ?? Classify(normalizedSource);
+                if (code == SystemEventCode.Message)
+                    code = ClassifyIncident(level, resolvedCategory);
+                long uptime = (long)BootTelemetry.UptimeSeconds;
 
                 lock (Sync)
                 {
+                    if (TryCoalesce(level, resolvedCategory, code, normalizedSource, normalizedMessage, uptime))
+                        return;
+
                     SystemLogEntry entry = new SystemLogEntry
                     {
                         Sequence = nextSequence++,
                         Level = level,
+                        Category = resolvedCategory,
+                        Code = code,
+                        UptimeSeconds = uptime,
+                        RepeatCount = 1,
                         Source = normalizedSource,
                         Message = normalizedMessage,
-                        TimeText = timestamp
+                        TimeText = memoryOnly ? null : GetTimestamp()
                     };
 
                     Entries[writeIndex] = entry;
                     writeIndex = (writeIndex + 1) % Capacity;
                     if (count < Capacity)
                         count++;
+                    Volatile.Write(ref revision, revision + 1);
 
-                    if (initialized)
+                    if (initialized && !memoryOnly)
                     {
                         if (flushToDisk)
-                        {
                             FlushPendingBatchLocked(hasExtra: true, extraEntry: entry);
-                        }
                         else
-                        {
                             EnqueuePendingLocked(entry);
-                        }
                     }
                 }
             }
@@ -196,6 +248,94 @@ namespace ZonderqOS
                 // Logging is diagnostic infrastructure; failures must stay contained.
             }
         }
+
+        private static bool TryCoalesce(SystemLogLevel level, SystemEventCategory category,
+            SystemEventCode code, string source, string message, long uptime)
+        {
+            // The first event anchors the window so a steady stream still emits periodically.
+            for (int offset = 0; offset < Math.Min(count, RepeatLookback); offset++)
+            {
+                int index = (writeIndex - 1 - offset + Capacity) % Capacity;
+                ref SystemLogEntry entry = ref Entries[index];
+                if (uptime - entry.UptimeSeconds >= RepeatWindowSeconds)
+                    break;
+                if (entry.Level != level || entry.Category != category || entry.Code != code ||
+                    entry.Source != source || entry.Message != message)
+                    continue;
+
+                if (entry.RepeatCount < uint.MaxValue)
+                    entry.RepeatCount++;
+                Volatile.Write(ref revision, revision + 1);
+                return true;
+            }
+            return false;
+        }
+
+        // Copies a coherent newest-first view into storage owned by the caller.
+        public static int CopyRecent(SystemLogEntry[] destination, out long version)
+        {
+            lock (Sync)
+            {
+                int copied = Math.Min(destination.Length, count);
+                for (int i = 0; i < copied; i++)
+                    destination[i] = Entries[(writeIndex - 1 - i + Capacity) % Capacity];
+                Array.Clear(destination, copied, destination.Length - copied);
+                version = revision;
+                return copied;
+            }
+        }
+
+        private static SystemEventCategory Classify(string source)
+        {
+            if (source.StartsWith("NET", StringComparison.Ordinal) || source == "DHCP" ||
+                source == "DNS" || source == "TCP" || source == "HTTP" || source == "TLS" || source == "IP")
+                return SystemEventCategory.Network;
+            if (source.StartsWith("BOOT", StringComparison.Ordinal))
+                return SystemEventCategory.Boot;
+            if (source.StartsWith("APP", StringComparison.Ordinal))
+                return SystemEventCategory.Applications;
+
+            return source switch
+            {
+                "RAM" or "MEM" or "MEMORY" or "GUARDIAN" or "GC" => SystemEventCategory.Memory,
+                "VFS" or "FS" or "FAT32" or "DISK" or "STORAGE" or "MOUNT" => SystemEventCategory.Storage,
+                "SEC" or "ACL" or "AUTH" or "FWALL" or "INTEGRITY" => SystemEventCategory.Security,
+                "HW" or "PCI" or "USB" or "INPUT" or "AUDIO" or "DRIVER" or "DRIVERS" => SystemEventCategory.Drivers,
+                "CMD" or "SERVICE" or "GUI" or "DIAG" or "CFG" or "CONFIG" => SystemEventCategory.Applications,
+                _ => SystemEventCategory.Kernel
+            };
+        }
+
+        private static SystemEventCode ClassifyIncident(SystemLogLevel level, SystemEventCategory category)
+        {
+            if (category == SystemEventCategory.Memory && level >= SystemLogLevel.Warning)
+                return SystemEventCode.MemoryPressure;
+            if (level < SystemLogLevel.Error)
+                return SystemEventCode.Message;
+
+            return category switch
+            {
+                SystemEventCategory.Storage => SystemEventCode.StorageFailure,
+                SystemEventCategory.Network => SystemEventCode.NetworkFailure,
+                SystemEventCategory.Drivers => SystemEventCode.DriverFailure,
+                SystemEventCategory.Security => SystemEventCode.SecurityFailure,
+                SystemEventCategory.Applications => SystemEventCode.ApplicationFailure,
+                SystemEventCategory.Boot => SystemEventCode.BootFailure,
+                _ => SystemEventCode.KernelFailure
+            };
+        }
+
+        public static string CategoryName(SystemEventCategory category) => category switch
+        {
+            SystemEventCategory.Memory => "Memory",
+            SystemEventCategory.Storage => "Storage",
+            SystemEventCategory.Network => "Network",
+            SystemEventCategory.Drivers => "Drivers",
+            SystemEventCategory.Security => "Security",
+            SystemEventCategory.Applications => "Applications",
+            SystemEventCategory.Boot => "Boot",
+            _ => "Kernel"
+        };
 
         private static void EnqueuePendingLocked(SystemLogEntry entry)
         {
@@ -246,7 +386,6 @@ namespace ZonderqOS
                 if (PendingFlushBuilder.Length == 0)
                     return;
 
-                RotateIfNeededLocked(PendingFlushBuilder.Length);
                 AppendPersistentBatchLocked(PendingFlushBuilder.ToString());
             }
             finally
@@ -287,8 +426,15 @@ namespace ZonderqOS
 
         public static string Format(SystemLogEntry entry)
         {
-            return "[" + (entry.TimeText ?? "TIME_ERROR") + "] [" + LevelName(entry.Level) + "] [" +
-                   (entry.Source ?? "SYS") + "] " + (entry.Message ?? string.Empty);
+            return FormatMetadata(entry) + " [" + (entry.Source ?? "SYS") + "] " + (entry.Message ?? string.Empty);
+        }
+
+        // Only fixed enums and numbers are emitted, even for legacy free-form events.
+        public static string FormatMetadata(SystemLogEntry entry)
+        {
+            return "#" + entry.Sequence + " +" + entry.UptimeSeconds + "s [" +
+                   LevelName(entry.Level) + "] [" + CategoryName(entry.Category) + "] " +
+                   CodeName(entry.Code) + (entry.RepeatCount > 1 ? " x" + entry.RepeatCount : string.Empty);
         }
 
         public static bool Clear()
@@ -301,6 +447,7 @@ namespace ZonderqOS
 
                 writeIndex = 0;
                 count = 0;
+                Volatile.Write(ref revision, revision + 1);
                 pendingDiskHead = 0;
                 pendingDiskCount = 0;
                 for (int i = 0; i < PendingDiskEntries.Length; i++)
@@ -373,10 +520,12 @@ namespace ZonderqOS
             {
                 if (string.IsNullOrEmpty(batchText))
                     return;
+                int bytes = Encoding.UTF8.GetByteCount(batchText);
+                RotateIfNeededLocked(bytes);
                 File.AppendAllText(LogPath, batchText);
                 if (approxLogBytes < 0)
                     approxLogBytes = 0;
-                approxLogBytes += batchText.Length;
+                approxLogBytes += bytes;
                 writesSinceStat++;
             }
             catch { }
@@ -397,23 +546,20 @@ namespace ZonderqOS
                 return "SYS";
 
             bool alreadyClean = source.Length <= 16 && source[0] > ' ' && source[source.Length - 1] > ' ';
-            if (alreadyClean)
+            for (int i = 0; alreadyClean && i < source.Length; i++)
             {
-                for (int i = 0; i < source.Length; i++)
-                {
-                    char c = source[i];
-                    if (c >= 'a' && c <= 'z')
-                    {
-                        alreadyClean = false;
-                        break;
-                    }
-                }
-                if (alreadyClean)
-                    return source;
+                char c = source[i];
+                alreadyClean = !char.IsControl(c) && !(c >= 'a' && c <= 'z');
             }
+            if (alreadyClean)
+                return source;
 
-            source = source.Trim().ToUpperInvariant();
-            return source.Length <= 16 ? source : source.Substring(0, 16);
+            ReadOnlySpan<char> trimmed = source.AsSpan().Trim();
+            Span<char> buffer = stackalloc char[16];
+            int length = Math.Min(trimmed.Length, buffer.Length);
+            for (int i = 0; i < length; i++)
+                buffer[i] = char.IsControl(trimmed[i]) ? ' ' : char.ToUpperInvariant(trimmed[i]);
+            return new string(buffer.Slice(0, length));
         }
 
         private static string NormalizeMessage(string message)
@@ -421,13 +567,30 @@ namespace ZonderqOS
             if (string.IsNullOrEmpty(message))
                 return string.Empty;
 
+            if (message.Length > MaximumMessageChars)
+                message = message.Substring(0, MaximumMessageChars);
             if (message.IndexOf('\r') < 0 && message.IndexOf('\n') < 0)
                 return message;
 
             return message.Replace('\r', ' ').Replace('\n', ' ');
         }
 
-        private static string LevelName(SystemLogLevel level)
+        public static string CodeName(SystemEventCode code) => code switch
+        {
+            SystemEventCode.BootReady => "BootReady",
+            SystemEventCode.DiagnosticsSelfTest => "DiagnosticsSelfTest",
+            SystemEventCode.KernelFailure => "KernelFailure",
+            SystemEventCode.MemoryPressure => "MemoryPressure",
+            SystemEventCode.StorageFailure => "StorageFailure",
+            SystemEventCode.NetworkFailure => "NetworkFailure",
+            SystemEventCode.DriverFailure => "DriverFailure",
+            SystemEventCode.SecurityFailure => "SecurityFailure",
+            SystemEventCode.ApplicationFailure => "ApplicationFailure",
+            SystemEventCode.BootFailure => "BootFailure",
+            _ => "Message"
+        };
+
+        public static string LevelName(SystemLogLevel level)
         {
             switch (level)
             {

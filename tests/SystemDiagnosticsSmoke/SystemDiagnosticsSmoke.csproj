@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <Nullable>annotations</Nullable>
+    <TargetFramework>net10.0</TargetFramework>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../source/Core/BootTelemetry.cs" Link="BootTelemetry.cs" />
+    <Compile Include="../../source/Core/SystemLogger.cs" Link="SystemLogger.cs" />
+    <Compile Include="../../source/Core/CrashReportStore.cs" Link="CrashReportStore.cs" />
+  </ItemGroup>
+</Project>

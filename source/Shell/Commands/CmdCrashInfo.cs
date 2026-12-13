@@ -5,7 +5,7 @@ namespace ZonderqOS.Commands
     public sealed class CmdCrashInfo : ICommand
     {
         public string Name => "crashinfo";
-        public string Description => "Show or clear the last persistent kernel panic report";
+        public string Description => "Show or clear the latest kernel panic snapshot or historical report";
 
         public void Execute(string[] args, ref string currentPath)
         {
@@ -37,8 +37,8 @@ namespace ZonderqOS.Commands
                     return;
                 }
 
-                SystemLogger.Log(SystemLogLevel.Warning, "CRASH", "Persistent panic report cleared by root.");
-                WriteMessage.WriteOK("Persistent panic report cleared.", "CRASH");
+                SystemLogger.Log(SystemLogLevel.Warning, "CRASH", "Panic snapshots cleared by root.");
+                WriteMessage.WriteOK("Panic snapshots cleared.", "CRASH");
                 CommandIO.LastCommandSuccess = true;
                 return;
             }

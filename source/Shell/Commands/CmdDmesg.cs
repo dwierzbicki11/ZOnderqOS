@@ -4,7 +4,7 @@ namespace ZonderqOS.Commands
 {
     public sealed class CmdDmesg : ICommand
     {
-        private const int MaxEntries = 96;
+        private const int MaxEntries = SystemLogger.Capacity;
         private readonly SystemLogEntry[] _buffer = new SystemLogEntry[MaxEntries];
 
         public string Name => "dmesg";
@@ -15,6 +15,8 @@ namespace ZonderqOS.Commands
             int limit = 50;
             SystemLogLevel minimumLevel = SystemLogLevel.Debug;
             bool clearAfter = false;
+            SystemEventCategory? category = null;
+            bool canReadDetails = SecurityContext.IsAuthenticated && SecurityContext.CurrentUid == 0;
 
             for (int i = 1; i < args.Length; i++)
             {
@@ -48,6 +50,14 @@ namespace ZonderqOS.Commands
                     continue;
                 }
 
+                if (arg == "--category" && i + 1 < args.Length &&
+                    Enum.TryParse(args[++i], true, out SystemEventCategory parsed) &&
+                    parsed >= SystemEventCategory.Kernel && parsed <= SystemEventCategory.Boot)
+                {
+                    category = parsed;
+                    continue;
+                }
+
                 Usage();
                 CommandIO.LastCommandSuccess = false;
                 return;
@@ -60,26 +70,30 @@ namespace ZonderqOS.Commands
                 return;
             }
 
+            // Compact the matching entries in the reusable snapshot, then print oldest first.
+            int available = SystemLogger.CopyRecent(_buffer, out _);
             int selectedCount = 0;
-            int available = Math.Min(SystemLogger.Count, MaxEntries);
-
-            for (int offset = 0; offset < available && selectedCount < limit; offset++)
+            for (int i = 0; i < available && selectedCount < limit; i++)
             {
-                SystemLogEntry entry;
-                if (!SystemLogger.TryGetRecent(offset, out entry))
-                    break;
-
-                if (entry.Level < minimumLevel)
+                SystemLogEntry entry = _buffer[i];
+                if (entry.Level < minimumLevel || (category.HasValue && entry.Category != category.Value))
                     continue;
-
                 _buffer[selectedCount++] = entry;
             }
 
-            for (int i = selectedCount - 1; i >= 0; i--)
-                CommandIO.WriteLine(SystemLogger.Format(_buffer[i]));
+            try
+            {
+                for (int i = selectedCount - 1; i >= 0; i--)
+                    CommandIO.WriteLine(canReadDetails ? SystemLogger.Format(_buffer[i]) :
+                        SystemLogger.FormatMetadata(_buffer[i]));
 
-            if (selectedCount == 0)
-                CommandIO.WriteLine("dmesg: no matching in-memory log entries.");
+                if (selectedCount == 0)
+                    CommandIO.WriteLine("dmesg: no matching in-memory log entries.");
+            }
+            finally
+            {
+                Array.Clear(_buffer);
+            }
 
             if (clearAfter)
             {
@@ -135,7 +149,7 @@ namespace ZonderqOS.Commands
 
         private static void Usage()
         {
-            CommandIO.WriteLine("Usage: dmesg [-n 1..96] [--level debug|info|warn|error|critical] [-c]");
+            CommandIO.WriteLine("Usage: dmesg [-n 1..96] [--level debug|info|warn|error|critical] [--category CATEGORY] [-c]");
         }
     }
 }

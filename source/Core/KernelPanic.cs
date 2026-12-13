@@ -1,6 +1,5 @@
 using System;
 using System.Diagnostics;
-using Cosmos.Kernel.Core.Memory;
 using ZonderqOS.SystemCore;
 using ZonderqOS.SystemCore.Updates;
 
@@ -13,32 +12,13 @@ namespace ZonderqOS
     /// </summary>
     public static class KernelPanic
     {
-        private const int RecentLogLines = 10;
-
         public static bool Show(Exception? exception, string phase, bool allowContinue)
         {
+            bool bootFailure = phase == "BOOT";
+            CrashReportStore.Capture(exception, bootFailure ? CrashPhase.Boot : CrashPhase.Runtime);
             string safePhase = string.IsNullOrEmpty(phase) ? "KERNEL" : phase;
             string message = exception == null ? "Unknown fatal error." : exception.Message;
             string typeName = exception == null ? "Exception" : exception.GetType().Name;
-
-            SystemLogger.Log(SystemLogLevel.Critical, "PANIC",
-                safePhase + ": " + typeName + ": " + message);
-
-            try
-            {
-                string crashError;
-                if (!CrashReportStore.TryPersist(exception, safePhase, out crashError))
-                {
-                    SystemLogger.Log(
-                        SystemLogLevel.Warning,
-                        "PANIC",
-                        "Persistent crash report unavailable: " + crashError);
-                }
-            }
-            catch
-            {
-                // Panic persistence is best-effort only.
-            }
 
             if (!allowContinue && string.Equals(safePhase, "BOOT", StringComparison.OrdinalIgnoreCase))
             {
@@ -48,8 +28,6 @@ namespace ZonderqOS
                     if (!KernelBuildInfo.IsHealthyAndConfirmed &&
                         !string.IsNullOrEmpty(BootSlotManager.PendingSlot))
                     {
-                        SystemLogger.Log(SystemLogLevel.Critical, "PANIC",
-                            $"Boot failure detected for unconfirmed slot {BootSlotManager.PendingSlot}. Rolling back to fallback slot {BootSlotManager.FallbackSlot}...");
                         BootSlotManager.ManualRollback(out _);
                     }
                 }
@@ -62,10 +40,9 @@ namespace ZonderqOS
                 {
                     RecoveryMode.Run("BOOT FAILURE", exception, false);
                 }
-                catch (Exception recoveryError)
+                catch
                 {
-                    SystemLogger.Log(SystemLogLevel.Critical, "RECOVERY",
-                        "Recovery mode failed: " + recoveryError.Message);
+                    // Fall back to the existing interactive panic screen.
                 }
             }
 
@@ -85,22 +62,7 @@ namespace ZonderqOS
                 Console.WriteLine("UPTIME: " + GetUptimeSeconds() + " s");
                 Console.WriteLine("RAM   : " + GetMemorySummary());
                 Console.WriteLine();
-                Console.WriteLine("LAST SYSTEM LOG ENTRIES");
-                Console.WriteLine("------------------------------------------------------------");
-
-                int available = SystemLogger.Count;
-                int take = Math.Min(RecentLogLines, available);
-                for (int offset = take - 1; offset >= 0; offset--)
-                {
-                    SystemLogEntry entry;
-                    if (SystemLogger.TryGetRecent(offset, out entry))
-                        Console.WriteLine(SystemLogger.Format(entry));
-                }
-
-                if (take == 0)
-                    Console.WriteLine("No log entries available.");
-
-                Console.WriteLine("------------------------------------------------------------");
+                Console.WriteLine("A bounded RAM snapshot is available through crashinfo.");
                 Console.WriteLine();
                 Console.WriteLine(allowContinue
                     ? "[R] Reboot   [S] Shutdown   [C] Continue at your own risk"
@@ -111,17 +73,14 @@ namespace ZonderqOS
                     ConsoleKey key = Console.ReadKey(true).Key;
                     if (key == ConsoleKey.R)
                     {
-                        SystemLogger.Log(SystemLogLevel.Warning, "PANIC", "Reboot requested from panic screen.");
                         Cosmos.Kernel.System.Power.Reboot();
                     }
                     else if (key == ConsoleKey.S)
                     {
-                        SystemLogger.Log(SystemLogLevel.Warning, "PANIC", "Shutdown requested from panic screen.");
                         Cosmos.Kernel.System.Power.Shutdown();
                     }
                     else if (allowContinue && key == ConsoleKey.C)
                     {
-                        SystemLogger.Log(SystemLogLevel.Warning, "PANIC", "Runtime continuation requested after panic.");
                         RestoreConsole();
                         return true;
                     }
@@ -170,10 +129,11 @@ namespace ZonderqOS
         {
             try
             {
-                ulong total = PageAllocator.TotalPageCount;
-                ulong free = PageAllocator.FreePageCount;
-                ulong used = total >= free ? total - free : 0;
-                return "pages used=" + used + " free=" + free + " total=" + total;
+                if (!CrashReportStore.TryGetSnapshot(out CrashSnapshot current) || current.TotalPages == 0)
+                    return "unavailable";
+                ulong total = current.TotalPages;
+                ulong free = current.FreePages;
+                return "last sampled pages free=" + free + " total=" + total;
             }
             catch
             {

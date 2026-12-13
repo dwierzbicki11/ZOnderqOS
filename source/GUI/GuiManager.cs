@@ -910,6 +910,12 @@ namespace ZonderqOS.GUI
                 StartMenuPlacement.Tool, 2, -1, true));
 
             appRegistry.Register(new AppDescriptor(
+                AppIds.EventViewer, "Event Viewer", "Event Viewer", "Event Viewer",
+                "Filter, search and export recent system events",
+                AppCategory.System, IconType.File, () => applicationManager.Launch(new SystemLogApp(135, 80)),
+                StartMenuPlacement.Tool, 12, -1, true));
+
+            appRegistry.Register(new AppDescriptor(
                 AppIds.About, "About System", "About System", "About",
                 "Information about ZOnderqOS and Cosmos Gen3",
                 AppCategory.System, IconType.About, () => LaunchAbout(210, 160),

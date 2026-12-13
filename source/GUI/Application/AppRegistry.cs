@@ -33,6 +33,7 @@ namespace ZonderqOS.GUI.Apps
         public const string Settings = "settings";
         public const string ConfigManager = "config-manager";
         public const string Diagnostics = "diagnostics";
+        public const string EventViewer = "event-viewer";
         public const string About = "about";
         public const string AppCenter = "app-center";
         public const string Minesweeper = "minesweeper";
