@@ -11,6 +11,7 @@
     <!-- The browser engine has no Cosmos dependency: it is tested on the host. -->
     <Compile Include="../../source/Web/HtmlDocument.cs" Link="Web/HtmlDocument.cs" />
     <Compile Include="../../source/Web/WebText.cs" Link="Web/WebText.cs" />
+    <Compile Include="../../source/Web/WebContentSniff.cs" Link="Web/WebContentSniff.cs" />
     <Compile Include="../../source/Web/WebUrl.cs" Link="Web/WebUrl.cs" />
     <Compile Include="../../source/Web/WebLayout.cs" Link="Web/WebLayout.cs" />
     <Compile Include="../../source/Web/WebPage.cs" Link="Web/WebPage.cs" />
@@ -43,5 +44,7 @@
     <Compile Include="../../source/Web/WebDownloadNames.cs" Link="Web/WebDownloadNames.cs" />
     <Compile Include="../../source/Web/WebFind.cs" Link="Web/WebFind.cs" />
     <Compile Include="UxTests.cs" />
+    <Compile Include="../../source/Core/Networking/OtaUrlParser.cs" Link="Core/OtaUrlParser.cs" />
+    <Compile Include="BrowserAuditTests.cs" />
   </ItemGroup>
 </Project>

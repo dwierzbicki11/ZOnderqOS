@@ -121,7 +121,7 @@ namespace ZonderqOS.Web
                     return false;
             }
             host = host.ToLowerInvariant();
-            if (host.Length == 0 || host.IndexOf(' ') >= 0)
+            if (!IsValidHost(host))
                 return false;
 
             SplitFragment(ref tail, out string fragment);
@@ -136,6 +136,25 @@ namespace ZonderqOS.Web
                 tail = "/" + tail;
 
             url = new WebUrl(scheme, host, port, RemoveDotSegments(tail), query, fragment);
+            return true;
+        }
+
+        /// <summary>
+        /// A plain DNS name or IPv4 address: ASCII letters, digits, '.', '-' and '_'.
+        /// This rejects control characters and CR/LF (header injection), spaces,
+        /// Unicode (IDN needs punycode) and IPv6 literals (the network stack does
+        /// not connect to them). The fetch layer enforces the same rules.
+        /// </summary>
+        private static bool IsValidHost(string host)
+        {
+            if (host.Length == 0)
+                return false;
+            foreach (char c in host)
+            {
+                bool ok = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '-' || c == '_';
+                if (!ok)
+                    return false;
+            }
             return true;
         }
 
@@ -205,6 +224,14 @@ namespace ZonderqOS.Web
             text = text.Trim();
             if (TryParse(text, out WebUrl direct))
                 return direct;
+
+            // "scheme://..." with a scheme the browser does not speak (ftp:,
+            // file:, javascript:) is a search, not a host with a dot in it.
+            if (text.IndexOf("://", StringComparison.Ordinal) >= 0)
+            {
+                TryParse("https://lite.duckduckgo.com/lite/?q=" + EscapeQuery(text), out WebUrl fallbackSearch);
+                return fallbackSearch;
+            }
 
             bool looksLikeHost = text.IndexOf(' ') < 0 &&
                                  (text.IndexOf('.') > 0 || text.StartsWith("localhost", StringComparison.OrdinalIgnoreCase));

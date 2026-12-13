@@ -322,6 +322,18 @@ namespace ZonderqOS.Web
                 usedCharset = "utf-8";
                 return Encoding.UTF8.GetString(data, 3, data.Length - 3);
             }
+            // UTF-16 BOMs (a page saved as "Unicode" on Windows). There is no
+            // Encoding.Unicode dependency: decode the pairs directly.
+            if (data.Length >= 2 && data[0] == 0xFF && data[1] == 0xFE)
+            {
+                usedCharset = "utf-16le";
+                return DecodeUtf16(data, 2, bigEndian: false);
+            }
+            if (data.Length >= 2 && data[0] == 0xFE && data[1] == 0xFF)
+            {
+                usedCharset = "utf-16be";
+                return DecodeUtf16(data, 2, bigEndian: true);
+            }
 
             string cs = Normalize(headerCharset) ?? Normalize(SniffMetaCharset(data));
             if (cs == null)
@@ -412,6 +424,19 @@ namespace ZonderqOS.Web
                 i += extra + 1;
             }
             return true;
+        }
+
+        /// <summary>UTF-16 with the BOM already skipped; an odd trailing byte is dropped.</summary>
+        private static string DecodeUtf16(byte[] d, int start, bool bigEndian)
+        {
+            int count = (d.Length - start) / 2;
+            var chars = new char[count];
+            for (int i = 0; i < count; i++)
+            {
+                int a = d[start + i * 2], b = d[start + i * 2 + 1];
+                chars[i] = (char)(bigEndian ? (a << 8) | b : (b << 8) | a);
+            }
+            return new string(chars);
         }
 
         private static string DecodeLatin1(byte[] d)

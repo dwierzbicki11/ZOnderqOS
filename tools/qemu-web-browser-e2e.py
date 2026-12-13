@@ -82,6 +82,11 @@ def main():
     ap.add_argument("--stress", type=int, default=0,
                     help="memory test instead of the page tour: N rounds of loads, cancelled loads and "
                          "closing the window mid-load, then compare used memory with the start")
+    ap.add_argument("--reload", type=int, default=0,
+                    help="reload-hang test instead of the page tour: N F5 presses on --reload-url, "
+                         "with a scroll probe and screenshots; reports completed [WEB_TIMING] lines")
+    ap.add_argument("--reload-url", default="http://example.com/",
+                    help="page used by --reload (a slow or large page shows cancels and relayouts better)")
     args = ap.parse_args()
     urls = args.url or DEFAULT_URLS
 
@@ -148,6 +153,10 @@ def main():
                 stress(ch, out, shots, args)
                 urls = []
 
+            if args.reload:
+                reload_storm(ch, out, shots, args)
+                urls = []
+
             if args.search and not args.stress:
                 # The start page's search form: Tab focuses its field, Enter sends it.
                 gui.send_keys(ch, "tab", delay=0.6)
@@ -181,6 +190,14 @@ def main():
               "kernel_exceptions": log.count("Unhandled exception")}
     if args.stress:
         report["memory"] = memory_report(log, out)
+    if args.reload:
+        report["reload"] = {
+            "url": args.reload_url,
+            "requested": args.reload,
+            "web_timing_lines": log.count("[WEB_TIMING] " + args.reload_url),
+            "gui_probe_shot": str(out / "reload_palette.png"),
+            "note": "a completed load logs one [WEB_TIMING] line; the palette shot shows whether the GUI still reacts",
+        }
     print(json.dumps(report, indent=2))
 
 
@@ -232,6 +249,28 @@ def open_browser(ch):
     type_text(ch, "web")
     time.sleep(0.8)
     gui.send_keys(ch, "ret", delay=4.0)
+
+
+def reload_storm(ch, out, shots, args):
+    """Repeated F5 on one page while probing the GUI. A hang shows up as a frozen
+    screenshot and as fewer [WEB_TIMING] lines than requested reloads."""
+    mark(out, "reload start")
+    go(ch, args.reload_url, args.page_wait)
+    shots.append(capture(ch, out, "reload_page0"))
+    for i in range(args.reload):
+        gui.send_keys(ch, "f5", delay=0.25)
+        time.sleep(3.0)
+        # Scroll probe: these keys only work when the GUI thread is alive.
+        gui.send_keys(ch, "pgdn", delay=0.3)
+        gui.send_keys(ch, "home", delay=0.3)
+        if (i + 1) % 5 == 0 or i == args.reload - 1:
+            shots.append(capture(ch, out, f"reload_after{i + 1}"))
+    # Let the last load finish, then check that the command palette still opens.
+    time.sleep(min(args.page_wait, 90))
+    gui.send_keys(ch, "alt", "spc", delay=1.5)
+    shots.append(capture(ch, out, "reload_palette"))
+    gui.send_keys(ch, "esc", delay=0.5)
+    mark(out, "reload done")
 
 
 def stress(ch, out, shots, args):

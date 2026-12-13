@@ -233,6 +233,38 @@ internal static class Program
                 case "/big":
                     Send(s, "HTTP/1.1 200 OK\r\nContent-Length: 200000\r\n\r\n", Pattern(200000));
                     return true;
+                case "/loop":
+                    Send(s, "HTTP/1.1 302 Found\r\nLocation: /loop\r\nContent-Length: 0\r\n\r\n", null);
+                    return true;
+                case "/303":
+                    Send(s, "HTTP/1.1 303 See Other\r\nLocation: /method\r\nContent-Length: 0\r\n\r\n", null);
+                    return true;
+                case "/307":
+                    Send(s, "HTTP/1.1 307 Temporary Redirect\r\nLocation: /method\r\nContent-Length: 0\r\n\r\n", null);
+                    return true;
+                case "/method":
+                    {
+                        string method = head.Split(' ')[0];
+                        Send(s, "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: " + method.Length + "\r\n\r\n",
+                            Encoding.ASCII.GetBytes(method));
+                    }
+                    return true;
+                case "/relq":
+                    Send(s, "HTTP/1.1 302 Found\r\nLocation: ?x=1\r\nContent-Length: 0\r\n\r\n", null);
+                    return true;
+                case "/reldots":
+                    Send(s, "HTTP/1.1 302 Found\r\nLocation: ../cl\r\nContent-Length: 0\r\n\r\n", null);
+                    return true;
+                case "/redirfrag":
+                    Send(s, "HTTP/1.1 302 Found\r\nLocation: /cl#f\r\nContent-Length: 0\r\n\r\n", null);
+                    return true;
+                case "/big2":
+                    Send(s, "HTTP/1.1 200 OK\r\nContent-Length: 500000\r\n\r\n", Pattern(500000));
+                    return true;
+                case "/chunkbig":
+                    Send(s, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n", null);
+                    Chunked(s, Pattern(500000), 1000, null);
+                    return true;
                 case "/slow":
                     Thread.Sleep(3000);
                     Send(s, "HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n", Pattern(1000));
@@ -306,6 +338,7 @@ internal static class Program
         TestNonPooledBytes();
         TestFraming();
         TestRedirectsAndErrors();
+        TestRedirectEdgeCases();
         TestStaleAndRetry();
         TestFailuresCloseConnection();
         TestTimeoutAndCancel();
@@ -447,6 +480,77 @@ internal static class Program
             r = Get(srv.Url("/cl"), o, out d);
             Check(r.Success && Same(d, Srv.Body(1000)), "request after a huge 404");
             Check(srv.Accepted == 2, "a huge error body is not drained: connection closed", "accepted " + srv.Accepted);
+        }
+    }
+
+    private static void TestRedirectEdgeCases()
+    {
+        Section("redirect edges: loops, methods, relative targets, size limits");
+
+        // A redirect loop stops at MaxRedirects instead of spinning.
+        HttpConnectionPool.CloseAll();
+        using (var srv = new Srv())
+        {
+            var o = Opts(true);
+            o.MaxRedirects = 5;
+            var r = Get(srv.Url("/loop"), o, out _);
+            Check(!r.Success && r.Error.Contains("Too many HTTP redirects"), "redirect loop is stopped", r.Error);
+            srv.PerPath.TryGetValue("/loop", out int hits);
+            Check(hits == 6, "six requests: the first plus five redirects", "hits " + hits);
+        }
+        HttpConnectionPool.CloseAll();
+        using (var srv = new Srv())
+        {
+            var o = Opts(true);
+            o.MaxRedirects = 0;
+            var r = Get(srv.Url("/loop"), o, out _);
+            Check(!r.Success && r.Error.Contains("Too many HTTP redirects"), "MaxRedirects = 0 refuses the first redirect", r.Error);
+        }
+
+        // 303 changes a POST into a GET; 307 keeps the method and the body.
+        HttpConnectionPool.CloseAll();
+        using (var srv = new Srv())
+        {
+            var o = Opts(true);
+            o.PostBody = "a=1";
+            var r = Get(srv.Url("/303"), o, out byte[] d);
+            Check(r.Success && Encoding.ASCII.GetString(d) == "GET", "303 turns POST into GET", r.Error);
+            o = Opts(true);
+            o.PostBody = "a=1";
+            r = Get(srv.Url("/307"), o, out d);
+            Check(r.Success && Encoding.ASCII.GetString(d) == "POST", "307 keeps POST", r.Error);
+        }
+
+        // Relative Location forms. A fragment never reaches the request line.
+        HttpConnectionPool.CloseAll();
+        using (var srv = new Srv())
+        {
+            var o = Opts(true);
+            var r = Get(srv.Url("/redirfrag"), o, out byte[] d);
+            Check(r.Success && r.FinalUrl.EndsWith("/cl") && !r.FinalUrl.Contains("#"), "Location fragment is dropped from FinalUrl", r.FinalUrl);
+            srv.PerPath.TryGetValue("/cl", out int clHits);
+            Check(clHits == 1, "the redirect target without a fragment is requested", "hits " + clHits);
+
+            // R-1: "?x=1" keeps the current path (RFC 3986 5.3).
+            r = Get(srv.Url("/relq"), o, out d);
+            Check(r.Success && r.FinalUrl.EndsWith("/relq?x=1"), "query-only Location keeps the path", r.FinalUrl);
+
+            // R-2: dot segments in Location are removed before the request.
+            r = Get(srv.Url("/reldots"), o, out d);
+            Check(r.Success && r.FinalUrl.EndsWith("/cl"), "'..' in Location is normalised", r.FinalUrl);
+        }
+
+        // The page byte limit is enforced on both framing kinds.
+        HttpConnectionPool.CloseAll();
+        using (var srv = new Srv())
+        {
+            var o = Opts(true, 5000, 1000);
+            var r = Get(srv.Url("/big2"), o, out _);
+            Check(!r.Success && r.Error.Contains("exceeds maximum allowed size"), "Content-Length over MaxBytes is refused", r.Error);
+            r = Get(srv.Url("/chunkbig"), o, out _);
+            Check(!r.Success && r.Error.Contains("exceeded maximum allowed size"), "chunked body over MaxBytes is refused", r.Error);
+            r = Get(srv.Url("/cl"), Opts(true, 5000, 1000), out byte[] d);
+            Check(r.Success && d.Length == 1000, "a body exactly at MaxBytes is accepted", r.Error);
         }
     }
 

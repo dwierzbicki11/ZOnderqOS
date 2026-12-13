@@ -116,9 +116,12 @@ namespace ZonderqOS.Web
 
             string contentType = (result.ContentType ?? string.Empty).ToLowerInvariant();
             string headerCharset = WebTextDecoder.CharsetFromContentType(contentType);
-            bool html = contentType.Length == 0 || contentType.StartsWith("text/html") ||
-                        contentType.StartsWith("application/xhtml");
-            bool text = contentType.StartsWith("text/") || contentType.StartsWith("application/json") ||
+            // No Content-Type: look at the first bytes instead of assuming HTML, so a
+            // binary file is not parsed as a page. Text without a type still shows.
+            bool html = contentType.Length == 0 ? WebContentSniff.LooksLikeHtml(data) :
+                        contentType.StartsWith("text/html") || contentType.StartsWith("application/xhtml");
+            bool text = contentType.Length == 0 ? html || WebContentSniff.LooksLikeText(data) :
+                        contentType.StartsWith("text/") || contentType.StartsWith("application/json") ||
                         contentType.StartsWith("application/xml") || contentType.StartsWith("application/javascript");
 
             if (html || text)
@@ -209,6 +212,7 @@ namespace ZonderqOS.Web
         }
 
         private static long Ms(long since) => (Stopwatch.GetTimestamp() - since) * 1000 / Stopwatch.Frequency;
+
 
         // ---- images -----------------------------------------------------------
 

@@ -81,6 +81,26 @@ namespace ZonderqOS.GUI.Apps
         private int fieldCaret;
         private int hoverControl = -1;
 
+        // At most one outstanding queued navigation per tab, and one draining worker.
+        private sealed class LoadRequest
+        {
+            public WebTab Owner;
+            public int Sequence;
+            public WebUrl Url;
+            public string PostBody;
+            public bool PostHadPassword;
+            public HttpCancellation Cancel;
+            public int LayoutWidth;
+            public bool Styled;
+        }
+
+        private readonly Queue<LoadRequest> loadQueue = new Queue<LoadRequest>();
+        private readonly object loadQueueLock = new object();
+        private bool loadWorkerRunning;
+        private bool loadClosed;
+        // Only the GUI thread changes this reference; the loader never reads the tab list.
+        private volatile WebTab activeLoadTab;
+
         private int spinner;
 
         // Mouse
@@ -97,6 +117,7 @@ namespace ZonderqOS.GUI.Apps
             Window = new Window(x, y, 880, 600, "Web Browser");
             Window.CloseAction = Close;
             tabs.Open();
+            activeLoadTab = tab;
             bookmarks = WebBookmarks.Load(BookmarksPath);
             Navigate(WebUrl.FromUserInput(startUrl ?? HomeUrl), true, 0);
         }
@@ -124,6 +145,12 @@ namespace ZonderqOS.GUI.Apps
 
         public override void Close()
         {
+            lock (loadQueueLock)
+            {
+                loadClosed = true;
+                loadQueue.Clear();
+            }
+            activeLoadTab = null;
             StopImages();
             // Free the pages now: a cancelled load thread keeps this object alive
             // until its current network read returns. Every tab cancels its own load.
@@ -273,6 +300,8 @@ namespace ZonderqOS.GUI.Apps
 
         private void Navigate(WebUrl url, bool addToHistory, int restoreScroll, string postBody = null, bool postHadPassword = false)
         {
+            if (loadClosed)
+                return;
             if (url == null)
             {
                 statusText = "Invalid address";
@@ -324,44 +353,115 @@ namespace ZonderqOS.GUI.Apps
             statusText = "Connecting to " + url.Host + " ...";
             try
             {
-                var thread = new Thread(() =>
+                QueueLoad(new LoadRequest
                 {
-                    WebPage result;
-                    WebDownloadOffer offer = null;
-                    try
-                    {
-                        result = WebFetcher.Load(url, postBody, cancel, out offer, postHadPassword);
-                        if (result == null || cancel.IsCancelled)
-                            return; // superseded: drop it without laying it out
-                        // Lay the page out here too, so a big page does not freeze
-                        // the desktop while the GUI thread would compute it.
-                        // A background tab keeps no layout: it is built when the tab is shown.
-                        if (ReferenceEquals(tabs.Active, owner))
-                        {
-                            long ls = Stopwatch.GetTimestamp();
-                            result.GetLayout(layoutWidth, Measurer, styled);
-                            result.LayoutMs = (Stopwatch.GetTimestamp() - ls) * 1000 / Stopwatch.Frequency;
-                        }
-                    }
-                    catch (Exception ex)
-                    {
-                        result = WebPage.Error(url, "Could not load the page", ex.Message);
-                        offer = null;
-                    }
-                    if (cancel.IsCancelled)
-                        return;
-                    owner.LoadedOffer = offer;
-                    owner.LoadedSequence = seq;
-                    owner.LoadedPage = result;
+                    Owner = owner,
+                    Sequence = seq,
+                    Url = url,
+                    PostBody = postBody,
+                    PostHadPassword = postHadPassword,
+                    Cancel = cancel,
+                    LayoutWidth = layoutWidth,
+                    Styled = styled
                 });
-                thread.IsBackground = true;
-                thread.Name = "web-load";
-                thread.Start();
             }
             catch (Exception ex)
             {
-                loading = false;
+                owner.CancelLoad();
                 FinishLoad(WebPage.Error(url, "Could not start loading", ex.Message));
+            }
+        }
+
+        private void QueueLoad(LoadRequest request)
+        {
+            lock (loadQueueLock)
+            {
+                if (loadClosed)
+                {
+                    request.Cancel.Cancel();
+                    return;
+                }
+                // Remove cancelled requests, including superseded requests for this tab.
+                int count = loadQueue.Count;
+                for (int i = 0; i < count; i++)
+                {
+                    LoadRequest old = loadQueue.Dequeue();
+                    if (ReferenceEquals(old.Owner, request.Owner))
+                        old.Cancel.Cancel();
+                    else if (!old.Cancel.IsCancelled)
+                        loadQueue.Enqueue(old);
+                }
+                if (loadQueue.Count >= WebTabSet.MaxTabs)
+                    throw new InvalidOperationException("Browser load queue is full");
+                loadQueue.Enqueue(request);
+                if (loadWorkerRunning)
+                    return;
+                loadWorkerRunning = true;
+                try
+                {
+                    var thread = new Thread(LoadWorkerLoop);
+                    thread.IsBackground = true;
+                    thread.Name = "web-load";
+                    thread.Start();
+                }
+                catch
+                {
+                    loadWorkerRunning = false;
+                    loadQueue.Clear();
+                    throw;
+                }
+            }
+        }
+
+        private void LoadWorkerLoop()
+        {
+            while (true)
+            {
+                LoadRequest req;
+                lock (loadQueueLock)
+                {
+                    // No permanent sleeping thread keeping the browser alive after close.
+                    if (loadClosed || loadQueue.Count == 0)
+                    {
+                        loadWorkerRunning = false;
+                        return;
+                    }
+                    req = loadQueue.Dequeue();
+                }
+                if (!req.Cancel.IsCancelled)
+                    RunLoad(req);
+            }
+        }
+
+        private void RunLoad(LoadRequest req)
+        {
+            WebPage result;
+            WebDownloadOffer offer = null;
+            try
+            {
+                result = WebFetcher.Load(req.Url, req.PostBody, req.Cancel, out offer, req.PostHadPassword);
+                if (result == null || req.Cancel.IsCancelled)
+                    return;
+                // A background tab retains no layout. The GUI builds it when selected.
+                if (ReferenceEquals(activeLoadTab, req.Owner))
+                {
+                    long ls = Stopwatch.GetTimestamp();
+                    result.GetLayout(req.LayoutWidth, Measurer, req.Styled);
+                    result.LayoutMs = (Stopwatch.GetTimestamp() - ls) * 1000 / Stopwatch.Frequency;
+                }
+            }
+            catch (Exception ex)
+            {
+                result = WebPage.Error(req.Url, "Could not load the page", ex.Message);
+                offer = null;
+            }
+            lock (loadQueueLock)
+            {
+                if (loadClosed || req.Cancel.IsCancelled)
+                    return;
+                req.Owner.LoadedOffer = offer;
+                req.Owner.LoadedSequence = req.Sequence;
+                req.Owner.LoadedPage = result;
             }
         }
 
@@ -372,13 +472,20 @@ namespace ZonderqOS.GUI.Apps
             for (int i = 0; i < tabs.Count; i++)
             {
                 WebTab t = tabs[i];
-                WebPage arrived = t.LoadedPage;
-                if (arrived == null)
-                    continue;
-                t.LoadedPage = null;
-                WebDownloadOffer offer = t.LoadedOffer;
-                t.LoadedOffer = null;
-                if (t.LoadedSequence != t.LoadSequence)
+                WebPage arrived;
+                WebDownloadOffer offer;
+                int sequence;
+                lock (loadQueueLock)
+                {
+                    arrived = t.LoadedPage;
+                    if (arrived == null)
+                        continue;
+                    t.LoadedPage = null;
+                    offer = t.LoadedOffer;
+                    t.LoadedOffer = null;
+                    sequence = t.LoadedSequence;
+                }
+                if (sequence != t.LoadSequence)
                     continue; // a newer navigation or Stop superseded this load
                 if (ReferenceEquals(t, tab))
                 {
@@ -388,7 +495,7 @@ namespace ZonderqOS.GUI.Apps
                 else
                 {
                     // Finished while another tab is shown: only the history and the page are kept.
-                    t.CompleteBackgroundLoad(arrived, t.LoadedSequence);
+                    t.CompleteBackgroundLoad(arrived, sequence);
                     tabs.ApplyBudgets();
                     CollectGarbage("background-load");
                 }
@@ -627,6 +734,7 @@ namespace ZonderqOS.GUI.Apps
             }
             LeavePageState();
             tabs.Open();
+            activeLoadTab = tab;
             Navigate(WebUrl.FromUserInput("about:blank"), true, 0);
             FocusAddress();
             addressText = string.Empty;
@@ -640,6 +748,7 @@ namespace ZonderqOS.GUI.Apps
                 return;
             LeavePageState();
             tabs.Activate(index);
+            activeLoadTab = tab;
             ShowActiveTab();
         }
 
@@ -699,6 +808,7 @@ namespace ZonderqOS.GUI.Apps
             if (wasActive)
                 LeavePageState();
             tabs.Close(index);
+            activeLoadTab = tab;
             if (wasActive)
                 ShowActiveTab();
             CollectGarbage("tab");

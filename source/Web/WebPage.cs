@@ -87,6 +87,10 @@ namespace ZonderqOS.Web
             _layoutWidth = -1;
         }
 
+        /// <summary>True when the cached layout already matches this width and style (no work for GetLayout).</summary>
+        public bool HasLayoutFor(int width, bool styled)
+            => _layout != null && _layoutWidth == width && _layoutStyled == (styled && HasStyles);
+
         /// <summary>The layout for a width; <paramref name="styled"/> applies the page's style sheets (else the reader view).</summary>
         public WebLayout GetLayout(int width, IWebTextMeasurer measurer, bool styled = true)
         {
