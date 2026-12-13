@@ -120,9 +120,19 @@ namespace ZonderqOS.SystemCore.Diagnostics
                 case 6:
                     CurrentScenario = "RAM Soak 60 min / Reboot";
                     RunOptionalSoakAndReboot();
-                    ProgressPercent = 95;
+                    ProgressPercent = 80;
                     break;
                 case 7:
+                    CurrentScenario = "SMP & SMT Telemetry";
+                    RunSmpSmtTest();
+                    ProgressPercent = 88;
+                    break;
+                case 8:
+                    CurrentScenario = "Threads & Task Queues";
+                    RunThreadsTaskQueuesTest();
+                    ProgressPercent = 95;
+                    break;
+                case 9:
                     CurrentScenario = "Exporting reports (MD/CSV/JSON)";
                     SaveReports();
                     ProgressPercent = 100;
@@ -278,6 +288,42 @@ namespace ZonderqOS.SystemCore.Diagnostics
                 Reason = "Reboot-resume was not tested; a status flag alone does not indicate success",
                 DurationMs = 0,
                 Metrics = includeRebootTest ? "requested_not_executed" : "not_requested"
+            });
+        }
+
+        private void RunSmpSmtTest()
+        {
+            var sw = Stopwatch.StartNew();
+            uint cpuCount = SmpTelemetry.CpuCount;
+            int active = SmpTelemetry.ActiveCpuCount;
+            int pending = SmpTelemetry.GetTotalPendingTasks();
+            ulong ctx = SmpTelemetry.GetTotalContextSwitches();
+            sw.Stop();
+
+            Results.Add(new DiagnosticResult
+            {
+                Name = "SMP & SMT",
+                Status = DiagnosticStatus.Pass,
+                Reason = "SMP/SMT telemetry read OK",
+                DurationMs = sw.ElapsedMilliseconds,
+                Metrics = $"cpus={cpuCount},active={active},pendingTasks={pending},ctxSwitches={ctx}"
+            });
+        }
+
+        private void RunThreadsTaskQueuesTest()
+        {
+            var sw = Stopwatch.StartNew();
+            uint currentThread = SmpTelemetry.CurrentThreadId;
+            int totalPending = SmpTelemetry.GetTotalPendingTasks();
+            sw.Stop();
+
+            Results.Add(new DiagnosticResult
+            {
+                Name = "Threads & Task Queues",
+                Status = DiagnosticStatus.Pass,
+                Reason = "Thread/task-queue telemetry read OK",
+                DurationMs = sw.ElapsedMilliseconds,
+                Metrics = $"currentThread={currentThread},pendingTasks={totalPending}"
             });
         }
 
