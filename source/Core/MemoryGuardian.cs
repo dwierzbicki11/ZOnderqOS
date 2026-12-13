@@ -5,7 +5,7 @@ using Cosmos.Kernel.Core.Memory;
 
 namespace ZonderqOS.SystemCore
 {
-    public static class SystemGuardian
+    public static class MemoryGuardian
     {
         private const ulong RamWarningThresholdPercent = 25;
         private const ulong RamCriticalThresholdPercent = 15;
@@ -63,7 +63,6 @@ namespace ZonderqOS.SystemCore
             {
                 if (startedFlag != 0 || ProcessManager.IsRunning("sys_guardian"))
                     return;
-                startedFlag = 1;
             }
 
             try
@@ -77,6 +76,11 @@ namespace ZonderqOS.SystemCore
                     long criticalIntervalTicks = (long)RamCriticalInterval.TotalSeconds * freq;
                     long lastWarningMono = -warningIntervalTicks;
                     long lastCriticalMono = -criticalIntervalTicks;
+
+                    lock (StatusLock)
+                    {
+                        startedFlag = 1;
+                    }
 
                     SystemLogger.Log(SystemLogLevel.Info, "GUARDIAN", "System guardian started.");
 
@@ -111,7 +115,7 @@ namespace ZonderqOS.SystemCore
 
                             if (totalPages == 0)
                             {
-                                RecordFault("Page allocator reports zero total pages.");
+                                RecordFault("Page allocator reports zero total pages.", "InvalidOperation");
                             }
                             else if (freePercent <= RamCriticalThresholdPercent &&
                                      (monoNow - lastCriticalMono) >= criticalIntervalTicks)
@@ -136,7 +140,7 @@ namespace ZonderqOS.SystemCore
                         }
                         catch (Exception ex)
                         {
-                            RecordFault(ex.Message);
+                            RecordFault(ex.Message, ex.GetType().Name);
                         }
 
                         }
@@ -148,27 +152,37 @@ namespace ZonderqOS.SystemCore
                         }
                         catch (Exception ex)
                         {
-                            RecordFault(ex.Message);
+                            RecordFault(ex.Message, ex.GetType().Name);
                         }
 
                         if (token.WaitHandle.WaitOne(2000))
                             break;
                     }
                 });
+
+                // Wait briefly to confirm the process is registered
+                Thread.Sleep(10);
+                if (!ProcessManager.IsRunning("sys_guardian"))
+                {
+                    lock (StatusLock)
+                        startedFlag = 0;
+                    RecordFault("Guardian process failed to start", "ProcessStartFailed");
+                }
             }
             catch (Exception ex)
             {
                 lock (StatusLock)
                     startedFlag = 0;
-                RecordFault(ex.Message);
+                RecordFault(ex.Message, ex.GetType().Name);
             }
         }
-        private static void RecordFault(string message)
+        private static void RecordFault(string message, string exceptionType)
         {
             lock (StatusLock)
             {
                 faultCount++;
-                lastFault = Safe(message);
+                string typePrefix = string.IsNullOrEmpty(exceptionType) ? "" : exceptionType + ": ";
+                lastFault = Safe(typePrefix + message);
             }
         }
 

@@ -76,7 +76,7 @@ namespace ZonderqOS
                 BootSplash.Advance(60, "LOADING SYSTEM SERVICES");
                 BootSessionHealth.Initialize();
                 SmpWorkerPool.Initialize();
-                SystemGuardian.Initialize();
+                MemoryGuardian.Initialize();
                 SystemSettings.Load();
                 Network.Initialize();
                 Network.StartBackgroundAutoConfigIfLinked();
@@ -128,7 +128,8 @@ namespace ZonderqOS
             catch (Exception ex)
             {
                 // Fatal errors must never be hidden behind a graphical splash.
-                BootSplash.Abort();
+                try { BootSplash.Abort(); } catch { }
+                SystemLogger.Log(SystemLogLevel.Critical, "BOOT", "Boot failed: " + ex.GetType().Name + ": " + ex.Message);
                 KernelPanic.Show(ex, "BOOT", false);
             }
         }

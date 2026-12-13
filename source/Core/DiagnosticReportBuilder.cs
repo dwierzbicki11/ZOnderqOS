@@ -46,11 +46,11 @@ namespace ZonderqOS.SystemCore
             text.AppendLine("AllocatorBytes=" + info.HeapMemoryBytes);
 
             text.AppendLine("\n[GUARDIAN]");
-            text.AppendLine("Running=" + SystemGuardian.IsRunning);
-            text.AppendLine("Cycles=" + SystemGuardian.CycleCount);
-            text.AppendLine("Warnings=" + SystemGuardian.WarningCount);
-            text.AppendLine("CriticalAlerts=" + SystemGuardian.CriticalCount);
-            text.AppendLine("Faults=" + SystemGuardian.FaultCount);
+            text.AppendLine("Running=" + MemoryGuardian.IsRunning);
+            text.AppendLine("Cycles=" + MemoryGuardian.CycleCount);
+            text.AppendLine("Warnings=" + MemoryGuardian.WarningCount);
+            text.AppendLine("CriticalAlerts=" + MemoryGuardian.CriticalCount);
+            text.AppendLine("Faults=" + MemoryGuardian.FaultCount);
 
             AppendStorage(text, info);
             AppendDrivers(text);

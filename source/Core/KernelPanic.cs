@@ -120,7 +120,10 @@ namespace ZonderqOS
                 long frequency = Stopwatch.Frequency;
                 if (frequency <= 0)
                     return 0;
-                return Stopwatch.GetTimestamp() / frequency;
+                long timestamp = Stopwatch.GetTimestamp();
+                if (timestamp < 0)
+                    return 0;
+                return timestamp / frequency;
             }
             catch
             {
