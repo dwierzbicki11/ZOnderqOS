@@ -2553,7 +2553,10 @@ namespace ZonderqOS.GUI.Apps
             int gap = 8;
             int cardW = Math.Max(100, (width - gap * 3) / 4);
             UiComponents.DrawMetricCardNum(canvas, x, cardY, cardW, 68, "DETECTED CORES", (ulong)Math.Max(1, app.CpuInfo.PhysicalCores), "", "Physical CPU", SystemTheme.ChartCpu);
-            UiComponents.DrawMetricCardNum(canvas, x + cardW + gap, cardY, cardW, 68, "ONLINE CPU", app.OnlineCpuCount, "", "No SMP active", Accent);
+            string onlineSmpLabel = app.OnlineCpuCount > 1
+                ? (app.CpuInfo.SmtSupported ? "SMP+SMT active" : "SMP active")
+                : "Single-core";
+            UiComponents.DrawMetricCardNum(canvas, x + cardW + gap, cardY, cardW, 68, "ONLINE CPU", app.OnlineCpuCount, "", onlineSmpLabel, Accent);
             UiComponents.DrawMetricCardNum(canvas, x + (cardW + gap) * 2, cardY, cardW, 68, "SCHED THREADS", (ulong)Math.Max(0, app.SchedulerThreadCount), "", "Kernel + GUI", SystemTheme.ChartStorage);
             UiComponents.DrawMetricCardNum(canvas, x + (cardW + gap) * 3, cardY, cardW, 68, "TOTAL CPU", (ulong)app.CpuUsagePercent, "%", "Live load", SystemTheme.ChartCpu, app.CpuUsagePercent);
 
@@ -2847,7 +2850,7 @@ namespace ZonderqOS.GUI.Apps
             int kpiW = (width - gap * 2) / 3;
             UiComponents.DrawMetricCardNum(canvas, x, y, kpiW, 56, "LOADED DRIVERS", (ulong)app.Telemetry.DriverCount, "", "Cosmos DriverKit", Accent);
             UiComponents.DrawMetricCardNum(canvas, x + kpiW + gap, y, kpiW, 56, "RUNNING", (ulong)runningCount, "", "Active kernel drivers", Good);
-            UiComponents.DrawMetricCard(canvas, x + (kpiW + gap) * 2, y, kpiW, 56, "KERNEL SDK", ZonderqOS.SystemCore.KernelBuildInfo.CosmosSdkVersion, "Stock Cosmos Gen3", SystemTheme.ChartMemory);
+            UiComponents.DrawMetricCard(canvas, x + (kpiW + gap) * 2, y, kpiW, 56, "KERNEL SDK", ZonderqOS.SystemCore.KernelBuildInfo.CosmosSdkVersion, SmpTelemetry.IsAvailable ? "Cosmos Gen3 SMP" : "Stock Cosmos Gen3", SystemTheme.ChartMemory);
 
             int tableY = y + 64;
             int tableH = Math.Max(100, (Y + Height - FooterHeight - 8) - tableY);

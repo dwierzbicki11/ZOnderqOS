@@ -38,7 +38,7 @@ namespace ZonderqOS.SystemCore
 
             // 1. Single-thread vs Multi-thread Compute Scaling + Parallel Execution Proof
             const int WorkItems = 16;
-            const int InnerIters = 2_000_000;
+            const int InnerIters = 8_000_000;
 
             long t1Start = Stopwatch.GetTimestamp();
             ulong seqChecksum = 0;
@@ -99,11 +99,17 @@ namespace ZonderqOS.SystemCore
             {
                 while (Volatile.Read(ref done[t]) == 0)
                 {
-                    Thread.Sleep(1);
+                    Thread.SpinWait(8);
                 }
             }
-            long tNEnd = Stopwatch.GetTimestamp();
-            long multiMs = Math.Max(1L, ((tNEnd - tNStart) * 1000L) / freq);
+            long minStart = startTs[0];
+            long maxEnd = endTs[0];
+            for (int t = 1; t < threadCount; t++)
+            {
+                if (startTs[t] < minStart) minStart = startTs[t];
+                if (endTs[t] > maxEnd) maxEnd = endTs[t];
+            }
+            long multiMs = Math.Max(1L, ((maxEnd - minStart) * 1000L) / freq);
 
             ulong parChecksum = 0;
             ulong cpuMask = 0;
