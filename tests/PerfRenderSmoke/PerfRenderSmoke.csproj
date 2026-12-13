@@ -8,6 +8,15 @@
   </PropertyGroup>
   <ItemGroup>
     <!-- Compile the actual production renderer, not a copied implementation. -->
+    <Compile Include="../../source/Web/WebImageDecoders.cs" Link="WebImageDecoders.cs" />
+    <Compile Include="../../source/Web/WebWebP.cs" Link="WebWebP.cs" />
+    <Compile Include="../../source/Web/WebWebPTables.cs" Link="WebWebPTables.cs" />
+    <Compile Include="../../source/GUI/TextHelper.cs" Link="TextHelper.cs" />
+    <Compile Include="../../source/GUI/SystemTheme.cs" Link="SystemTheme.cs" />
+    <Compile Include="../../source/GUI/UiPalette.cs" Link="UiPalette.cs" />
+    <Compile Include="../../source/GUI/UiMetrics.cs" Link="UiMetrics.cs" />
+    <Compile Include="../../source/GUI/UiTypography.cs" Link="UiTypography.cs" />
+    <Compile Include="../../source/GUI/ModernFontAtlas.cs" Link="ModernFontAtlas.cs" />
     <Compile Include="../../source/GUI/SmallTextRenderer.cs" Link="SmallTextRenderer.cs" />
     <Compile Include="../../source/GUI/UiPainter.cs" Link="UiPainter.cs" />
     <Compile Include="../../source/GUI/CursorDamageRenderer.cs" Link="CursorDamageRenderer.cs" />

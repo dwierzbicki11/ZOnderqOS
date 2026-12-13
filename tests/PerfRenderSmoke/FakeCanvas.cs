@@ -30,6 +30,11 @@ namespace Cosmos.Kernel.System.Graphics
             return Color.FromArgb(pixels[y * Width + x]);
         }
 
+        public void DrawString(string text, Fonts.Font font, Color color, int x, int y)
+        {
+            DrawCalls++;
+        }
+
         public void Display() => DisplayCalls++;
 
         public void DrawPoint(Color color, int x, int y)
@@ -46,5 +51,19 @@ namespace Cosmos.Kernel.System.Graphics
                 for (int col = Math.Max(0, x); col < Math.Min(Width, x + width); col++)
                     pixels[row * Width + col] = color.ToArgb();
         }
+    }
+}
+
+namespace Cosmos.Kernel.System.Graphics.Fonts
+{
+    public sealed class Font
+    {
+        public int Width => 8;
+        public int Height => 16;
+    }
+
+    public static class PCScreenFont
+    {
+        public static readonly Font DefaultFont = new Font();
     }
 }
