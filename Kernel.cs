@@ -76,7 +76,7 @@ namespace ZonderqOS
                 BootSplash.Advance(60, "LOADING SYSTEM SERVICES");
                 BootSessionHealth.Initialize();
                 SmpWorkerPool.Initialize();
-                SystemGuardian.Initialize();
+                MemoryGuardian.Initialize();
                 SystemSettings.Load();
                 Network.Initialize();
                 Network.StartBackgroundAutoConfigIfLinked();

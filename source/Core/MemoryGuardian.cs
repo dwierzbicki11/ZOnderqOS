@@ -5,7 +5,7 @@ using Cosmos.Kernel.Core.Memory;
 
 namespace ZonderqOS.SystemCore
 {
-    public static class SystemGuardian
+    public static class MemoryGuardian
     {
         private const ulong RamWarningThresholdPercent = 25;
         private const ulong RamCriticalThresholdPercent = 15;
