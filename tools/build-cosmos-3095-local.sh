@@ -51,7 +51,7 @@ if [[ $# -gt 1 ]]; then
   echo "[3095-BUILD][ERROR] Unexpected additional arguments" >&2
   exit 2
 fi
-if [[ "$MODE" != probe &&
+if [[ "$MODE" != probe && "$SMP3100" != true &&
       ( "$STAGE1" == true || "$STAGE2" == true || "$STAGE3" == true || "$STAGE4" == true ) ]]; then
   echo "[3095-BUILD][ERROR] Native SMP overlays are probe-only; disk build profile is forbidden." >&2
   exit 2
