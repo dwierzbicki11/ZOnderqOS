@@ -229,7 +229,7 @@ namespace ZonderqOS.SystemCore.Updates
             }
 
             ushort machine = ReadU16LE(buf, 18);
-#if ARCH_ARM64
+#if ZONDERQ_ARCH_ARM64
             if (machine != 0xB7)
             {
                 error = "ISO kernel architecture mismatch (expected ARM64 ELF, got 0x" + machine.ToString("X") + ").";
