@@ -236,7 +236,8 @@ internal static class Program
         Equal("Ż ż €", HtmlEntities.Decode("&#379; &#x17c; &euro;"), "numeric references");
         Equal("€", HtmlEntities.Decode("&#128;"), "numeric 0x80 maps through Windows-1252");
         Equal("AT&T &unknown; & x", HtmlEntities.Decode("AT&T &unknown; & x"), "unknown references kept");
-        Equal("a&b <c", HtmlEntities.Decode("a&ampb &ltc"), "legacy references without ';'");
+        Equal("a& b < c", HtmlEntities.Decode("a&amp b &lt c"), "legacy references without ';' with boundary");
+        Equal("?a=1&copy=2&ampb=3", HtmlEntities.Decode("?a=1&copy=2&ampb=3"), "legacy references do not corrupt URL query params");
 
         Equal("\"quoted\" - it's... EUR 5", WebText.ToDisplayable("„quoted” – it’s… € 5").Replace("–", "-"),
             "typographic characters get stand-ins");
@@ -650,8 +651,9 @@ internal static class Program
         CssSelector sel = CssSelectorParser.Parse("div.a > p.b#c:first-child");
         Check(sel != null && sel.Parts.Length == 2 && sel.Combinators[0] == '>', "compound and child combinator");
         Equal(1 * 65536 + 3 * 256 + 2, sel.Specificity, "specificity (1 id, 2 classes + 1 pseudo, 2 tags)");
-        Check(CssSelectorParser.Parse("a + b") == null && CssSelectorParser.Parse("p::before") == null && CssSelectorParser.Parse("a:hover") == null,
-            "sibling combinators, pseudo-elements and states never match");
+        Check(CssSelectorParser.Parse("p::before") == null, "pseudo-elements not matched");
+        Check(CssSelectorParser.Parse("a + b") != null && CssSelectorParser.Parse("a:hover") != null,
+            "sibling combinators and interactive pseudo-classes parse");
 
         // Cascade: specificity, order, !important, inline style, inheritance.
         WebLayout l = Styled("<style>p{color:#111111} .x{color:#222222} p{color:#333333} #i{color:#444444}" +

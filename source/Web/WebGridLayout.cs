@@ -8,45 +8,131 @@ namespace ZonderqOS.Web
     {
         private const int MaxGridRows = 400;
 
+        private enum TrackMode : byte
+        {
+            Fixed = 0,
+            Auto = 1,
+            MinContent = 2,
+            MaxContent = 3,
+            FitContent = 4
+        }
+
         private struct GridTrack
         {
-            public byte Kind;     // 0 fixed (Size px), 1 flexible (Size fr, Min px), 2 sized by content (Min..Max px)
+            public byte Kind;          // 0 fixed (Size px), 1 flexible (Size fr, Min px), 2 sized by content (Min..Max px)
+            public TrackMode MinMode;  // how Min is resolved (Fixed, Auto, MinContent, MaxContent)
+            public TrackMode MaxMode;  // how Max is resolved for Kind == 2
             public float Size;
             public int Min, Max;
         }
 
-        private static GridTrack ContentTrack() => new GridTrack { Kind = 2, Min = 0, Max = int.MaxValue };
+        private static GridTrack ContentTrack() => new GridTrack
+        {
+            Kind = 2,
+            MinMode = TrackMode.Auto,
+            MaxMode = TrackMode.Auto,
+            Min = 0,
+            Max = int.MaxValue
+        };
+
+        private static void ParseTrackMin(string s, float fp, int basis, out TrackMode mode, out int minPx)
+        {
+            if (s.Equals("min-content", StringComparison.OrdinalIgnoreCase)) { mode = TrackMode.MinContent; minPx = 0; return; }
+            if (s.Equals("max-content", StringComparison.OrdinalIgnoreCase)) { mode = TrackMode.MaxContent; minPx = 0; return; }
+            if (s.Equals("auto", StringComparison.OrdinalIgnoreCase)) { mode = TrackMode.Auto; minPx = 0; return; }
+            if (CssLen.TryPx(s, fp, basis, out int mpx)) { mode = TrackMode.Fixed; minPx = Math.Max(0, mpx); return; }
+            mode = TrackMode.Auto;
+            minPx = 0;
+        }
 
         private static bool ParseTrack(string t, float fp, int basis, out GridTrack tr)
         {
             tr = ContentTrack();
-            if (t.StartsWith("minmax(", StringComparison.Ordinal) && t.EndsWith(")", StringComparison.Ordinal))
+            if (t.StartsWith("minmax(", StringComparison.OrdinalIgnoreCase) && t.EndsWith(")", StringComparison.Ordinal))
             {
                 List<string> a = CssLen.SplitTop(t.Substring(7, t.Length - 8), ',');
                 if (a.Count != 2) return false;
-                int min = CssLen.TryPx(a[0], fp, basis, out int mpx) ? Math.Max(0, mpx) : 0;
-                if (a[1].EndsWith("fr", StringComparison.Ordinal) && CssValues.Number(a[1].Substring(0, a[1].Length - 2), out float fr) && fr >= 0)
+                ParseTrackMin(a[0], fp, basis, out TrackMode minMode, out int min);
+                string b = a[1];
+                if (b.EndsWith("fr", StringComparison.OrdinalIgnoreCase) && CssValues.Number(b.Substring(0, b.Length - 2), out float fr) && fr >= 0)
                 {
-                    tr.Kind = 1; tr.Size = fr; tr.Min = min;
+                    tr.Kind = 1;
+                    tr.Size = fr;
+                    tr.Min = min;
+                    tr.MinMode = minMode;
                 }
                 else
                 {
+                    tr.Kind = 2;
                     tr.Min = min;
-                    tr.Max = CssLen.TryPx(a[1], fp, basis, out int xpx) ? Math.Max(min, xpx) : int.MaxValue;
+                    tr.MinMode = minMode;
+                    if (b.Equals("min-content", StringComparison.OrdinalIgnoreCase))
+                    {
+                        tr.Max = int.MaxValue;
+                        tr.MaxMode = TrackMode.MinContent;
+                    }
+                    else if (b.Equals("max-content", StringComparison.OrdinalIgnoreCase))
+                    {
+                        tr.Max = int.MaxValue;
+                        tr.MaxMode = TrackMode.MaxContent;
+                    }
+                    else if (b.Equals("auto", StringComparison.OrdinalIgnoreCase))
+                    {
+                        tr.Max = int.MaxValue;
+                        tr.MaxMode = TrackMode.Auto;
+                    }
+                    else if (CssLen.TryPx(b, fp, basis, out int xpx))
+                    {
+                        tr.Max = Math.Max(min, xpx);
+                        tr.MaxMode = TrackMode.Fixed;
+                    }
+                    else
+                    {
+                        tr.Max = int.MaxValue;
+                        tr.MaxMode = TrackMode.Auto;
+                    }
                 }
                 return true;
             }
-            if (t.EndsWith("fr", StringComparison.Ordinal) && CssValues.Number(t.Substring(0, t.Length - 2), out float f) && f >= 0)
+            if (t.EndsWith("fr", StringComparison.OrdinalIgnoreCase) && CssValues.Number(t.Substring(0, t.Length - 2), out float f) && f >= 0)
             {
-                tr.Kind = 1; tr.Size = f;
+                tr.Kind = 1;
+                tr.Size = f;
+                tr.Min = 0;
+                tr.MinMode = TrackMode.Auto;
                 return true;
             }
             if (CssLen.TryPx(t, fp, basis, out int px))
             {
-                tr.Kind = 0; tr.Size = Math.Max(0, px);
+                tr.Kind = 0;
+                tr.Size = Math.Max(0, px);
+                tr.MinMode = TrackMode.Fixed;
+                tr.MaxMode = TrackMode.Fixed;
                 return true;
             }
-            return t == "auto" || t == "min-content" || t == "max-content" || t.StartsWith("fit-content(", StringComparison.Ordinal);
+            if (t.Equals("min-content", StringComparison.OrdinalIgnoreCase))
+            {
+                tr.Kind = 2;
+                tr.MinMode = TrackMode.MinContent;
+                tr.MaxMode = TrackMode.MinContent;
+                return true;
+            }
+            if (t.Equals("max-content", StringComparison.OrdinalIgnoreCase))
+            {
+                tr.Kind = 2;
+                tr.MinMode = TrackMode.MaxContent;
+                tr.MaxMode = TrackMode.MaxContent;
+                return true;
+            }
+            if (t.StartsWith("fit-content(", StringComparison.OrdinalIgnoreCase) && t.EndsWith(")", StringComparison.Ordinal))
+            {
+                tr.Kind = 2;
+                tr.MinMode = TrackMode.MinContent;
+                tr.MaxMode = TrackMode.FitContent;
+                tr.Max = CssLen.TryPx(t.Substring(12, t.Length - 13), fp, basis, out int fpx) ? Math.Max(0, fpx) : int.MaxValue;
+                return true;
+            }
+            return t.Equals("auto", StringComparison.OrdinalIgnoreCase);
         }
 
         /// <summary>
@@ -208,7 +294,15 @@ namespace ZonderqOS.Web
             private static ulong Mask(int c, int span) => (span >= 64 ? ulong.MaxValue : ((1UL << span) - 1)) << c;
             public bool Fits(int r, int c, int rs, int cs)
             {
-                if (c + cs > Cols) return false;
+                if (r < 0 || c < 0 || r + rs > MaxGridRows || c + cs > Cols) return false;
+                ulong m = Mask(c, cs);
+                for (int k = r; k < r + rs; k++)
+                    if (k < Rows.Count && (Rows[k] & m) != 0) return false;
+                return true;
+            }
+            public bool FitsGrow(int r, int c, int rs, int cs)
+            {
+                if (r < 0 || c < 0 || r + rs > MaxGridRows || c + cs > MaxGridTracks) return false;
                 ulong m = Mask(c, cs);
                 for (int k = r; k < r + rs; k++)
                     if (k < Rows.Count && (Rows[k] & m) != 0) return false;
@@ -216,7 +310,8 @@ namespace ZonderqOS.Web
             }
             public void Mark(int r, int c, int rs, int cs)
             {
-                ulong m = Mask(c, Math.Min(cs, Math.Max(0, 64 - c)));
+                if (c < 0 || c >= MaxGridTracks) return;
+                ulong m = Mask(c, Math.Min(cs, MaxGridTracks - c));
                 for (int k = r; k < r + rs && k < MaxGridRows; k++)
                 {
                     while (Rows.Count <= k) Rows.Add(0);
@@ -225,25 +320,381 @@ namespace ZonderqOS.Web
             }
         }
 
+        private static void EnsureCols(int needed, List<GridTrack> cols, int declaredCols, List<GridTrack> autoCols, Occupancy occ)
+        {
+            needed = Math.Min(needed, MaxGridTracks);
+            while (cols.Count < needed)
+            {
+                GridTrack at = (autoCols != null && autoCols.Count > 0)
+                    ? autoCols[(cols.Count - declaredCols) % autoCols.Count]
+                    : ContentTrack();
+                cols.Add(at);
+            }
+            occ.Cols = cols.Count;
+        }
+
+        private static void FindNextValidRowMajor(Occupancy occ, int startR, int startC, int rs, int span,
+            List<GridTrack> cols, int declaredCols, List<GridTrack> autoCols, out int bestR, out int bestC)
+        {
+            for (int rr = startR; rr + rs <= MaxGridRows; rr++)
+            {
+                int cc = rr == startR ? startC : 0;
+                for (; cc + span <= cols.Count; cc++)
+                    if (occ.Fits(rr, cc, rs, span)) { bestR = rr; bestC = cc; return; }
+            }
+            for (int rr = 0; rr < startR && rr + rs <= MaxGridRows; rr++)
+            {
+                for (int cc = 0; cc + span <= cols.Count; cc++)
+                    if (occ.Fits(rr, cc, rs, span)) { bestR = rr; bestC = cc; return; }
+            }
+            for (int rr = 0; rr + rs <= MaxGridRows; rr++)
+            {
+                for (int cc = Math.Max(0, cols.Count - span + 1); cc + span <= MaxGridTracks; cc++)
+                {
+                    if (occ.FitsGrow(rr, cc, rs, span))
+                    {
+                        EnsureCols(cc + span, cols, declaredCols, autoCols, occ);
+                        bestR = rr; bestC = cc; return;
+                    }
+                }
+            }
+            bestR = Math.Max(0, MaxGridRows - rs);
+            bestC = 0;
+        }
+
+        private static void FindNextValidColMajor(Occupancy occ, int startC, int startR, int rs, int span, int flowRows,
+            List<GridTrack> cols, int declaredCols, List<GridTrack> autoCols, out int bestR, out int bestC)
+        {
+            for (int cc = startC; cc + span <= MaxGridTracks; cc++)
+            {
+                int rr = cc == startC ? startR : 0;
+                for (; rr + rs <= flowRows; rr++)
+                {
+                    if (occ.FitsGrow(rr, cc, rs, span))
+                    {
+                        EnsureCols(cc + span, cols, declaredCols, autoCols, occ);
+                        bestR = rr; bestC = cc; return;
+                    }
+                }
+            }
+            for (int cc = 0; cc < startC && cc + span <= MaxGridTracks; cc++)
+            {
+                for (int rr = 0; rr + rs <= flowRows; rr++)
+                {
+                    if (occ.FitsGrow(rr, cc, rs, span))
+                    {
+                        EnsureCols(cc + span, cols, declaredCols, autoCols, occ);
+                        bestR = rr; bestC = cc; return;
+                    }
+                }
+            }
+            for (int rr = flowRows; rr + rs <= MaxGridRows; rr++)
+            {
+                for (int cc = 0; cc + span <= MaxGridTracks; cc++)
+                {
+                    if (occ.FitsGrow(rr, cc, rs, span))
+                    {
+                        EnsureCols(cc + span, cols, declaredCols, autoCols, occ);
+                        bestR = rr; bestC = cc; return;
+                    }
+                }
+            }
+            for (int rr = 0; rr < flowRows && rr + rs <= MaxGridRows; rr++)
+            {
+                for (int cc = 0; cc + span <= MaxGridTracks; cc++)
+                {
+                    if (occ.FitsGrow(rr, cc, rs, span))
+                    {
+                        EnsureCols(cc + span, cols, declaredCols, autoCols, occ);
+                        bestR = rr; bestC = cc; return;
+                    }
+                }
+            }
+            bestR = Math.Max(0, MaxGridRows - rs);
+            bestC = 0;
+        }
+
+        private static void ResolveFrTracks(List<GridTrack> tracks, int[] trackMin, double[] sizes, int count, double leftover, Span<bool> frozen)
+        {
+            double initFrTotal = 0;
+            for (int i = 0; i < count; i++)
+                if (tracks[i].Kind == 1) initFrTotal += tracks[i].Size;
+            if (initFrTotal <= 0) return;
+
+            double frAvail = leftover;
+            for (int pass = 0; pass <= count; pass++)
+            {
+                double frTotal = 0;
+                for (int i = 0; i < count; i++)
+                    if (tracks[i].Kind == 1 && !frozen[i]) frTotal += tracks[i].Size;
+                if (frTotal <= 0) break;
+                double per = initFrTotal < 1.0 ? Math.Min(frAvail / frTotal, leftover) : frAvail / frTotal;
+                bool changed = false;
+                for (int i = 0; i < count; i++)
+                {
+                    if (tracks[i].Kind != 1 || frozen[i]) continue;
+                    double w = per * tracks[i].Size;
+                    if (w < trackMin[i])
+                    {
+                        frozen[i] = true;
+                        sizes[i] = trackMin[i];
+                        frAvail -= trackMin[i];
+                        changed = true;
+                    }
+                    else
+                    {
+                        sizes[i] = w;
+                    }
+                }
+                if (!changed) break;
+            }
+        }
+
+        /// <summary>The outer min-content width of an item: its longest unbreakable piece + padding, no margins.</summary>
+        private int ItemMinContentWidth(FlexItem it)
+        {
+            if (it.IsText)
+                return MinTextWidth(it.Node.Text, MapFont(_style != null ? _style.FontPx : 16));
+            int saved = _measureBudget, local = Math.Min(saved, MeasureItemBudget);
+            _measureBudget = local;
+            _css.Push(it.Node);
+            int w;
+            try { w = MeasureMinChild(it.Node, it.Cs, it.Fx, 0); }
+            finally { _css.Pop(); }
+            _measureBudget = saved - (local - Math.Max(0, _measureBudget));
+            return w;
+        }
+
+        private int MinTextWidth(string text, WebFont font)
+        {
+            if (string.IsNullOrEmpty(text)) return 0;
+            int best = 0;
+            int i = 0, n = text.Length;
+            while (i < n)
+            {
+                while (i < n && WebText.IsCollapsibleSpace(text[i])) i++;
+                if (i >= n) break;
+                int start = i;
+                while (i < n && !WebText.IsCollapsibleSpace(text[i])) i++;
+                string word = start == 0 && i == n ? text : text.Substring(start, i - start);
+                int w = _m.Width(WebText.ToDisplayable(word), font);
+                if (w > best) best = w;
+            }
+            return best;
+        }
+
+        private static void AccumulateSideWidth(ref int cur, ref int best, ref int count, int cw, bool grid, bool wrapFlex, int gridCols, int gap)
+        {
+            if (grid)
+            {
+                cur += (count % gridCols > 0 ? gap : 0) + cw;
+                count++;
+                if (count % gridCols == 0) { if (cur > best) best = cur; cur = 0; }
+            }
+            else if (wrapFlex)
+            {
+                if (cw > best) best = cw;
+            }
+            else
+            {
+                cur += (count > 0 ? gap : 0) + cw;
+                count++;
+            }
+        }
+
+        private int MeasureMinContent(HtmlNode n, CssComputed cs, int depth)
+        {
+            if (depth > 10 || _measureBudget <= 0 || n.Children == null || n.Children.Count == 0)
+                return 0;
+            CssFlexData fx = cs.Fx ?? CssFlexData.Default;
+            bool rowFlex = cs.Flex && fx.Dir < 2, grid = cs.Grid, tr = n.Tag == "tr";
+            bool nowrap = cs.WhiteSpace == CssWhiteSpaceMode.Nowrap;
+            bool pre = cs.WhiteSpace == CssWhiteSpaceMode.Pre || (n.Tag == "pre" && cs.WhiteSpace == CssWhiteSpaceMode.Normal && cs.Pre);
+            bool side = rowFlex || tr || grid;
+            bool wrapFlex = rowFlex && fx.Wrap != 0;
+            int gap = rowFlex || grid ? fx.ColGap : tr ? CellGap : 0;
+            int gridCols = grid ? Math.Max(1, CountTracks(fx.Columns)) : 0;
+            WebFont font = MapFont(cs.FontPx);
+            int space = _spaceWidth[(int)font];
+            int best = 0, cur = 0, count = 0;
+            bool pendSpace = false;
+            _css.Push(n);
+            for (int i = 0; i < n.Children.Count; i++)
+            {
+                if (--_measureBudget <= 0) break;
+                HtmlNode c = n.Children[i];
+                if (c.IsText)
+                {
+                    string t = c.Text;
+                    if (string.IsNullOrEmpty(t)) continue;
+                    if (pre)
+                    {
+                        int start = 0;
+                        for (int k = 0; k <= t.Length; k++)
+                        {
+                            if (k < t.Length && t[k] != '\n' && t[k] != '\r') continue;
+                            if (k > start)
+                            {
+                                string seg = start == 0 && k == t.Length ? t : t.Substring(start, k - start);
+                                int sw = _m.Width(WebText.ToDisplayable(seg), font);
+                                if (side) AccumulateSideWidth(ref cur, ref best, ref count, sw, grid, wrapFlex, gridCols, gap);
+                                else cur += sw;
+                            }
+                            if (k < t.Length)
+                            {
+                                if (!side) { if (cur > best) best = cur; cur = 0; }
+                                if (t[k] == '\r' && k + 1 < t.Length && t[k + 1] == '\n') k++;
+                            }
+                            start = k + 1;
+                        }
+                        pendSpace = false;
+                        continue;
+                    }
+                    if (string.IsNullOrWhiteSpace(t))
+                    {
+                        if (!nowrap && !side) { if (cur > best) best = cur; cur = 0; pendSpace = false; }
+                        else pendSpace = cur > 0;
+                        continue;
+                    }
+                    if (nowrap || side)
+                    {
+                        if (side && !nowrap)
+                        {
+                            int twMin = MinTextWidth(t, font);
+                            AccumulateSideWidth(ref cur, ref best, ref count, twMin, grid, wrapFlex, gridCols, gap);
+                            continue;
+                        }
+                        bool lead = WebText.IsCollapsibleSpace(t[0]), trail = WebText.IsCollapsibleSpace(t[t.Length - 1]);
+                        int tw = _m.Width(WebText.ToDisplayable(WebText.CollapseWhitespace(t).Trim()), font);
+                        if (side) { AccumulateSideWidth(ref cur, ref best, ref count, tw, grid, wrapFlex, gridCols, gap); continue; }
+                        if (cur > 0 && (pendSpace || lead)) cur += space;
+                        cur += tw;
+                        pendSpace = trail;
+                        continue;
+                    }
+                    int ti = 0, tn = t.Length;
+                    if (pendSpace || WebText.IsCollapsibleSpace(t[0]))
+                    {
+                        if (cur > best) best = cur;
+                        cur = 0;
+                        pendSpace = false;
+                    }
+                    while (ti < tn)
+                    {
+                        while (ti < tn && WebText.IsCollapsibleSpace(t[ti])) ti++;
+                        if (ti >= tn) break;
+                        int wstart = ti;
+                        while (ti < tn && !WebText.IsCollapsibleSpace(t[ti])) ti++;
+                        string word = wstart == 0 && ti == tn ? t : t.Substring(wstart, ti - wstart);
+                        int ww = _m.Width(WebText.ToDisplayable(word), font);
+                        cur += ww;
+                        if (ti < tn)
+                        {
+                            if (cur > best) best = cur;
+                            cur = 0;
+                        }
+                    }
+                    pendSpace = WebText.IsCollapsibleSpace(t[tn - 1]);
+                    continue;
+                }
+                if (c.Tag == "br") { if (cur > best) best = cur; cur = 0; pendSpace = false; continue; }
+                if (SkipTag(c.Tag) || c.GetAttribute("hidden") != null || c.GetAttribute("aria-hidden") == "true") continue;
+                CssComputed ccs = _css.Compute(c, cs, false);
+                if (ccs.Display == CssDisplay.None || ccs.Invisible || ccs.OffScreen) continue;
+                CssFlexData cfx = ccs.Fx ?? CssFlexData.Default;
+                if (cfx.AbsPos) continue;
+                int cw = MeasureMinChild(c, ccs, cfx, depth) + cfx.MarginL + cfx.MarginR;
+                if (side)
+                {
+                    AccumulateSideWidth(ref cur, ref best, ref count, cw, grid, wrapFlex, gridCols, gap);
+                    continue;
+                }
+                bool block = ccs.Display == CssDisplay.Block || (ccs.Display == CssDisplay.Default && IsBlockTag(c.Tag) && ccs.Float == CssFloat.None);
+                if (c.Tag == "td" || c.Tag == "th") block = false;
+                if (block)
+                {
+                    if (cur > best) best = cur;
+                    cur = 0;
+                    if (cw > best) best = cw;
+                    pendSpace = false;
+                }
+                else
+                {
+                    if (nowrap)
+                    {
+                        if (cur > 0 && pendSpace) cur += space;
+                        cur += cw + (c.Tag == "td" || c.Tag == "th" ? CellGap : 0);
+                    }
+                    else
+                    {
+                        if (pendSpace) { if (cur > best) best = cur; cur = 0; }
+                        cur += cw + (c.Tag == "td" || c.Tag == "th" ? CellGap : 0);
+                    }
+                    pendSpace = false;
+                }
+            }
+            _css.Pop();
+            return Math.Max(best, cur);
+        }
+
+        private int MeasureMinChild(HtmlNode c, CssComputed ccs, CssFlexData cfx, int depth)
+        {
+            int pad = cfx.PadL + cfx.PadR;
+            switch (c.Tag)
+            {
+                case "img":
+                    return ImageWidthEstimate(c, cfx, ccs) + pad;
+                case "input": case "button": case "select": case "textarea":
+                    return ControlWidthEstimate(c);
+            }
+            int explicitW = CssLen.Px(cfx.Width, ccs.FontPx, -1, -1);
+            int w;
+            if (explicitW >= 0)
+            {
+                w = cfx.BorderBox ? explicitW : explicitW + pad;
+            }
+            else
+            {
+                w = MeasureMinContent(c, ccs, depth + 1) + pad;
+            }
+            int maxW = CssLen.Px(cfx.MaxWidth, ccs.FontPx, -1, -1);
+            if (maxW >= 0)
+                w = Math.Min(w, cfx.BorderBox ? maxW : maxW + pad);
+            int minW = CssLen.Px(cfx.MinWidth, ccs.FontPx, -1, -1);
+            if (minW >= 0)
+                w = Math.Max(w, cfx.BorderBox ? minW : minW + pad);
+            return w;
+        }
+
         private void LayoutGrid(CssComputed cs, CssFlexData fx, List<FlexItem> items, int l, int r, int top)
         {
             int W = r - l;
             float fp = cs.FontPx;
             int cg = fx.ColGap, rg = fx.RowGap;
+            int containerH = ContainerHeight(cs, fx);
+            int rowBasis = containerH > 0 ? containerH : -1;
 
             var cols = new List<GridTrack>();
             var rowSpecs = new List<GridTrack>();
             ParseTracks(fx.Columns, fp, W, W, cg, cols, items.Count);
-            ParseTracks(fx.Rows, fp, -1, -1, rg, rowSpecs, 0);
+            ParseTracks(fx.Rows, fp, rowBasis, rowBasis, rg, rowSpecs, 0);
             GridAreas areas = ParseAreas(fx.Areas);
-            if (cols.Count == 0) cols.Add(ContentTrack());
-            int explicitCols = cols.Count, explicitRows = Math.Max(rowSpecs.Count, areas?.Rows ?? 0);
+
+            int declaredCols = cols.Count;
+            int explicitCols = Math.Max(1, Math.Max(declaredCols, areas?.Cols ?? 0));
+            int explicitRows = Math.Max(rowSpecs.Count, areas?.Rows ?? 0);
+
+            List<GridTrack> autoCols = null;
+            if (!string.IsNullOrEmpty(fx.AutoColumns))
+            {
+                autoCols = new List<GridTrack>();
+                ParseTracks(fx.AutoColumns, fp, W, -1, cg, autoCols, 0);
+            }
 
             // ---- placement ----
-            var occ = new Occupancy { Cols = Math.Max(cols.Count, areas?.Cols ?? 0) };
-            int maxCol = occ.Cols;
-            var cstart = new int[items.Count];
-            var rstart = new int[items.Count];
+            var occ = new Occupancy();
+            int maxCol = explicitCols;
+            int flowRows = Math.Max(1, explicitRows);
             for (int i = 0; i < items.Count; i++)
             {
                 FlexItem it = items[i];
@@ -273,71 +724,195 @@ namespace ZonderqOS.Web
                 if (cs0 >= 0) { cs0 = Math.Min(cs0, MaxGridTracks - 1); csp = Math.Min(csp, MaxGridTracks - cs0); }
                 if (rs0 >= MaxGridRows) rs0 = -1;
                 rsp = Math.Min(rsp, 64);
+                if (rs0 >= 0 && rs0 + rsp > MaxGridRows) rsp = Math.Max(1, MaxGridRows - rs0);
                 it.ColSpan = csp; it.RowSpan = rsp;
                 it.Col = cs0; it.Row = rs0;
                 if (cs0 >= 0) maxCol = Math.Max(maxCol, cs0 + csp);
                 else maxCol = Math.Max(maxCol, Math.Min(csp, MaxGridTracks));
+                if (rs0 >= 0) flowRows = Math.Max(flowRows, Math.Min(MaxGridRows, rs0 + rsp));
+                else flowRows = Math.Max(flowRows, rsp);
             }
-            maxCol = Math.Min(maxCol, MaxGridTracks);
-            while (cols.Count < maxCol)
-            {
-                GridTrack at = ContentTrack();
-                if (!string.IsNullOrEmpty(fx.AutoColumns))
-                {
-                    var tmp = new List<GridTrack>();
-                    ParseTracks(fx.AutoColumns, fp, W, -1, cg, tmp, 0);
-                    if (tmp.Count > 0) at = tmp[(cols.Count - explicitCols) % tmp.Count];
-                }
-                cols.Add(at);
-            }
-            occ.Cols = cols.Count;
-            // Items with both lines first, then the others in order.
+            EnsureCols(maxCol, cols, declaredCols, autoCols, occ);
+
+            // Step 1: items with both lines definite.
             for (int i = 0; i < items.Count; i++)
             {
                 FlexItem it = items[i];
-                it.ColSpan = Math.Min(it.ColSpan, cols.Count);
+                it.ColSpan = Math.Min(it.ColSpan, MaxGridTracks);
                 if (it.Col >= 0 && it.Row >= 0)
                 {
+                    it.ColSpan = Math.Min(it.ColSpan, cols.Count);
                     it.Col = Math.Min(it.Col, cols.Count - it.ColSpan);
                     occ.Mark(it.Row, it.Col, it.RowSpan, it.ColSpan);
                 }
             }
-            int curR = 0, curC = 0;
-            foreach (FlexItem it in items)
+
+            // Step 2: items locked to the primary axis (row-pinned in row flow; col-pinned in column flow).
+            if (!fx.AutoFlowColumn)
             {
-                if (it.Col >= 0 && it.Row >= 0) continue;
-                int span = it.ColSpan, rs = it.RowSpan;
-                if (it.Col >= 0)
+                int[] rowPinCur = null;
+                foreach (FlexItem it in items)
                 {
-                    it.Col = Math.Min(it.Col, cols.Count - span);
-                    int rr = fx.AutoFlowDense ? 0 : curR;
-                    if (!fx.AutoFlowDense && it.Col < curC) rr++;
-                    while (rr < MaxGridRows - 1 && !occ.Fits(rr, it.Col, rs, span)) rr++;
-                    it.Row = rr;
-                    if (!fx.AutoFlowDense) { curR = rr; curC = it.Col + span; }
-                }
-                else if (it.Row >= 0)
-                {
+                    if (it.Row < 0 || it.Col >= 0) continue;
+                    int span = Math.Min(it.ColSpan, MaxGridTracks);
+                    int rs = it.RowSpan;
                     int cc = 0;
-                    while (cc + span <= cols.Count && !occ.Fits(it.Row, cc, rs, span)) cc++;
-                    it.Col = cc + span <= cols.Count ? cc : 0;
-                }
-                else
-                {
-                    int rr = fx.AutoFlowDense ? 0 : curR, cc = fx.AutoFlowDense ? 0 : curC;
-                    bool found = false;
-                    for (; rr < MaxGridRows - 1 && !found; rr++, cc = 0)
+                    if (!fx.AutoFlowDense && rowPinCur != null) cc = rowPinCur[it.Row];
+                    while (cc + span <= MaxGridTracks && !occ.FitsGrow(it.Row, cc, rs, span)) cc++;
+                    if (cc + span <= MaxGridTracks)
                     {
-                        for (; cc + span <= cols.Count; cc++)
-                            if (occ.Fits(rr, cc, rs, span)) { found = true; break; }
-                        if (found) break;
+                        EnsureCols(cc + span, cols, declaredCols, autoCols, occ);
+                        it.Col = cc;
+                        if (!fx.AutoFlowDense)
+                        {
+                            rowPinCur ??= new int[MaxGridRows];
+                            rowPinCur[it.Row] = cc + span;
+                        }
                     }
-                    if (!found) { rr = MaxGridRows - 1; cc = 0; }
-                    it.Row = rr; it.Col = cc;
-                    if (!fx.AutoFlowDense) { curR = rr; curC = cc + span; }
+                    else
+                    {
+                        FindNextValidRowMajor(occ, it.Row + 1, 0, rs, span, cols, declaredCols, autoCols, out int rr, out cc);
+                        it.Row = rr;
+                        it.Col = cc;
+                    }
+                    it.ColSpan = span;
+                    occ.Mark(it.Row, it.Col, rs, span);
                 }
-                occ.Mark(it.Row, it.Col, rs, span);
             }
+            else
+            {
+                int[] colPinCur = null;
+                foreach (FlexItem it in items)
+                {
+                    if (it.Col < 0 || it.Row >= 0) continue;
+                    int span = Math.Min(it.ColSpan, cols.Count);
+                    int rs = it.RowSpan;
+                    it.Col = Math.Min(it.Col, cols.Count - span);
+                    int rr = 0;
+                    if (!fx.AutoFlowDense && colPinCur != null) rr = colPinCur[it.Col];
+                    while (rr + rs <= MaxGridRows && !occ.Fits(rr, it.Col, rs, span)) rr++;
+                    if (rr + rs <= MaxGridRows)
+                    {
+                        it.Row = rr;
+                        if (!fx.AutoFlowDense)
+                        {
+                            colPinCur ??= new int[MaxGridTracks];
+                            colPinCur[it.Col] = rr + rs;
+                        }
+                    }
+                    else
+                    {
+                        FindNextValidColMajor(occ, it.Col + 1, 0, rs, span, flowRows, cols, declaredCols, autoCols, out rr, out int cc);
+                        it.Row = rr;
+                        it.Col = cc;
+                    }
+                    it.ColSpan = span;
+                    occ.Mark(it.Row, it.Col, rs, span);
+                    flowRows = Math.Max(flowRows, Math.Min(MaxGridRows, it.Row + rs));
+                }
+            }
+
+            // Step 4: remaining items in auto-flow order.
+            int curR = 0, curC = 0;
+            if (!fx.AutoFlowColumn)
+            {
+                foreach (FlexItem it in items)
+                {
+                    if (it.Row >= 0) continue;
+                    int span = Math.Min(it.ColSpan, cols.Count);
+                    int rs = it.RowSpan;
+                    if (it.Col >= 0)
+                    {
+                        it.Col = Math.Min(it.Col, cols.Count - span);
+                        int rr = fx.AutoFlowDense ? 0 : curR;
+                        if (!fx.AutoFlowDense && it.Col < curC) rr++;
+                        while (rr + rs <= MaxGridRows && !occ.Fits(rr, it.Col, rs, span)) rr++;
+                        if (rr + rs <= MaxGridRows)
+                        {
+                            it.Row = rr;
+                            if (!fx.AutoFlowDense) { curR = rr; curC = it.Col + span; }
+                        }
+                        else
+                        {
+                            FindNextValidRowMajor(occ, 0, 0, rs, span, cols, declaredCols, autoCols, out rr, out int cc);
+                            it.Row = rr;
+                            it.Col = cc;
+                            if (!fx.AutoFlowDense) { curR = rr; curC = cc + span; }
+                        }
+                    }
+                    else
+                    {
+                        int rr = fx.AutoFlowDense ? 0 : curR, cc = fx.AutoFlowDense ? 0 : curC;
+                        bool found = false;
+                        for (; rr + rs <= MaxGridRows && !found; rr++, cc = 0)
+                        {
+                            for (; cc + span <= cols.Count; cc++)
+                                if (occ.Fits(rr, cc, rs, span)) { found = true; break; }
+                            if (found) break;
+                        }
+                        if (!found)
+                            FindNextValidRowMajor(occ, 0, 0, rs, span, cols, declaredCols, autoCols, out rr, out cc);
+                        it.Row = rr;
+                        it.Col = cc;
+                        if (!fx.AutoFlowDense) { curR = rr; curC = cc + span; }
+                    }
+                    it.ColSpan = span;
+                    occ.Mark(it.Row, it.Col, rs, span);
+                }
+            }
+            else
+            {
+                foreach (FlexItem it in items)
+                {
+                    if (it.Col >= 0) continue;
+                    int span = Math.Min(it.ColSpan, MaxGridTracks);
+                    int rs = it.RowSpan;
+                    if (it.Row >= 0)
+                    {
+                        int cc = fx.AutoFlowDense ? 0 : curC;
+                        if (!fx.AutoFlowDense && it.Row < curR) cc++;
+                        while (cc + span <= MaxGridTracks && !occ.FitsGrow(it.Row, cc, rs, span)) cc++;
+                        if (cc + span <= MaxGridTracks)
+                        {
+                            EnsureCols(cc + span, cols, declaredCols, autoCols, occ);
+                            it.Col = cc;
+                            if (!fx.AutoFlowDense) { curC = cc; curR = it.Row + rs; }
+                        }
+                        else
+                        {
+                            FindNextValidColMajor(occ, 0, it.Row + 1, rs, span, flowRows, cols, declaredCols, autoCols, out int rr, out cc);
+                            it.Row = rr;
+                            it.Col = cc;
+                            if (!fx.AutoFlowDense) { curC = cc; curR = rr + rs; }
+                        }
+                    }
+                    else
+                    {
+                        int cc = fx.AutoFlowDense ? 0 : curC, rr = fx.AutoFlowDense ? 0 : curR;
+                        bool found = false;
+                        for (; cc + span <= MaxGridTracks && !found; cc++, rr = 0)
+                        {
+                            for (; rr + rs <= flowRows; rr++)
+                                if (occ.FitsGrow(rr, cc, rs, span)) { found = true; break; }
+                            if (found) break;
+                        }
+                        if (found)
+                        {
+                            EnsureCols(cc + span, cols, declaredCols, autoCols, occ);
+                        }
+                        else
+                        {
+                            FindNextValidColMajor(occ, 0, 0, rs, span, flowRows, cols, declaredCols, autoCols, out rr, out cc);
+                        }
+                        it.Row = rr;
+                        it.Col = cc;
+                        if (!fx.AutoFlowDense) { curC = cc; curR = rr + rs; }
+                    }
+                    it.ColSpan = span;
+                    occ.Mark(it.Row, it.Col, rs, span);
+                }
+            }
+
             int nRows = Math.Max(explicitRows, 1);
             foreach (FlexItem it in items) nRows = Math.Max(nRows, Math.Min(MaxGridRows, it.Row + it.RowSpan));
 
@@ -346,110 +921,226 @@ namespace ZonderqOS.Web
             var colW = new double[n];
             int avail = W - cg * (n - 1);
             bool anyFr = false;
-            var content = new int[n];
-            bool needContent = false;
+            var minContent = new int[n];
+            var maxContent = new int[n];
+            ulong needMinMask = 0, needMaxMask = 0;
             for (int i = 0; i < n; i++)
             {
-                if (cols[i].Kind == 2 || (cols[i].Kind == 1 && false)) needContent = true;
-                if (cols[i].Kind == 1) anyFr = true;
-            }
-            if (needContent)
-            {
-                // Max-content of items in auto columns; spanning items add to the spanned auto columns.
-                foreach (FlexItem it in items)
+                GridTrack t = cols[i];
+                if (t.Kind == 1)
                 {
-                    bool touches = false;
-                    for (int c = it.Col; c < it.Col + it.ColSpan && c < n; c++) if (cols[c].Kind == 2) touches = true;
-                    if (!touches) continue;
-                    int need = Math.Min(avail, ItemContentWidth(it) + it.MarginL + it.MarginR);
-                    if (it.ColSpan == 1) { content[it.Col] = Math.Max(content[it.Col], need); continue; }
-                    int have = cg * (it.ColSpan - 1), autos = 0;
-                    for (int c = it.Col; c < it.Col + it.ColSpan && c < n; c++)
+                    anyFr = true;
+                    if (t.MinMode == TrackMode.Auto || t.MinMode == TrackMode.MinContent) needMinMask |= 1UL << i;
+                    else if (t.MinMode == TrackMode.MaxContent) needMaxMask |= 1UL << i;
+                }
+                else if (t.Kind == 2)
+                {
+                    if (t.MinMode == TrackMode.Auto || t.MinMode == TrackMode.MinContent || t.MaxMode == TrackMode.MinContent || t.MaxMode == TrackMode.FitContent)
+                        needMinMask |= 1UL << i;
+                    if (t.MaxMode != TrackMode.MinContent || t.MinMode == TrackMode.MaxContent)
+                        needMaxMask |= 1UL << i;
+                }
+            }
+
+            if (needMinMask != 0)
+            {
+                // Measure single-column items first, then distribute multi-column spans across intrinsic tracks.
+                for (int pass = 0; pass < 2; pass++)
+                {
+                    foreach (FlexItem it in items)
                     {
-                        if (cols[c].Kind == 2) { have += content[c]; autos++; }
-                        else have += cols[c].Kind == 0 ? (int)cols[c].Size : cols[c].Min;
-                    }
-                    if (autos > 0 && need > have)
-                    {
-                        int add = (need - have + autos - 1) / autos;
-                        for (int c = it.Col; c < it.Col + it.ColSpan && c < n; c++)
-                            if (cols[c].Kind == 2) content[c] += add;
+                        if ((pass == 0) != (it.ColSpan == 1)) continue;
+                        int lastCol = Math.Min(n, it.Col + it.ColSpan);
+                        ulong itemMask = 0;
+                        for (int c = it.Col; c < lastCol; c++) itemMask |= 1UL << c;
+                        if ((itemMask & needMinMask) == 0) continue;
+
+                        bool hasMinContentTrack = false;
+                        for (int c = it.Col; c < lastCol; c++)
+                        {
+                            if (cols[c].MinMode == TrackMode.MinContent || cols[c].MaxMode == TrackMode.MinContent || cols[c].MaxMode == TrackMode.FitContent)
+                            { hasMinContentTrack = true; break; }
+                        }
+
+                        int explicitMin = -1;
+                        if (!hasMinContentTrack && !it.IsText && it.Fx.MinWidth != null && !it.Fx.MinWidth.Equals("auto", StringComparison.OrdinalIgnoreCase))
+                            explicitMin = ParseWidth(it.Fx.MinWidth, it, avail);
+
+                        int need = (explicitMin >= 0 ? explicitMin : ItemMinContentWidth(it)) + it.MarginL + it.MarginR;
+                        if (it.ColSpan == 1)
+                        {
+                            minContent[it.Col] = Math.Max(minContent[it.Col], need);
+                            continue;
+                        }
+                        int have = cg * (it.ColSpan - 1), flexCols = 0;
+                        for (int c = it.Col; c < lastCol; c++)
+                        {
+                            if ((needMinMask & (1UL << c)) != 0) { have += Math.Max(cols[c].Min, minContent[c]); flexCols++; }
+                            else have += cols[c].Kind == 0 ? (int)cols[c].Size : cols[c].Min;
+                        }
+                        if (flexCols > 0 && need > have)
+                        {
+                            int add = (need - have + flexCols - 1) / flexCols;
+                            for (int c = it.Col; c < lastCol; c++)
+                                if ((needMinMask & (1UL << c)) != 0) minContent[c] += add;
+                        }
                     }
                 }
             }
+
+            if (needMaxMask != 0)
+            {
+                for (int pass = 0; pass < 2; pass++)
+                {
+                    foreach (FlexItem it in items)
+                    {
+                        if ((pass == 0) != (it.ColSpan == 1)) continue;
+                        int lastCol = Math.Min(n, it.Col + it.ColSpan);
+                        ulong itemMask = 0;
+                        for (int c = it.Col; c < lastCol; c++) itemMask |= 1UL << c;
+                        if ((itemMask & needMaxMask) == 0) continue;
+
+                        bool uncap = false;
+                        for (int c = it.Col; c < lastCol; c++)
+                        {
+                            if ((needMaxMask & (1UL << c)) != 0 && (cols[c].MaxMode == TrackMode.MaxContent || cols[c].MinMode == TrackMode.MaxContent))
+                            { uncap = true; break; }
+                        }
+                        int rawW = ItemContentWidth(it) + it.MarginL + it.MarginR;
+                        int need = uncap ? rawW : Math.Min(avail, rawW);
+                        if (it.ColSpan == 1)
+                        {
+                            maxContent[it.Col] = Math.Max(maxContent[it.Col], need);
+                            continue;
+                        }
+                        int have = cg * (it.ColSpan - 1), flexCols = 0;
+                        for (int c = it.Col; c < lastCol; c++)
+                        {
+                            if ((needMaxMask & (1UL << c)) != 0) { have += maxContent[c]; flexCols++; }
+                            else if ((needMinMask & (1UL << c)) != 0) have += Math.Max(cols[c].Min, minContent[c]);
+                            else have += cols[c].Kind == 0 ? (int)cols[c].Size : cols[c].Min;
+                        }
+                        if (flexCols > 0 && need > have)
+                        {
+                            int add = (need - have + flexCols - 1) / flexCols;
+                            for (int c = it.Col; c < lastCol; c++)
+                                if ((needMaxMask & (1UL << c)) != 0) maxContent[c] += add;
+                        }
+                    }
+                }
+            }
+
+            var colMin = new int[n];
             double fixedSum = 0;
+            double frMinSum = 0;
             int autoCount = 0;
             for (int i = 0; i < n; i++)
             {
                 GridTrack t = cols[i];
-                if (t.Kind == 0) colW[i] = t.Size;
-                else if (t.Kind == 2)
+                if (t.Kind == 0)
                 {
-                    colW[i] = Math.Max(t.Min, Math.Min(t.Max, content[i]));
-                    autoCount++;
+                    colMin[i] = (int)t.Size;
+                    colW[i] = t.Size;
+                    fixedSum += colW[i];
                 }
-                else colW[i] = t.Min;
-                if (t.Kind != 1) fixedSum += colW[i];
+                else if (t.Kind == 1)
+                {
+                    int effMin = t.Min;
+                    if (t.MinMode == TrackMode.Auto || t.MinMode == TrackMode.MinContent)
+                        effMin = Math.Max(effMin, minContent[i]);
+                    else if (t.MinMode == TrackMode.MaxContent)
+                        effMin = Math.Max(effMin, maxContent[i]);
+                    colMin[i] = effMin;
+                    colW[i] = effMin;
+                    frMinSum += effMin;
+                }
+                else
+                {
+                    int effMin = t.Min;
+                    if (t.MinMode == TrackMode.Auto || t.MinMode == TrackMode.MinContent)
+                        effMin = Math.Max(effMin, minContent[i]);
+                    else if (t.MinMode == TrackMode.MaxContent)
+                        effMin = Math.Max(effMin, maxContent[i]);
+                    int target = t.MaxMode == TrackMode.MinContent
+                        ? Math.Max(effMin, minContent[i])
+                        : Math.Max(effMin, Math.Min(t.Max, maxContent[i]));
+                    colMin[i] = effMin;
+                    colW[i] = target;
+                    fixedSum += colW[i];
+                    if (t.MaxMode != TrackMode.MinContent && t.MaxMode != TrackMode.MaxContent)
+                        autoCount++;
+                }
             }
-            if (!anyFr && fixedSum > avail && autoCount > 0)
+
+            if (fixedSum + frMinSum > avail && autoCount > 0)
             {
-                // Too wide: shrink the content-sized columns, but not below a word or two.
-                double autoSum = 0;
-                for (int i = 0; i < n; i++) if (cols[i].Kind == 2) autoSum += colW[i];
-                double target = Math.Max(24.0 * autoCount, autoSum - (fixedSum - avail));
+                // Shrink auto/fit-content tracks down toward their minimum when content overflows available width.
+                double over = fixedSum + frMinSum - avail;
+                double shrinkAvail = 0;
+                Span<double> floors = stackalloc double[n];
                 for (int i = 0; i < n; i++)
-                    if (cols[i].Kind == 2 && autoSum > 0) colW[i] = Math.Max(Math.Min(colW[i], 24), colW[i] * target / autoSum);
-                fixedSum = 0;
-                for (int i = 0; i < n; i++) fixedSum += colW[i];
+                {
+                    GridTrack t = cols[i];
+                    if (t.Kind != 2 || t.MaxMode == TrackMode.MinContent || t.MaxMode == TrackMode.MaxContent)
+                    {
+                        floors[i] = colW[i];
+                        continue;
+                    }
+                    double floor = (t.MinMode == TrackMode.Fixed || t.MinMode == TrackMode.MinContent)
+                        ? colMin[i]
+                        : Math.Min(colW[i], Math.Max(24.0, colMin[i]));
+                    floors[i] = floor;
+                    if (colW[i] > floor) shrinkAvail += colW[i] - floor;
+                }
+                if (shrinkAvail > 0)
+                {
+                    double ratio = Math.Min(1.0, over / shrinkAvail);
+                    for (int i = 0; i < n; i++)
+                        if (colW[i] > floors[i]) colW[i] -= (colW[i] - floors[i]) * ratio;
+                    fixedSum = 0;
+                    for (int i = 0; i < n; i++) if (cols[i].Kind != 1) fixedSum += colW[i];
+                }
             }
+
             if (anyFr)
             {
                 double leftover = Math.Max(0, avail - fixedSum);
-                var frozen = new bool[n];
-                double frAvail = leftover;
-                for (int pass = 0; pass <= n; pass++)
-                {
-                    double frTotal = 0;
-                    for (int i = 0; i < n; i++) if (cols[i].Kind == 1 && !frozen[i]) frTotal += cols[i].Size;
-                    if (frTotal <= 0) break;
-                    double per = frAvail / Math.Max(frTotal, 1.0);
-                    bool changed = false;
-                    for (int i = 0; i < n; i++)
-                    {
-                        if (cols[i].Kind != 1 || frozen[i]) continue;
-                        double w = per * cols[i].Size;
-                        if (w < cols[i].Min) { frozen[i] = true; colW[i] = cols[i].Min; frAvail -= cols[i].Min; changed = true; }
-                        else colW[i] = w;
-                    }
-                    if (!changed) break;
-                }
+                Span<bool> frozen = stackalloc bool[n];
+                ResolveFrTracks(cols, colMin, colW, n, leftover, frozen);
             }
             else if (autoCount > 0 && fixedSum < avail)
             {
-                // No fr tracks: content-sized columns share the free space (justify-content: normal stretches them).
+                // No fr tracks: auto/minmax tracks share the free space up to their Max.
                 double free = avail - fixedSum;
                 for (int pass = 0; pass < 4 && free > 0.5; pass++)
                 {
                     int open = 0;
-                    for (int i = 0; i < n; i++) if (cols[i].Kind == 2 && colW[i] < cols[i].Max) open++;
+                    for (int i = 0; i < n; i++)
+                    {
+                        GridTrack t = cols[i];
+                        if (t.Kind == 2 && (t.MaxMode == TrackMode.Auto || t.MaxMode == TrackMode.Fixed) && colW[i] < t.Max)
+                            open++;
+                    }
                     if (open == 0) break;
                     double each = free / open;
                     free = 0;
                     for (int i = 0; i < n; i++)
                     {
-                        if (cols[i].Kind != 2 || colW[i] >= cols[i].Max) continue;
-                        double room = cols[i].Max == int.MaxValue ? each : Math.Min(each, cols[i].Max - colW[i]);
+                        GridTrack t = cols[i];
+                        if (t.Kind != 2 || (t.MaxMode != TrackMode.Auto && t.MaxMode != TrackMode.Fixed) || colW[i] >= t.Max) continue;
+                        double room = t.Max == int.MaxValue ? each : Math.Min(each, t.Max - colW[i]);
                         colW[i] += room;
                         free += each - room;
                     }
                 }
             }
+
             var colX = new int[n];
             var colWi = new int[n];
             double total = cg * (n - 1);
             for (int i = 0; i < n; i++) total += colW[i];
             int startX = 0, between = 0;
-            if (!anyFr && autoCount == 0 && total < W)
+            if ((int)(W - total) > 0)
             {
                 int jk = fx.Justify;
                 Distribute(jk, (int)(W - total), n, out startX, out between);
@@ -463,11 +1154,21 @@ namespace ZonderqOS.Web
             }
 
             // ---- rows ----
-            var rowTrack = new GridTrack[nRows];
-            var autoRows = new List<GridTrack>();
-            if (!string.IsNullOrEmpty(fx.AutoRows)) ParseTracks(fx.AutoRows, fp, -1, -1, rg, autoRows, 0);
+            var rowTrack = new List<GridTrack>(nRows);
+            List<GridTrack> autoRows = null;
+            if (!string.IsNullOrEmpty(fx.AutoRows))
+            {
+                autoRows = new List<GridTrack>();
+                ParseTracks(fx.AutoRows, fp, rowBasis, -1, rg, autoRows, 0);
+            }
+            bool anyRowFr = false;
             for (int i = 0; i < nRows; i++)
-                rowTrack[i] = i < rowSpecs.Count ? rowSpecs[i] : autoRows.Count > 0 ? autoRows[(i - rowSpecs.Count) % autoRows.Count] : ContentTrack();
+            {
+                GridTrack rt = i < rowSpecs.Count ? rowSpecs[i]
+                    : (autoRows != null && autoRows.Count > 0 ? autoRows[(i - rowSpecs.Count) % autoRows.Count] : ContentTrack());
+                if (rt.Kind == 1) anyRowFr = true;
+                rowTrack.Add(rt);
+            }
 
             // Items by start row and by end row (linked lists, stable).
             var startHead = new int[nRows]; var endHead = new int[nRows];
@@ -481,6 +1182,8 @@ namespace ZonderqOS.Web
                 nextStart[i] = startHead[it.Row]; startHead[it.Row] = i;
                 nextEnd[i] = endHead[endRow]; endHead[endRow] = i;
             }
+
+            bool distributeRowFr = anyRowFr && containerH > 0;
             int y = top;
             var rowTop = new int[nRows];
             var rowH = new int[nRows];
@@ -515,34 +1218,80 @@ namespace ZonderqOS.Web
                     else if (j == 3) x += freeX / 2;
                     else if (j == 2) x += freeX;
                     PlaceItem(it, x, y, w);
-                    ApplyItemHeight(it, out _);
+                    int itemHBasis = rowTrack[row].Kind == 0 && it.RowSpan == 1 ? (int)rowTrack[row].Size : -1;
+                    ApplyItemHeight(it, out _, itemHBasis);
                     if (it.RowSpan == 1) h = Math.Max(h, it.Outer);
                 }
                 GridTrack tk = rowTrack[row];
                 if (tk.Kind == 0) h = (int)tk.Size;
+                else if (tk.Kind == 1 && containerH > 0 && tk.MinMode == TrackMode.Fixed) h = tk.Min;
+                else if (tk.Kind == 2 && tk.MinMode == TrackMode.MinContent) h = Math.Max(tk.Min, h);
                 else h = Math.Max(tk.Min, Math.Min(tk.Max, h));
+
                 // Items spanning down to this row need the space too.
+                bool canGrowSpan = tk.Kind == 2 || (tk.Kind == 1 && (containerH <= 0 || tk.MinMode != TrackMode.Fixed));
                 for (int i = endHead[row]; i >= 0; i = nextEnd[i])
                 {
                     FlexItem it = items[i];
                     if (it.RowSpan > 1)
                     {
                         int need = it.Top + it.Outer - y;
-                        if (tk.Kind != 0 && need > h) h = need;
+                        if (canGrowSpan && need > h) h = need;
                     }
                 }
                 rowH[row] = h;
-                // Align the items that end in this row inside their cell.
-                for (int i = endHead[row]; i >= 0; i = nextEnd[i])
+                if (!distributeRowFr)
                 {
-                    FlexItem it = items[i];
-                    int cell = y + h - it.Top;
-                    int align = it.Fx.AlignSelf == 255 ? fx.AlignItems : it.Fx.AlignSelf;
-                    AlignInLine(it, fx.AlignItems, cell, it.Top);
-                    _ = align;
+                    // Align the items that end in this row inside their cell.
+                    for (int i = endHead[row]; i >= 0; i = nextEnd[i])
+                    {
+                        FlexItem it = items[i];
+                        int cell = y + h - it.Top;
+                        AlignInLine(it, fx.AlignItems, cell, it.Top, cell);
+                    }
                 }
                 y += h + rg;
             }
+
+            if (distributeRowFr && !_layout.Truncated)
+            {
+                int availH = containerH - rg * (nRows - 1);
+                var rowMin = new int[nRows];
+                var rowHd = new double[nRows];
+                double nonFrSum = 0;
+                for (int i = 0; i < nRows; i++)
+                {
+                    rowMin[i] = rowH[i];
+                    rowHd[i] = rowH[i];
+                    if (rowTrack[i].Kind != 1) nonFrSum += rowHd[i];
+                }
+                double leftoverH = Math.Max(0, availH - nonFrSum);
+                Span<bool> frozenR = nRows <= 64 ? stackalloc bool[nRows] : new bool[nRows];
+                ResolveFrTracks(rowTrack, rowMin, rowHd, nRows, leftoverH, frozenR);
+
+                var finalTop = new int[nRows];
+                var finalH = new int[nRows];
+                double yacc = top;
+                for (int i = 0; i < nRows; i++)
+                {
+                    finalTop[i] = (int)Math.Round(yacc);
+                    finalH[i] = (int)Math.Round(yacc + rowHd[i]) - finalTop[i];
+                    yacc += rowHd[i] + rg;
+                }
+                for (int i = 0; i < items.Count; i++)
+                {
+                    FlexItem it = items[i];
+                    int dy = finalTop[it.Row] - rowTop[it.Row];
+                    ShiftItem(it, dy);
+                    int endRow = Math.Min(nRows - 1, it.Row + it.RowSpan - 1);
+                    int cell = finalTop[endRow] + finalH[endRow] - finalTop[it.Row];
+                    if (!it.IsText && (it.Fx.Height != null || it.Fx.MinHeight != null || it.Fx.MaxHeight != null))
+                        ApplyItemHeight(it, out _, cell);
+                    AlignInLine(it, fx.AlignItems, cell, finalTop[it.Row], cell);
+                }
+                y = finalTop[nRows - 1] + finalH[nRows - 1] + rg;
+            }
+
             y -= rg;
             _y = Math.Max(_y, y);
         }

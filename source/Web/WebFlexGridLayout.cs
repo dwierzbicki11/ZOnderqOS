@@ -45,28 +45,39 @@ namespace ZonderqOS.Web
             public WebBox OwnBox;
             // Grid cell
             public int Col, Row, ColSpan = 1, RowSpan = 1;
-            public int GridX, GridW;
             public int Extra;
         }
 
         /// <summary>True when the element is laid out as a flex or grid container (and does it).</summary>
         private bool TryFlexGrid(HtmlNode n, CssComputed cs)
         {
-            if ((!cs.Flex && !cs.Grid) || cs.Display != CssDisplay.Block || _cell > 0 || _pre > 0 || _css == null ||
+            bool canFlex = cs.Flex && (cs.Display == CssDisplay.Block || cs.Display == CssDisplay.Inline);
+            bool canGrid = cs.Grid && cs.Display == CssDisplay.Block;
+            if ((!canFlex && !canGrid) || _cell > 0 || _pre > 0 || _css == null ||
                 _flexDepth >= MaxFlexDepth || _layout.Truncated || IsTablePart(n.Tag) || n.Children == null ||
                 n.Children.Count > MaxFlexItems || ReferenceEquals(n, _skip))
                 return false;
             CssFlexData fx = cs.Fx ?? CssFlexData.Default;
             FinishLine();
             int top = _y + _pendingMargin;
-            int l = Left, r = Right - fx.PadR;
+            int l = Left + (cs.Display == CssDisplay.Inline ? fx.PadL : 0);
+            int r = Right - fx.PadR;
+            if (cs.Display == CssDisplay.Inline && fx.Width != null)
+            {
+                int cw = CssLen.Px(fx.Width, cs.FontPx, Math.Max(0, r - l), -1);
+                if (cw >= MinContainerWidth)
+                {
+                    int innerW = fx.BorderBox ? Math.Max(0, cw - fx.PadL - fx.PadR) : cw;
+                    r = Math.Min(r, l + innerW);
+                }
+            }
             if (IsListTag(n.Tag) && !cs.ListNone) l += ListIndent;
             if (r - l < MinContainerWidth)
                 return false;
 
             var items = new List<FlexItem>(n.Children.Count);
-            var abs = new List<HtmlNode>();
-            CollectItems(n, cs, items, abs);
+            List<HtmlNode> abs = null;
+            CollectItems(n, cs, items, ref abs);
 
             _floatsUsed = true;
             _y = top;
@@ -92,8 +103,9 @@ namespace ZonderqOS.Web
             _pendingMargin = 0;
             _line = null;
             // Absolutely positioned children are shown after the container, in the flow.
-            foreach (HtmlNode a in abs)
-                Element(a);
+            if (abs != null)
+                foreach (HtmlNode a in abs)
+                    Element(a);
             return true;
         }
 
@@ -101,9 +113,28 @@ namespace ZonderqOS.Web
 
         private int ContainerHeight(CssComputed cs, CssFlexData fx)
         {
-            int h = CssLen.Px(fx.Height, cs.FontPx, -1, 0);
-            int m = CssLen.Px(fx.MinHeight, cs.FontPx, -1, 0);
-            return Math.Max(0, Math.Min(Math.Max(h, m), 4000));
+            int h = CssLen.Px(fx.Height, cs.FontPx, -1, -1);
+            int minH = Math.Max(0, CssLen.Px(fx.MinHeight, cs.FontPx, -1, 0));
+            int maxH = CssLen.Px(fx.MaxHeight, cs.FontPx, -1, -1);
+            if (h >= 0)
+            {
+                if (maxH >= 0 && h > maxH) h = maxH;
+                if (h < minH) h = minH;
+            }
+            else
+            {
+                h = minH;
+            }
+            return Math.Max(0, Math.Min(h, 4000));
+        }
+
+        private static int ContainerMaxHeight(CssComputed cs, CssFlexData fx)
+        {
+            int maxH = CssLen.Px(fx.MaxHeight, cs.FontPx, -1, -1);
+            if (maxH < 0) return -1;
+            int minH = Math.Max(0, CssLen.Px(fx.MinHeight, cs.FontPx, -1, 0));
+            if (maxH < minH) maxH = minH;
+            return Math.Max(0, Math.Min(maxH, 4000));
         }
 
         private static bool SkipTag(string tag)
@@ -118,7 +149,7 @@ namespace ZonderqOS.Web
             return false;
         }
 
-        private void CollectItems(HtmlNode n, CssComputed cs, List<FlexItem> items, List<HtmlNode> abs)
+        private void CollectItems(HtmlNode n, CssComputed cs, List<FlexItem> items, ref List<HtmlNode> abs)
         {
             for (int i = 0; i < n.Children.Count; i++)
             {
@@ -141,7 +172,7 @@ namespace ZonderqOS.Web
                 CssFlexData fx = ccs.Fx ?? CssFlexData.Default;
                 if (fx.AbsPos)
                 {
-                    abs.Add(c);
+                    (abs ??= new List<HtmlNode>()).Add(c);
                     continue;
                 }
                 // Items are blocks; a float or clear on an item has no effect.
@@ -156,6 +187,8 @@ namespace ZonderqOS.Web
                 };
                 if (it.AutoL) it.MarginL = 0;
                 if (it.AutoR) it.MarginR = 0;
+                if (fx.AutoT) it.MarginT = 0;
+                if (fx.AutoB) it.MarginB = 0;
                 items.Add(it);
             }
             // Stable sort by order (insertion sort: the lists are short and nearly sorted).
@@ -239,6 +272,24 @@ namespace ZonderqOS.Web
             it.Top += dy;
         }
 
+        private void ShiftItemX(FlexItem it, int dx)
+        {
+            if (dx == 0) return;
+            List<WebLine> lines = _layout.Lines;
+            for (int i = it.LineS; i < it.LineE && i < lines.Count; i++)
+            {
+                WebLine line = lines[i];
+                line.RuleX += dx;
+                line.Left += dx;
+                line.Right += dx;
+                List<WebRun> runs = line.Runs;
+                for (int r = 0; r < runs.Count; r++) runs[r].X += dx;
+            }
+            List<WebBox> boxes = _layout.Boxes;
+            for (int i = it.BoxS; i < it.BoxE && i < boxes.Count; i++) boxes[i].X += dx;
+            it.X += dx;
+        }
+
         /// <summary>Gives the item an outer height (stretch, an explicit height) and grows its own background to match.</summary>
         private void SetOuter(FlexItem it, int outer)
         {
@@ -250,29 +301,33 @@ namespace ZonderqOS.Web
             }
         }
 
-        /// <summary>The cross size an item wants: its height/min-height on top of the natural outer height.</summary>
-        private void ApplyItemHeight(FlexItem it, out bool explicitH)
+        /// <summary>The cross size an item wants: its height/min-height/max-height on top of the natural outer height.</summary>
+        private void ApplyItemHeight(FlexItem it, out bool explicitH, int heightBasis = -1)
         {
             explicitH = false;
             if (it.IsText) return;
             float fp = it.Cs.FontPx;
             int mv = it.MarginT + it.MarginB;
-            int h = CssLen.Px(it.Fx.Height, fp, -1, -1);
-            if (h >= 0)
+            int padV = it.Fx.BorderBox ? 0 : Math.Max(0, it.Cs.PadTop) + Math.Max(0, it.Cs.PadBottom);
+            int h = CssLen.Px(it.Fx.Height, fp, heightBasis, -1);
+            int minH = CssLen.Px(it.Fx.MinHeight, fp, heightBasis, -1);
+            int maxH = CssLen.Px(it.Fx.MaxHeight, fp, heightBasis, -1);
+
+            int target = h >= 0 ? Math.Min(h, 4000) + padV : Math.Max(0, it.Outer - mv);
+            if (h >= 0) explicitH = true;
+            bool changed = explicitH;
+            if (maxH >= 0)
             {
-                explicitH = true;
-                h = Math.Min(h, 4000);
-                if (!it.Fx.BorderBox) h += Math.Max(0, it.Cs.PadTop) + Math.Max(0, it.Cs.PadBottom);
-                SetOuter(it, Math.Max(h + mv, 0));
-                return;
+                int mx = Math.Min(maxH, 4000) + padV;
+                if (target > mx) { target = mx; changed = true; }
             }
-            int mh = CssLen.Px(it.Fx.MinHeight, fp, -1, 0);
-            if (mh > 0)
+            if (minH >= 0)
             {
-                mh = Math.Min(mh, 4000);
-                if (!it.Fx.BorderBox) mh += Math.Max(0, it.Cs.PadTop) + Math.Max(0, it.Cs.PadBottom);
-                if (it.Outer < mh + mv) SetOuter(it, mh + mv);
+                int mn = Math.Min(minH, 4000) + padV;
+                if (target < mn) { target = mn; changed = true; }
             }
+            if (changed)
+                SetOuter(it, Math.Max(0, target + mv));
         }
 
         /// <summary>The start offset and the gap between items for a justify/align-content value.</summary>
@@ -316,6 +371,15 @@ namespace ZonderqOS.Web
             if (!CssLen.TryPx(v, it.IsText ? 16 : it.Cs.FontPx, basis, out int px)) return -1;
             px = Math.Max(0, Math.Min(px, 20000));
             return it.Fx.BorderBox ? px : px + it.PadL + it.PadR;
+        }
+
+        private int ParseHeight(string v, FlexItem it, int basis)
+        {
+            if (v == null || v == "auto" || v == "none" || v == "content" || v == "min-content" || v == "max-content" || v == "fit-content") return -1;
+            if (!CssLen.TryPx(v, it.IsText ? 16 : it.Cs.FontPx, basis, out int px) || px < 0) return -1;
+            px = Math.Min(px, 4000);
+            if (it.IsText || it.Fx.BorderBox) return px;
+            return px + Math.Max(0, it.Cs.PadTop) + Math.Max(0, it.Cs.PadBottom);
         }
 
         // ---- max-content measuring ----------------------------------------------------
@@ -373,8 +437,7 @@ namespace ZonderqOS.Web
                     }
                     continue;
                 }
-                bool block = ccs.Display == CssDisplay.Block || (ccs.Display == CssDisplay.Default && IsBlockTag(c.Tag) && ccs.Float == CssFloat.None) ||
-                             (ccs.Display == CssDisplay.Inline && false);
+                bool block = ccs.Display == CssDisplay.Block || (ccs.Display == CssDisplay.Default && IsBlockTag(c.Tag) && ccs.Float == CssFloat.None);
                 if (c.Tag == "td" || c.Tag == "th") block = false;
                 if (block)
                 {
@@ -464,10 +527,25 @@ namespace ZonderqOS.Web
 
         // ---- flexbox -----------------------------------------------------------------
 
-        private sealed class FlexLine
+        private struct FlexLine
         {
             public int First, Count;     // a range of the item list
             public int Cross, Top;
+        }
+
+        private static void JustifyLine(CssFlexData fx, bool reverse, int free, int count, int autos, out int start, out int between, out int autoShare)
+        {
+            start = 0;
+            between = 0;
+            autoShare = 0;
+            if (autos > 0 && free > 0)
+            {
+                autoShare = free / autos;
+                return;
+            }
+            int jk = fx.Justify;
+            if (reverse && (jk == 0 || jk == 1)) jk = 1 - jk;
+            Distribute(jk, free, count, out start, out between);
         }
 
         private void LayoutFlex(CssComputed cs, CssFlexData fx, List<FlexItem> items, int l, int r, int top)
@@ -518,15 +596,21 @@ namespace ZonderqOS.Web
                 line.Count++;
             }
             lines.Add(line);
-            if (fx.Wrap == 2) lines.Reverse();
+            bool crossReverse = fx.Wrap == 2;
+            if (crossReverse) lines.Reverse();
 
             int containerH = ContainerHeight(cs, fx);
+            bool hasExplicitH = CssLen.TryPx(fx.Height, cs.FontPx, -1, out int rawH) && rawH >= 0;
+            int heightBasis = containerH > 0 ? containerH : (hasExplicitH ? 0 : -1);
             int y = top;
-            var lineTops = new int[lines.Count];
-            int lineIdx = 0;
-            foreach (FlexLine fl in lines)
+            for (int li = 0; li < lines.Count; li++)
             {
-                if (_layout.Truncated) break;
+                if (_layout.Truncated)
+                {
+                    lines.RemoveRange(li, lines.Count - li);
+                    break;
+                }
+                FlexLine fl = lines[li];
                 ResolveLine(items, fl, W, gap, fx, out int free);
 
                 // Auto margins take the free space first, then justify-content.
@@ -537,21 +621,13 @@ namespace ZonderqOS.Web
                     if (it.AutoL) autos++;
                     if (it.AutoR) autos++;
                 }
-                int start = 0, between = 0, autoShare = 0;
-                if (autos > 0 && free > 0) { autoShare = free / autos; free = 0; }
-                else
-                {
-                    int jk = fx.Justify;
-                    if (reverse && (jk == 0 || jk == 1)) jk = 1 - jk;
-                    Distribute(jk, free, fl.Count, out start, out between);
-                }
+                JustifyLine(fx, reverse, free, fl.Count, autos, out int start, out int between, out int autoShare);
 
                 // Place in visual order, left to right.
                 int x = l + start;
-                var order = new FlexItem[fl.Count];
-                for (int i = 0; i < fl.Count; i++) order[reverse ? fl.Count - 1 - i : i] = items[fl.First + i];
-                foreach (FlexItem it in order)
+                for (int k = 0; k < fl.Count; k++)
                 {
+                    FlexItem it = items[fl.First + (reverse ? fl.Count - 1 - k : k)];
                     if (it.AutoL) x += autoShare;
                     x += it.MarginL;
                     PlaceItem(it, x, y, it.Main);
@@ -561,42 +637,44 @@ namespace ZonderqOS.Web
                     if (_layout.Truncated) break;
                 }
 
-                // Cross size of the line, then alignment.
+                // Cross size of the line.
                 int cross = 0;
-                foreach (FlexItem it in order)
+                for (int i = 0; i < fl.Count; i++)
                 {
-                    ApplyItemHeight(it, out _);
+                    FlexItem it = items[fl.First + i];
+                    ApplyItemHeight(it, out _, heightBasis);
                     cross = Math.Max(cross, it.Outer);
                 }
                 if (lines.Count == 1 && containerH > 0) cross = Math.Max(cross, containerH);
                 fl.Cross = cross;
                 fl.Top = y;
-                lineTops[lineIdx++] = y;
-                foreach (FlexItem it in order)
-                    AlignInLine(it, fx.AlignItems, cross, y);
+                lines[li] = fl;
                 y += cross + fx.RowGap;
             }
-            y -= fx.RowGap;
+            if (lines.Count > 0) y -= fx.RowGap;
 
-            // align-content: spread several lines over a taller container.
+            // align-content: spread several lines over a taller container before per-line alignment.
             int total = y - top;
             if (lines.Count > 1 && containerH > total)
             {
                 int kind = fx.AlignContent;
+                if (crossReverse && (kind == 0 || kind == 1)) kind = 1 - kind;
                 int free = containerH - total;
                 if (kind == 6)
                 {
                     int per = free / lines.Count;
+                    int rem = free % lines.Count;
                     int shift = 0;
-                    foreach (FlexLine fl in lines)
+                    for (int li = 0; li < lines.Count; li++)
                     {
-                        for (int i = 0; i < fl.Count; i++)
-                        {
-                            FlexItem it = items[fl.First + i];
-                            ShiftItem(it, shift);
-                            if (it.Fx.AlignSelf == 255 ? fx.AlignItems == 0 : it.Fx.AlignSelf == 0) SetOuter(it, it.Outer + per);
-                        }
-                        shift += per;
+                        FlexLine fl = lines[li];
+                        int add = per + (li < rem ? 1 : 0);
+                        if (shift != 0)
+                            for (int i = 0; i < fl.Count; i++) ShiftItem(items[fl.First + i], shift);
+                        fl.Top += shift;
+                        fl.Cross += add;
+                        lines[li] = fl;
+                        shift += add;
                     }
                     y = top + containerH;
                 }
@@ -604,29 +682,57 @@ namespace ZonderqOS.Web
                 {
                     Distribute(kind, free, lines.Count, out int start, out int between);
                     int shift = start;
-                    foreach (FlexLine fl in lines)
+                    for (int li = 0; li < lines.Count; li++)
                     {
-                        for (int i = 0; i < fl.Count; i++) ShiftItem(items[fl.First + i], shift);
+                        FlexLine fl = lines[li];
+                        if (shift != 0)
+                            for (int i = 0; i < fl.Count; i++) ShiftItem(items[fl.First + i], shift);
+                        fl.Top += shift;
+                        lines[li] = fl;
                         shift += between;
                     }
                     y = top + containerH;
                 }
             }
+
+            for (int li = 0; li < lines.Count; li++)
+            {
+                FlexLine fl = lines[li];
+                for (int i = 0; i < fl.Count; i++)
+                    AlignInLine(items[fl.First + i], fx.AlignItems, fl.Cross, fl.Top, heightBasis, crossReverse);
+            }
             _y = Math.Max(_y, y);
         }
 
-        private void AlignInLine(FlexItem it, int containerAlign, int cross, int lineTop)
+        private void AlignInLine(FlexItem it, int containerAlign, int cross, int lineTop, int heightBasis = -1, bool crossReverse = false)
         {
             int align = it.Fx.AlignSelf == 255 ? containerAlign : it.Fx.AlignSelf;
+            if (crossReverse && (align == 1 || align == 2)) align = 3 - align;
             if (it.Fx.AutoT && it.Fx.AutoB) align = 3;
             else if (it.Fx.AutoT) align = 2;
             else if (it.Fx.AutoB) align = 1;
             int free = cross - it.Outer;
-            bool hasHeight = !it.IsText && CssLen.TryPx(it.Fx.Height, it.Cs.FontPx, -1, out _);
+            bool hasHeight = !it.IsText && CssLen.TryPx(it.Fx.Height, it.Cs.FontPx, heightBasis, out int hpx) && hpx >= 0;
             switch (align)
             {
                 case 0:
-                    if (free > 0 && !hasHeight) SetOuter(it, cross);
+                    if (free > 0 && !hasHeight)
+                    {
+                        int target = cross;
+                        if (!it.IsText && CssLen.TryPx(it.Fx.MaxHeight, it.Cs.FontPx, heightBasis, out int maxH) && maxH >= 0)
+                        {
+                            int padV = it.Fx.BorderBox ? 0 : Math.Max(0, it.Cs.PadTop) + Math.Max(0, it.Cs.PadBottom);
+                            int mv = it.MarginT + it.MarginB;
+                            int cap = Math.Max(0, Math.Min(maxH, 4000) + padV + mv);
+                            if (CssLen.TryPx(it.Fx.MinHeight, it.Cs.FontPx, heightBasis, out int minH) && minH >= 0)
+                            {
+                                int floor = Math.Max(0, Math.Min(minH, 4000) + padV + mv);
+                                if (cap < floor) cap = floor;
+                            }
+                            target = Math.Min(target, cap);
+                        }
+                        if (target > it.Outer) SetOuter(it, target);
+                    }
                     break;
                 case 2: ShiftItem(it, Math.Max(0, free)); break;
                 case 3: ShiftItem(it, Math.Max(0, free / 2)); break;
@@ -634,7 +740,7 @@ namespace ZonderqOS.Web
         }
 
         /// <summary>Resolves the flexible lengths of one line; <paramref name="free"/> is the space left after it.</summary>
-        private void ResolveLine(List<FlexItem> items, FlexLine fl, int W, int gap, CssFlexData fx, out int free)
+        private void ResolveLine(List<FlexItem> items, FlexLine fl, int W, int gap, CssFlexData fx, out int free, bool column = false)
         {
             int count = fl.Count;
             int fixedSpace = gap * Math.Max(0, count - 1);
@@ -643,7 +749,7 @@ namespace ZonderqOS.Web
             {
                 FlexItem it = items[fl.First + i];
                 hypSum += it.Hyp;
-                fixedSpace += it.MarginL + it.MarginR;
+                fixedSpace += column ? it.MarginT + it.MarginB : it.MarginL + it.MarginR;
             }
             bool grow = hypSum + fixedSpace < W;
             for (int i = 0; i < count; i++)
@@ -697,70 +803,229 @@ namespace ZonderqOS.Web
             free = (int)Math.Max(0, W - total);
         }
 
+        private int ClampItemWidth(FlexItem it, int w, int containerW, int avail)
+        {
+            int mx = ParseWidth(it.Fx.MaxWidth, it, containerW);
+            if (mx >= 0) w = Math.Min(w, mx);
+            int mn = ParseWidth(it.Fx.MinWidth, it, containerW);
+            if (mn >= 0) w = Math.Max(w, mn);
+            return Math.Min(w, avail);
+        }
+
         private void LayoutFlexColumn(CssComputed cs, CssFlexData fx, List<FlexItem> items, int l, int r, int top, bool reverse)
         {
             int W = r - l;
-            int gap = fx.RowGap;
+            int mainGap = fx.RowGap;
+            int crossGap = fx.ColGap;
             int containerH = ContainerHeight(cs, fx);
-            var order = items.ToArray();
-            if (reverse) Array.Reverse(order);
-            int y = top;
-            foreach (FlexItem it in order)
+            int maxH = ContainerMaxHeight(cs, fx);
+            bool hasExplicitH = CssLen.TryPx(fx.Height, cs.FontPx, -1, out int rawH) && rawH >= 0;
+            int heightBasis = containerH > 0 ? containerH : (hasExplicitH ? 0 : -1);
+            int wrapLimit = hasExplicitH ? containerH : maxH;
+            bool multiWrap = fx.Wrap != 0;
+            bool crossReverse = fx.Wrap == 2;
+
+            // Lay out each item once at its initial width to collect natural main size and lines/boxes.
+            int placed = 0;
+            for (int i = 0; i < items.Count; i++)
             {
                 if (_layout.Truncated) break;
+                FlexItem it = items[i];
                 int avail = Math.Max(16, W - it.MarginL - it.MarginR);
                 int wspec = ParseWidth(it.Fx.Width, it, W);
                 int align = it.Fx.AlignSelf == 255 ? fx.AlignItems : it.Fx.AlignSelf;
+                if (crossReverse && (align == 1 || align == 2)) align = 3 - align;
                 int w;
                 if (wspec >= 0) w = wspec;
-                else if (align == 0 && !it.AutoL && !it.AutoR) w = avail;
+                else if (!multiWrap && align == 0 && !it.AutoL && !it.AutoR) w = avail;
                 else w = ItemContentWidth(it);
-                int mx = ParseWidth(it.Fx.MaxWidth, it, W);
-                if (mx >= 0) w = Math.Min(w, mx);
-                int mn = ParseWidth(it.Fx.MinWidth, it, W);
-                if (mn >= 0) w = Math.Max(w, mn);
-                w = Math.Min(w, avail);
-                int freeX = avail - w;
-                int x = l + it.MarginL;
-                if (it.AutoL && it.AutoR) x += freeX / 2;
-                else if (it.AutoL) x += freeX;
-                else if (align == 3) x += freeX / 2;
-                else if (align == 2) x += freeX;
-                PlaceItem(it, x, y, w);
-                ApplyItemHeight(it, out _);
-                y += it.Outer + gap;
-            }
-            y -= gap;
+                w = ClampItemWidth(it, w, W, avail);
 
-            // Free height of a container with a height: grow, then justify-content.
-            int free = containerH - (y - top);
-            if (free > 0)
-            {
-                float growSum = 0;
-                foreach (FlexItem it in order) growSum += it.Grow;
-                int[] extra = new int[order.Length];
-                if (growSum > 0)
+                int x = l + it.MarginL;
+                if (!multiWrap)
                 {
-                    int given = 0;
-                    for (int i = 0; i < order.Length; i++)
+                    int freeX = avail - w;
+                    if (it.AutoL && it.AutoR) x += freeX / 2;
+                    else if (it.AutoL) x += freeX;
+                    else if (!it.AutoR)
                     {
-                        extra[i] = (int)(free * (order[i].Grow / Math.Max(growSum, 1f)));
-                        given += extra[i];
+                        if (align == 3) x += freeX / 2;
+                        else if (align == 2) x += freeX;
                     }
-                    free -= given;
                 }
-                int jk = fx.Justify;
-                Distribute(jk, free, order.Length, out int start, out int between);
-                int shift = start;
-                for (int i = 0; i < order.Length; i++)
-                {
-                    ShiftItem(order[i], shift);
-                    if (extra[i] > 0) SetOuter(order[i], order[i].Outer + extra[i]);
-                    shift += extra[i] + between;
-                }
-                y = top + containerH;
+
+                PlaceItem(it, x, top, w);
+                placed++;
+
+                int naturalBorderH = Math.Max(0, it.Outer - it.MarginT - it.MarginB);
+                int hspec = ParseHeight(it.Fx.Height, it, heightBasis);
+                string b = it.Fx.Basis;
+                int basis;
+                if (b == null || b == "auto") basis = hspec;
+                else if (b == "content") basis = -1;
+                else basis = ParseHeight(b, it, heightBasis);
+                if (basis < 0) basis = naturalBorderH;
+
+                int mnH = ParseHeight(it.Fx.MinHeight, it, heightBasis);
+                if (mnH >= 0) it.Min = mnH;
+                else if (!it.IsText && (it.Cs.Overflow != CssOverflow.Visible || it.Cs.OverflowY != CssOverflow.Visible)) it.Min = 0;
+                else it.Min = Math.Min(Math.Max(basis, 0), naturalBorderH);
+
+                int mxH = ParseHeight(it.Fx.MaxHeight, it, heightBasis);
+                it.Max = mxH < 0 ? int.MaxValue : mxH;
+                it.Basis = basis;
+                it.Hyp = Math.Max(it.Min, Math.Min(it.Max, basis));
             }
-            _y = Math.Max(_y, y);
+            if (placed == 0) return;
+
+            // Break into columns.
+            var lines = new List<FlexLine>();
+            var line = new FlexLine { First = 0 };
+            int sum = 0;
+            for (int i = 0; i < placed; i++)
+            {
+                FlexItem it = items[i];
+                int outer = it.Hyp + it.MarginT + it.MarginB;
+                if (multiWrap && wrapLimit >= 0 && line.Count > 0 && sum + mainGap + outer > wrapLimit)
+                {
+                    lines.Add(line);
+                    line = new FlexLine { First = i };
+                    sum = 0;
+                }
+                sum += (line.Count > 0 ? mainGap : 0) + outer;
+                line.Count++;
+            }
+            lines.Add(line);
+            if (crossReverse) lines.Reverse();
+
+            // Resolve main sizes and position items vertically per column.
+            int maxBottom = top;
+            for (int li = 0; li < lines.Count; li++)
+            {
+                FlexLine fl = lines[li];
+                int hypMain = mainGap * Math.Max(0, fl.Count - 1);
+                for (int i = 0; i < fl.Count; i++)
+                {
+                    FlexItem it = items[fl.First + i];
+                    hypMain += it.Hyp + it.MarginT + it.MarginB;
+                }
+                int colTargetH;
+                if (hasExplicitH) colTargetH = containerH;
+                else
+                {
+                    colTargetH = hypMain;
+                    if (maxH >= 0 && colTargetH > maxH) colTargetH = maxH;
+                    if (containerH > 0 && colTargetH < containerH) colTargetH = containerH;
+                }
+                int free;
+                if (colTargetH == hypMain && !hasExplicitH)
+                {
+                    for (int i = 0; i < fl.Count; i++)
+                        items[fl.First + i].Main = items[fl.First + i].Hyp;
+                    free = 0;
+                }
+                else
+                {
+                    ResolveLine(items, fl, colTargetH, mainGap, fx, out free, column: true);
+                }
+
+                int autos = 0;
+                for (int i = 0; i < fl.Count; i++)
+                {
+                    FlexItem it = items[fl.First + i];
+                    if (it.Fx.AutoT) autos++;
+                    if (it.Fx.AutoB) autos++;
+                }
+                JustifyLine(fx, reverse, free, fl.Count, autos, out int start, out int between, out int autoShare);
+
+                int y = top + start;
+                int colCross = 0;
+                for (int k = 0; k < fl.Count; k++)
+                {
+                    FlexItem it = items[fl.First + (reverse ? fl.Count - 1 - k : k)];
+                    if (it.Fx.AutoT) y += autoShare;
+                    int resolvedOuter = it.Main + it.MarginT + it.MarginB;
+                    if (resolvedOuter != it.Outer) SetOuter(it, resolvedOuter);
+                    ShiftItem(it, y - it.Top);
+                    y += it.Outer;
+                    if (it.Fx.AutoB) y += autoShare;
+                    if (k + 1 < fl.Count) y += mainGap + between;
+                    colCross = Math.Max(colCross, it.W + it.MarginL + it.MarginR);
+                }
+                if (colTargetH > 0) y = Math.Max(y, top + colTargetH);
+                maxBottom = Math.Max(maxBottom, y);
+                fl.Cross = colCross;
+                lines[li] = fl;
+            }
+
+            // Multi-line cross distribution (align-content) and cross-axis item alignment.
+            if (multiWrap)
+            {
+                if (lines.Count == 1)
+                {
+                    FlexLine fl = lines[0];
+                    fl.Cross = Math.Max(fl.Cross, W);
+                    lines[0] = fl;
+                }
+                int totalCross = crossGap * Math.Max(0, lines.Count - 1);
+                for (int li = 0; li < lines.Count; li++) totalCross += lines[li].Cross;
+                int freeCross = W - totalCross;
+                int startX = 0, betweenX = 0;
+                if (lines.Count > 1 && freeCross > 0)
+                {
+                    int ack = fx.AlignContent;
+                    if (crossReverse && (ack == 0 || ack == 1)) ack = 1 - ack;
+                    if (ack == 6)
+                    {
+                        int per = freeCross / lines.Count;
+                        int rem = freeCross % lines.Count;
+                        for (int li = 0; li < lines.Count; li++)
+                        {
+                            FlexLine fl = lines[li];
+                            fl.Cross += per + (li < rem ? 1 : 0);
+                            lines[li] = fl;
+                        }
+                    }
+                    else
+                    {
+                        Distribute(ack, freeCross, lines.Count, out startX, out betweenX);
+                    }
+                }
+
+                int colX = l + startX;
+                for (int li = 0; li < lines.Count; li++)
+                {
+                    FlexLine fl = lines[li];
+                    for (int i = 0; i < fl.Count; i++)
+                    {
+                        FlexItem it = items[fl.First + i];
+                        int colAvail = Math.Max(0, fl.Cross - it.MarginL - it.MarginR);
+                        int wspec = ParseWidth(it.Fx.Width, it, W);
+                        int align = it.Fx.AlignSelf == 255 ? fx.AlignItems : it.Fx.AlignSelf;
+                        if (crossReverse && (align == 1 || align == 2)) align = 3 - align;
+                        int targetW = it.W;
+                        if (wspec < 0 && align == 0 && !it.AutoL && !it.AutoR && colAvail > targetW)
+                            targetW = ClampItemWidth(it, colAvail, W, colAvail);
+                        int freeItemX = Math.Max(0, colAvail - targetW);
+                        int targetX = colX + it.MarginL;
+                        if (it.AutoL && it.AutoR) targetX += freeItemX / 2;
+                        else if (it.AutoL) targetX += freeItemX;
+                        else if (!it.AutoR)
+                        {
+                            if (align == 3) targetX += freeItemX / 2;
+                            else if (align == 2) targetX += freeItemX;
+                        }
+                        if (targetW > it.W)
+                        {
+                            if (it.OwnBox != null && targetW > it.OwnBox.Width) it.OwnBox.Width = targetW;
+                            it.W = targetW;
+                        }
+                        ShiftItemX(it, targetX - it.X);
+                    }
+                    colX += fl.Cross + crossGap + betweenX;
+                }
+            }
+            _y = Math.Max(_y, maxBottom);
         }
     }
 }
