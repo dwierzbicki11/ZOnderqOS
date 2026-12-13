@@ -21,6 +21,10 @@
     <Compile Include="../../source/Web/WebWebP.cs" Link="Web/WebWebP.cs" />
     <Compile Include="../../source/Web/WebWebPTables.cs" Link="Web/WebWebPTables.cs" />
     <Compile Include="../../source/Web/WebImages.cs" Link="Web/WebImages.cs" />
+    <Compile Include="../../source/Web/WebFlexGrid.cs" Link="Web/WebFlexGrid.cs" />
+    <Compile Include="../../source/Web/WebFlexGridLayout.cs" Link="Web/WebFlexGridLayout.cs" />
+    <Compile Include="../../source/Web/WebGridLayout.cs" Link="Web/WebGridLayout.cs" />
     <Compile Include="Program.cs" />
+    <Compile Include="LayoutTests.cs" />
   </ItemGroup>
 </Project>

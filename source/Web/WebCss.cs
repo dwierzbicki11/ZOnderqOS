@@ -100,7 +100,14 @@ namespace ZonderqOS.Web
             "font-family", "font", "text-align", "text-decoration", "text-decoration-line", "margin", "margin-top",
             "margin-bottom", "margin-left", "margin-right", "padding", "padding-left", "padding-top", "padding-bottom",
             "white-space", "list-style", "list-style-type", "width", "max-width", "position", "clip", "clip-path",
-            "left", "top", "opacity", "height", "overflow", "float", "clear", "flex-direction", "flex-flow"
+            "left", "top", "opacity", "height", "overflow", "float", "clear", "flex-direction", "flex-flow",
+            // flexbox and grid (see CssFlexData)
+            "flex", "flex-wrap", "flex-grow", "flex-shrink", "flex-basis", "order", "justify-content", "align-items", "align-self",
+            "align-content", "justify-items", "justify-self", "place-items", "place-content", "place-self", "gap", "row-gap",
+            "column-gap", "grid-gap", "grid-row-gap", "grid-column-gap", "grid-template-columns", "grid-template-rows",
+            "grid-template-areas", "grid-template", "grid-auto-flow", "grid-auto-rows", "grid-auto-columns", "grid-column",
+            "grid-row", "grid-area", "grid-column-start", "grid-column-end", "grid-row-start", "grid-row-end", "box-sizing",
+            "min-width", "min-height", "max-height", "padding-right"
         };
 
         public const int MaxRules = 20000;
@@ -864,6 +871,8 @@ namespace ZonderqOS.Web
         public CssFloat Float;
         public bool Flex;               // display:flex or inline-flex
         public bool FlexColumn;         // flex-direction: column
+        public bool Grid;               // display:grid (inline-grid is laid out inline)
+        public CssFlexData Fx;          // flex/grid container and item properties (null: all defaults)
         public bool Clear;              // clear: left, right or both: start below floats
 
         public CssComputed InheritFrom()
@@ -1310,6 +1319,7 @@ namespace ZonderqOS.Web
                         default: s.Display = CssDisplay.Default; break;
                     }
                     s.Flex = lv == "flex" || lv == "inline-flex";
+                    s.Grid = lv == "grid";
                     break;
                 case "visibility": s.Invisible = lv == "hidden" || lv == "collapse"; break;
                 case "float":
@@ -1318,6 +1328,7 @@ namespace ZonderqOS.Web
                 case "flex-direction":
                 case "flex-flow":
                     s.FlexColumn = lv.StartsWith("column", StringComparison.Ordinal);
+                    (box ??= _box)[prop] = lv;
                     break;
                 case "clear": s.Clear = lv == "both" || lv == "left" || lv == "right" || lv == "inline-start" || lv == "inline-end"; break;
                 case "opacity": if (CssValues.Number(lv, out float op) && op <= 0.01f) s.Invisible = true; break;
@@ -1361,6 +1372,10 @@ namespace ZonderqOS.Web
                     break;
                 default:
                     // Box and position properties are combined in FinishBox (margin + padding, position + offsets).
+                    // Item-only properties matter just inside a flex or grid container (or in one).
+                    if (!(parent.Flex || parent.Grid || s.Flex || s.Grid) &&
+                        (prop == "min-width" || prop == "min-height" || prop == "max-height" || prop == "padding-right" || prop == "box-sizing"))
+                        break;
                     (box ??= _box)[prop] = lv;
                     break;
             }
@@ -1452,6 +1467,8 @@ namespace ZonderqOS.Web
         {
             if (p == null)
                 return;
+            if (s.Flex || s.Grid || parent.Flex || parent.Grid || CssFlexData.HasFlexKey(p))
+                s.Fx = CssFlexData.Parse(p, s);
             float fp = s.FontPx;
             int top = -1, bottom = -1, left = 0, padLeft = 0, padTop = 0, padBottom = 0;
             bool autoLeft = false, autoRight = false;
