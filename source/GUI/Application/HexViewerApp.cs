@@ -45,6 +45,18 @@ namespace ZonderqOS.GUI.Apps
         private readonly Action closeCallback;
         private int hoveredBtn = -1; // 0: Prev, 1: Next, 2: OpenNext
 
+        private int scrollRemainder;
+
+        public override void HandleScroll(int mouseX, int mouseY, int delta)
+        {
+            int rows = ZonderqOS.GUI.ScrollInput.ToSteps(delta, 3, ref scrollRemainder);
+            if (rows == 0)
+                return;
+            long next = (long)currentOffset + (long)rows * BytesPerRow;
+            int maxOffset = Math.Max(0, fileBuffer.Length - BytesPerRow);
+            currentOffset = (int)Math.Max(0L, Math.Min((long)maxOffset, next));
+        }
+
         public HexViewerApp(int x, int y, Action onClose) : base("Hex Viewer")
         {
             closeCallback = onClose;

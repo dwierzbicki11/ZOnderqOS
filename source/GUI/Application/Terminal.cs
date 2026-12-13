@@ -77,6 +77,22 @@ namespace ZonderqOS.GUI.Apps
             base.HandleMouse(mouseX, mouseY, isClicked, wasClicked);
         }
 
+        private int scrollRemainder;
+
+        public override void HandleScroll(int mouseX, int mouseY, int delta)
+        {
+            int lines = ScrollInput.ToSteps(delta, 3, ref scrollRemainder);
+            if (lines == 0)
+                return;
+            if (htop != null)
+            {
+                htop.Scroll = Math.Max(0, Math.Min(Math.Max(0, htop.Lines.Count - 1), htop.Scroll + lines));
+                htopRefreshAt = 0;
+                return;
+            }
+            terminalBox.ScrollLines(lines);
+        }
+
         private void UpdatePrompt()
         {
             string user = EnvironmentManager.Get("USER") ?? "root";

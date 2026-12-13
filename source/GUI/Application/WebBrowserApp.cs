@@ -550,6 +550,14 @@ namespace ZonderqOS.GUI.Apps
             ClampScroll();
         }
 
+        // Mouse wheel / touchpad: 3 lines (20 px) per notch.
+        public override void HandleScroll(int mouseX, int mouseY, int delta)
+        {
+            EnsureLayout();
+            scrollY += (int)((long)delta * 60 / ZonderqOS.GUI.ScrollInput.UnitsPerNotch);
+            ClampScroll();
+        }
+
         // ---- geometry ----------------------------------------------------------
 
         private int ContentX => Window.X + 8;

@@ -40,6 +40,16 @@ namespace ZonderqOS.GUI.Apps
             get { return global::ZonderqOS.GUI.SystemTheme.Accent; }
         }
 
+        private int scrollRemainder;
+
+        /// <summary>Wheel: whole steps (3 per notch) are forwarded to <see cref="OnScroll"/>.</summary>
+        public override void HandleScroll(int mouseX, int mouseY, int delta)
+        {
+            int steps = global::ZonderqOS.GUI.ScrollInput.ToSteps(delta, 3, ref scrollRemainder);
+            if (steps != 0)
+                OnScroll(steps);
+        }
+
         public override void HandleKeyboard(KeyEvent key)
         {
             if (key == null)
@@ -176,5 +186,7 @@ namespace ZonderqOS.GUI.Apps
         protected abstract void RefreshData();
         protected virtual void OnClick(int mouseX, int mouseY) { }
         protected virtual void OnKeyboard(KeyEvent key) { }
+        /// <summary>Wheel scroll in rows/lines; positive = down. Default: ignored.</summary>
+        protected virtual void OnScroll(int steps) { }
     }
 }

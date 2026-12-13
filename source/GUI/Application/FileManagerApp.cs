@@ -972,6 +972,29 @@ namespace ZonderqOS.GUI.Apps
             }
         }
 
+        private int scrollRemainder;
+
+        /// <summary>Mouse wheel: scrolls the file view by whole rows without moving the selection.</summary>
+        public override void HandleScroll(int mouseX, int mouseY, int delta)
+        {
+            if (contextMenuVisible)
+                return;
+            int cols = Columns();
+            int rows = GridRowsForView;
+            if (cols < 1 || rows < 1 || entries.Count == 0)
+                return;
+
+            int rowSteps = ScrollInput.ToSteps(delta, cols == 1 ? 3 : 1, ref scrollRemainder);
+            if (rowSteps == 0)
+                return;
+
+            int lastRow = (entries.Count - 1) / cols;
+            long maxScroll = Math.Max(0L, ((long)lastRow - rows + 1) * cols);
+            long next = (long)scrollIndex + (long)rowSteps * cols;
+            next = Math.Max(0L, Math.Min(maxScroll, next));
+            scrollIndex = (int)(next - next % cols);
+        }
+
         public override void HandleKeyboard(KeyEvent key)
         {
             // A display-mode change or resize may precede the next Update().

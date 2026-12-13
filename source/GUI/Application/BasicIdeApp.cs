@@ -925,6 +925,21 @@ namespace ZonderqOS.GUI.Apps
                 scrollRow = cursorRow - 17;
         }
 
+        private int wheelRemainder;
+
+        // Wheel over the source pane scrolls the source, elsewhere the output console.
+        public override void HandleScroll(int mouseX, int mouseY, int delta)
+        {
+            int steps = ZonderqOS.GUI.ScrollInput.ToSteps(delta, 3, ref wheelRemainder);
+            if (steps == 0)
+                return;
+            bool sourcePane = mouseX < Window.X + 8 + 6 + 310;
+            if (sourcePane)
+                scrollRow = Math.Max(0, Math.Min(Math.Max(0, sourceLines.Count - 18), scrollRow + steps));
+            else
+                consoleScrollRow = Math.Max(0, Math.Min(Math.Max(0, consoleLines.Count - 18), consoleScrollRow + steps));
+        }
+
         public override void HandleMouse(int mouseX, int mouseY, bool leftClicked, bool leftWasClicked,
             bool rightClicked, bool rightWasClicked)
         {

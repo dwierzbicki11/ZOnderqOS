@@ -896,6 +896,17 @@ namespace ZonderqOS.GUI.Apps
             KeepSelectionVisible();
         }
 
+        private int scrollRemainder;
+
+        public override void HandleScroll(int mouseX, int mouseY, int delta)
+        {
+            int steps = ZonderqOS.GUI.ScrollInput.ToSteps(delta, 1, ref scrollRemainder);
+            if (steps == 0)
+                return;
+            int maxOffset = System.Math.Max(0, CurrentCount() - VisibleRows);
+            offset = System.Math.Max(0, System.Math.Min(maxOffset, offset + steps));
+        }
+
         private void KeepSelectionVisible()
         {
             if (selection < offset)

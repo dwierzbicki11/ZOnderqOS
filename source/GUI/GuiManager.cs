@@ -377,6 +377,12 @@ namespace ZonderqOS.GUI
                     if (!currentLeftButtonState)
                         modalLeftGestureOwned = false;
 
+                    // Mouse wheel / touchpad scroll: one clamped delta per frame, routed
+                    // to the window under the pointer (not just the focused one).
+                    int scrollDelta = ScrollInput.TakeFrameDelta();
+                    if (scrollDelta != 0 && DispatchScroll(mouseX, mouseY, scrollDelta))
+                        keyboardActivity = true;
+
                     bool pointerMoved = mouseX != previousMouseX || mouseY != previousMouseY;
                     bool buttonChanged = currentLeftButtonState != previousLeftButtonState ||
                                          currentRightButtonState != previousRightButtonState;
@@ -1883,6 +1889,26 @@ namespace ZonderqOS.GUI
                 lastShortcutClickTimestamp = 0;
                 desktopShortcuts[hitIndex].Open();
             }
+        }
+
+        // Overlays that are open own the wheel while the pointer is over them;
+        // otherwise the topmost window under the pointer receives it.
+        private bool DispatchScroll(int mouseX, int mouseY, int delta)
+        {
+            if (commandPalette != null && commandPalette.Visible)
+                return commandPalette.HandleScroll(mouseX, mouseY, delta);
+            if (startMenu != null && startMenu.Visible)
+            {
+                if (startMenu.HandleScroll(mouseX, mouseY, delta))
+                    return true;
+                return false;
+            }
+            if (desktopContextMenu != null && desktopContextMenu.Visible)
+                return false;
+            FileManagerApp fileManager = applicationManager?.ActiveApplication as FileManagerApp;
+            if (fileManager != null && fileManager.ContextMenuVisible)
+                return false;
+            return applicationManager != null && applicationManager.HandleScroll(mouseX, mouseY, delta);
         }
 
         private bool IsPointOverWindow(int mouseX, int mouseY)
