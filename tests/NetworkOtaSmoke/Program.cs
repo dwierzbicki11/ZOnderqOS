@@ -28,8 +28,10 @@ namespace NetworkOtaSmoke
                 throw new Exception("ASSERTION FAILED: " + message);
         }
 
-        private static int Main()
+        // --no-network: skip the live github.com handshake (the only internet case); everything else is local.
+        private static int Main(string[] args)
         {
+            bool network = Array.IndexOf(args, "--no-network") < 0;
             Console.WriteLine("[NET-OTA-TEST] Starting ZonderqOS TLS 1.2/1.3 + HTTPS OTA Smoke Suite...");
 
             TestUrlParser();
@@ -37,7 +39,8 @@ namespace NetworkOtaSmoke
             TestHostnameMatcher();
             TestEmbeddedTrustStore();
             TestRealTlsHttpAndEd25519OtaEndToEnd();
-            TestLiveGitHubTlsHandshakeIfOnline();
+            if (network) TestLiveGitHubTlsHandshakeIfOnline();
+            else Console.WriteLine("  -> [SKIP] live github.com TLS handshake (--no-network)");
 
             Console.WriteLine("[NET-OTA-TEST] ALL NETWORK & HTTPS OTA TESTS PASSED [PASS]");
             return 0;

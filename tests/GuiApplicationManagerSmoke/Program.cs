@@ -72,6 +72,7 @@ namespace ZonderqOS.GUI.Apps
         public virtual void Render(Cosmos.Kernel.System.Graphics.Canvas canvas) { }
         public virtual void HandleKeyboard(KeyEvent key) { }
         public virtual void HandleMouse(int x, int y, bool left, bool oldLeft, bool right, bool oldRight) { }
+        public virtual void HandleScroll(int mouseX, int mouseY, int delta) { }
     }
 
     public sealed class TaskManagerModernApp : Application { }
