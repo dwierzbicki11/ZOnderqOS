@@ -25,7 +25,7 @@ class BuildQueueContractTests(unittest.TestCase):
     def test_queue_tool_resolves_the_current_checkout_x64_build_script(self):
         result = subprocess.run([str(ZQ_TOOL), "list"], cwd=ROOT, check=True,
                                 capture_output=True, text=True)
-        self.assertRegex(result.stdout, r"(?m)^\s*x64\s+tools/build-cosmos-3099-x64\.sh$")
+        self.assertRegex(result.stdout, r"(?m)^\s*x64\s+tools/build-cosmos-x64\.sh$")
 
     def test_ram_soak_uses_queued_build_and_qemu_with_english_messages(self):
         self.assertIn('"$ROOT_DIR/tools/zq" build x64', SOAK_SCRIPT)

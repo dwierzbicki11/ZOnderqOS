@@ -157,7 +157,8 @@ class ResponsiveGui3094(unittest.TestCase):
         )[0]
         self.assertIn("using ZonderqOS.SystemCore;", IMAGE_VIEWER)
         self.assertLess(load.index("if (!CanReadImageInSession(path))"), load.index("if (!File.Exists(path))"))
-        self.assertLess(load.index("if (!CanReadImageInSession(path))"), load.index("new Png(path)"))
+        for decoder in ("PngLoader.TryLoad(path,", "new CosmosBitmap(path)", "PngLoader.TryLoadPhoto(path,"):
+            self.assertLess(load.index("if (!CanReadImageInSession(path))"), load.index(decoder))
         self.assertLess(load.index("if (!CanReadImageInSession(path))"), load.index("new CosmosBitmap(path)"))
         self.assertIn("SecurityContext.IsAuthenticated", acl)
         self.assertIn("FileClipboard.IsSafeAbsolutePath(path)", acl)
@@ -3671,8 +3672,8 @@ class ImageHeaderPreflight3095(unittest.TestCase):
                         loader.index("!ImageHeaderGuard.IsSafeToDecode(path,"))
         self.assertLess(loader.index("if (!File.Exists(path))"),
                         loader.index("!ImageHeaderGuard.IsSafeToDecode(path,"))
-        self.assertLess(loader.index("!ImageHeaderGuard.IsSafeToDecode(path,"),
-                        loader.index("new Png(path)"))
+        for decoder in ("PngLoader.TryLoad(path,", "new CosmosBitmap(path)"):
+            self.assertLess(loader.index("!ImageHeaderGuard.IsSafeToDecode(path,"), loader.index(decoder))
         self.assertLess(loader.index("!ImageHeaderGuard.IsSafeToDecode(path,"),
                         loader.index("new CosmosBitmap(path)"))
         self.assertLess(loader.index("!ImageHeaderGuard.IsSafeToDecode(path,"),
