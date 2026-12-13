@@ -6,6 +6,7 @@
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../../source/GUI/ScrollInput.cs" Link="ScrollInput.cs" />
     <Compile Include="../../source/GUI/Widget.cs" Link="Widget.cs" />
     <Compile Include="../../source/GUI/Button.cs" Link="Button.cs" />
     <Compile Include="../../source/GUI/StartMenu.cs" Link="StartMenu.cs" />

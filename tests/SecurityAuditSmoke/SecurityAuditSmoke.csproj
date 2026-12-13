@@ -10,6 +10,7 @@
 
   <ItemGroup>
     <PackageReference Include="BouncyCastle.Cryptography" Version="2.7.0" />
+    <Compile Include="../../source/Core/Updates/LimineConfigText.cs" Link="LimineConfigText.cs" />
     <Compile Include="../../source/Common/CommandIO.cs" Link="CommandIO.cs" />
     <Compile Include="../../source/Common/Crypto.cs" Link="Crypto.cs" />
     <Compile Include="../../source/Core/KernelBuildInfo.cs" Link="KernelBuildInfo.cs" />

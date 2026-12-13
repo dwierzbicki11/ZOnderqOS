@@ -25,6 +25,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Compile Include="../../source/Core/Updates/LimineConfigText.cs" Link="LimineConfigText.cs" />
     <Compile Include="../../source/Common/Crypto.cs" Link="Crypto.cs" />
     <Compile Include="../../source/Core/BootTelemetry.cs" Link="BootTelemetry.cs" />
     <Compile Include="../../source/Core/NativeScratchBuffer.cs" Link="NativeScratchBuffer.cs" />
