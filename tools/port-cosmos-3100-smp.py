@@ -22,6 +22,7 @@ GC_FINALIZER = Path("src/Cosmos.Kernel.Core/Memory/GarbageCollector/GarbageColle
 GC_HANDLE_MGR = Path("src/Cosmos.Kernel.Core/Memory/GarbageCollector/GCHandleManager.cs")
 SPIN_LOCK = Path("src/Cosmos.Kernel.Core/Scheduler/SpinLock.cs")
 LIMINE_MP = Path("src/Cosmos.Kernel.Boot.Limine/LimineMp.cs")
+IRQ_CTX_GUARD = Path("src/Cosmos.Kernel.HAL/DriverKit/Engine/InterruptContextGuard.cs")
 
 
 def replace_exact(path: Path, old: str, new: str, label: str) -> None:
@@ -1220,12 +1221,79 @@ def patch_scheduler(root: Path) -> None:
             PerCpuState state = s_cpuStates[cpuId];
 
             // A wake for a thread that is already runnable does nothing:""",
+        """        uint targetCpu = thread.CpuId < s_cpuCount ? thread.CpuId : cpuId;
+        using (s_cpuStates[targetCpu]._lock.AcquireIrqSafe())
+        {
+            PerCpuState state = s_cpuStates[targetCpu];
+
+            // A wake for a thread that is already runnable does nothing:""",
+        "ReadyThread per-cpu lock",
+    )
+
+    replace_exact(
+        sm,
+        """        using (InternalCpu.DisableInterruptsScope())
+        {
+            PerCpuState state = s_cpuStates[cpuId];
+
+            thread.State = SchedulerThreadState.Blocked;""",
         """        using (s_cpuStates[cpuId]._lock.AcquireIrqSafe())
         {
             PerCpuState state = s_cpuStates[cpuId];
 
-            // A wake for a thread that is already runnable does nothing:""",
-        "ReadyThread per-cpu lock",
+            thread.State = SchedulerThreadState.Blocked;""",
+        "BlockThread per-cpu lock",
+    )
+
+    replace_exact(
+        sm,
+        """        // No lock needed - interrupts are already disabled in interrupt context
+        SchedulerThread? prev = state.CurrentThread;
+        SchedulerThread? next = s_currentScheduler.PickNext(state) ?? state.IdleThread;
+
+        if (next is null)
+        {
+            // No thread to switch to - just continue with current
+            // This happens when all threads have exited
+            return;
+        }""",
+        """        state._lock.Acquire();
+        try
+        {
+        SchedulerThread? prev = state.CurrentThread;
+        SchedulerThread? next = s_currentScheduler.PickNext(state) ?? state.IdleThread;
+
+        if (next is null)
+        {
+            // No thread to switch to - just continue with current
+            // This happens when all threads have exited
+            return;
+        }""",
+        "ScheduleFromInterrupt lock acquire",
+    )
+
+    replace_exact(
+        sm,
+        """        else if (next.State == SchedulerThreadState.Ready)
+        {
+            // The policy handed back the current thread's own entry, queued
+            // by a wake that came before it left the CPU: it stays on.
+            next.State = SchedulerThreadState.Running;
+        }
+    }""",
+        """        else if (next.State == SchedulerThreadState.Ready)
+        {
+            // The policy handed back the current thread's own entry, queued
+            // by a wake that came before it left the CPU: it stays on.
+            next.State = SchedulerThreadState.Running;
+        }
+        }
+        finally
+        {
+            state._lock.Release();
+        }
+    }""",
+        "ScheduleFromInterrupt lock release",
     )
 
     replace_exact(
@@ -1241,9 +1309,10 @@ def patch_scheduler(root: Path) -> None:
         }
 
         uint currentCpu = GetCurrentCpuId();
-        if (cpuId != currentCpu && Volatile.Read(ref s_managedApCount) > 0)
+        uint wakeCpu = thread.CpuId < s_cpuCount ? thread.CpuId : cpuId;
+        if (wakeCpu != currentCpu && Volatile.Read(ref s_managedApCount) > 0)
         {
-            CpuLocal.SendIpiToCpuCallback?.Invoke(cpuId, 0xF0);
+            CpuLocal.SendIpiToCpuCallback?.Invoke(wakeCpu, 0xF0);
         }
     }""",
         "ReadyThread cross-CPU wakeup IPI",
@@ -1645,6 +1714,83 @@ def patch_scheduler(root: Path) -> None:
     )
 
 
+def patch_irq_context_guard(root: Path) -> None:
+    p = root / IRQ_CTX_GUARD
+    replace_exact(
+        p,
+        """    private static int s_depth;
+    private static bool s_synthetic;
+
+    /// <summary>True while a driver interrupt handler runs on this CPU.</summary>
+    public static bool IsInHandler => Volatile.Read(ref s_depth) > 0;
+
+    /// <summary>Marks the start of a handler dispatch. Interrupts are masked by the caller.</summary>
+    /// <param name="synthetic">True when a test raises the source from thread context.</param>
+    internal static void Enter(bool synthetic)
+    {
+        s_synthetic = synthetic;
+        s_depth++;
+    }
+
+    /// <summary>Marks the end of a handler dispatch.</summary>
+    internal static void Exit()
+    {
+        s_depth--;
+    }
+
+    /// <summary>Stops a thread-context member called from a driver interrupt handler.</summary>
+    /// <param name="member">The member the caller is in, for the message.</param>
+    /// <exception cref="InvalidOperationException">A driver interrupt handler is running, in a synthetic dispatch.</exception>
+    public static void ThrowIfInHandler(string member)
+    {
+        if (!IsInHandler)
+        {
+            return;
+        }
+
+        if (s_synthetic)""",
+        """    private static readonly int[] s_depth = new int[256];
+    private static readonly bool[] s_synthetic = new bool[256];
+
+    private static uint CurrentSlot()
+    {
+        uint cpu = Cosmos.Kernel.Core.CPU.CpuLocal.CurrentCpuId;
+        return cpu < 256 ? cpu : 0;
+    }
+
+    /// <summary>True while a driver interrupt handler runs on this CPU.</summary>
+    public static bool IsInHandler => Volatile.Read(ref s_depth[CurrentSlot()]) > 0;
+
+    /// <summary>Marks the start of a handler dispatch. Interrupts are masked by the caller.</summary>
+    /// <param name="synthetic">True when a test raises the source from thread context.</param>
+    internal static void Enter(bool synthetic)
+    {
+        uint slot = CurrentSlot();
+        s_synthetic[slot] = synthetic;
+        s_depth[slot]++;
+    }
+
+    /// <summary>Marks the end of a handler dispatch.</summary>
+    internal static void Exit()
+    {
+        s_depth[CurrentSlot()]--;
+    }
+
+    /// <summary>Stops a thread-context member called from a driver interrupt handler.</summary>
+    /// <param name="member">The member the caller is in, for the message.</param>
+    /// <exception cref="InvalidOperationException">A driver interrupt handler is running, in a synthetic dispatch.</exception>
+    public static void ThrowIfInHandler(string member)
+    {
+        if (!IsInHandler)
+        {
+            return;
+        }
+
+        if (s_synthetic[CurrentSlot()])""",
+        "InterruptContextGuard per-CPU",
+    )
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cosmos_root", type=Path)
@@ -1660,6 +1806,7 @@ def main() -> int:
     patch_spinlock(root)
     patch_gc(root)
     patch_scheduler(root)
+    patch_irq_context_guard(root)
     print("[SMP3100] Applied full managed SMP + GC STW overlay on Cosmos v3.0.100")
     return 0
 
