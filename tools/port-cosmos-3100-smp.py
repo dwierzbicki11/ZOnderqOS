@@ -23,6 +23,7 @@ GC_HANDLE_MGR = Path("src/Cosmos.Kernel.Core/Memory/GarbageCollector/GCHandleMan
 SPIN_LOCK = Path("src/Cosmos.Kernel.Core/Scheduler/SpinLock.cs")
 LIMINE_MP = Path("src/Cosmos.Kernel.Boot.Limine/LimineMp.cs")
 IRQ_CTX_GUARD = Path("src/Cosmos.Kernel.HAL/DriverKit/Engine/InterruptContextGuard.cs")
+INTEROP_SYS_PLUG = Path("src/Cosmos.Kernel.Plugs/System/InteropSysPlug.cs")
 
 
 def replace_exact(path: Path, old: str, new: str, label: str) -> None:
@@ -1791,6 +1792,109 @@ def patch_irq_context_guard(root: Path) -> None:
     )
 
 
+def patch_interop_sys_plug(root: Path) -> None:
+    p = root / INTEROP_SYS_PLUG
+    replace_exact(
+        p,
+        """    [PlugMember]
+    internal static void LowLevelMonitor_Acquire(IntPtr monitor)
+    {
+        Log.Write("[LowLevelMonitor] Acquire BEGIN\\n");
+        var gchandle = GCHandle<Monitor>.FromIntPtr(monitor);
+        gchandle.Target.Acquire();
+        Log.Write("[LowLevelMonitor] Acquire END\\n");
+    }
+
+    [PlugMember]
+    internal static void LowLevelMonitor_Release(IntPtr monitor)
+    {
+        Log.Write("[LowLevelMonitor] Release\\n");
+        var gchandle = GCHandle<Monitor>.FromIntPtr(monitor);
+        gchandle.Target.Release();
+    }
+
+    [PlugMember]
+    internal static void LowLevelMonitor_Wait(IntPtr monitor)
+    {
+        Log.Write("[LowLevelMonitor] Wait BEGIN\\n");
+        var gchandle = GCHandle<Monitor>.FromIntPtr(monitor);
+        gchandle.Target.Wait();
+        Log.Write("[LowLevelMonitor] Wait END\\n");
+    }
+
+    [PlugMember]
+    internal static bool LowLevelMonitor_TimedWait(IntPtr monitor, int timeoutMilliseconds)
+    {
+        Log.Write("[LowLevelMonitor] LowLevelMonitor_TimedWait: BEGIN, timeout=");
+        Log.WriteNumber(timeoutMilliseconds);
+        Log.Write("ms\\n");
+        var mon = GCHandle<Monitor>.FromIntPtr(monitor).Target;
+
+        if (timeoutMilliseconds < 0)
+        {
+            mon.Wait();
+            return true;
+        }
+
+        mon.Wait(timeoutMilliseconds);
+
+        return true;
+    }
+
+    [PlugMember]
+    internal static void LowLevelMonitor_Signal_Release(IntPtr monitor)
+    {
+        Log.Write("[LowLevelMonitor] Signal_Release\\n");
+        var gchandle = GCHandle<Monitor>.FromIntPtr(monitor);
+        gchandle.Target.Signal();
+    }""",
+        """    [PlugMember]
+    internal static void LowLevelMonitor_Acquire(IntPtr monitor)
+    {
+        var gchandle = GCHandle<Monitor>.FromIntPtr(monitor);
+        gchandle.Target.Acquire();
+    }
+
+    [PlugMember]
+    internal static void LowLevelMonitor_Release(IntPtr monitor)
+    {
+        var gchandle = GCHandle<Monitor>.FromIntPtr(monitor);
+        gchandle.Target.Release();
+    }
+
+    [PlugMember]
+    internal static void LowLevelMonitor_Wait(IntPtr monitor)
+    {
+        var gchandle = GCHandle<Monitor>.FromIntPtr(monitor);
+        gchandle.Target.Wait();
+    }
+
+    [PlugMember]
+    internal static bool LowLevelMonitor_TimedWait(IntPtr monitor, int timeoutMilliseconds)
+    {
+        var mon = GCHandle<Monitor>.FromIntPtr(monitor).Target;
+
+        if (timeoutMilliseconds < 0)
+        {
+            mon.Wait();
+            return true;
+        }
+
+        mon.Wait(timeoutMilliseconds);
+
+        return true;
+    }
+
+    [PlugMember]
+    internal static void LowLevelMonitor_Signal_Release(IntPtr monitor)
+    {
+        var gchandle = GCHandle<Monitor>.FromIntPtr(monitor);
+        gchandle.Target.Signal();
+    }""",
+        "InteropSysPlug silence LowLevelMonitor",
+    )
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cosmos_root", type=Path)
@@ -1807,6 +1911,7 @@ def main() -> int:
     patch_gc(root)
     patch_scheduler(root)
     patch_irq_context_guard(root)
+    patch_interop_sys_plug(root)
     print("[SMP3100] Applied full managed SMP + GC STW overlay on Cosmos v3.0.100")
     return 0
 
