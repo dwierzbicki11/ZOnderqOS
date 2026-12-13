@@ -112,16 +112,16 @@ def build_disk(work: Path, args, kernel_a: Path, bundle: Path, script: str, dhcp
     files = {
         "slot_a.sha256": sha256(kernel_a) + "\n",
         "boot_state.cfg": (
+            "# ZonderqOS A/B Bootloader State Configuration\n"
             "ACTIVE_SLOT=A\nFALLBACK_SLOT=B\nPENDING_SLOT=\nBOOT_ATTEMPTS=0\n"
             "BOOTGUARD_PREBOOT=1\nBOOTGUARD_FALLBACK=0\nMAX_BOOT_ATTEMPTS=3\n"
             f"SLOT_A_STATUS=HEALTHY\nSLOT_A_VERSION={args.version}\nSLOT_A_BUILD={args.build_a}\n"
             "SLOT_B_STATUS=EMPTY\nSLOT_B_VERSION=\nSLOT_B_BUILD=0\n"),
         "limine.conf": (
-            "timeout: 1\ndefault_entry: 1\nremember_last_entry: no\n\n"
-            "/ZonderqOS Slot A\n    protocol: limine\n    resolution: 1366x768x32\n"
-            "    path: fslabel(ZONDERQDATA):/boot/slot_a/ZonderqOS.elf\n\n"
-            "/ZonderqOS Slot B\n    protocol: limine\n    resolution: 1366x768x32\n"
-            "    path: fslabel(ZONDERQDATA):/boot/slot_b/ZonderqOS.elf\n"),
+            "# ZonderqOS boot menu. BootGuard selects the slot below.\n"
+            "${ZQ_SLOT}=a\ntimeout: 1\ndefault_entry: 1\nremember_last_entry: no\n\n"
+            "/ZonderqOS\n    protocol: limine\n    resolution: 1366x768x32\n"
+            "    path: fslabel(ZONDERQDATA):/boot/slot_${ZQ_SLOT}/ZonderqOS.elf\n"),
         "settings.conf": ("schema=1\nboot_gui=false\nlanguage=en-US\nauto_lock_minutes=0\n"
                           f"network_dhcp={'true' if dhcp else 'false'}\n"),
         "run.sh": script,
@@ -251,7 +251,7 @@ class Vm:
             ".": ("dot", False), "/": ("slash", False), ">": ("dot", True),
             "=": ("equal", False), "\n": ("ret", False)}
 
-    def type(self, text: str, delay=0.06):
+    def type(self, text: str, delay=0.10):
         for c in text:
             if c.islower() or c.isdigit():
                 keys = [c]
@@ -281,19 +281,23 @@ class Vm:
 KERNEL_READY = "[Kernel] Calling Run()"
 
 
+def start_guest_script(vm, tag, first_boot):
+    if not vm.wait_for(KERNEL_READY, 240):
+        raise AssertionError(f"[{tag}] kernel never started:\n{vm.text()[-1500:]}")
+    time.sleep(12)
+    if first_boot:
+        vm.type(PASSWORD + "\n"); time.sleep(1.5)
+        vm.type(PASSWORD + "\n"); time.sleep(4)
+    vm.type("root\n"); time.sleep(1.5)
+    vm.type(PASSWORD + "\n"); time.sleep(4)
+    vm.type("sh /var/log/run.sh\n")
+
+
 def boot_and_run(work, img, tag, first_boot, done_file, timeout, net=False):
     """Boot, log in on the console and run /var/log/run.sh; wait for done_file."""
     vm = Vm(work, img, tag, net)
     try:
-        if not vm.wait_for(KERNEL_READY, 240):
-            raise AssertionError(f"[{tag}] kernel never started:\n{vm.text()[-1500:]}")
-        time.sleep(12)
-        if first_boot:                       # initial root password setup
-            vm.type(PASSWORD + "\n"); time.sleep(1.5)
-            vm.type(PASSWORD + "\n"); time.sleep(4)
-        vm.type("root\n"); time.sleep(1.5)
-        vm.type(PASSWORD + "\n"); time.sleep(4)
-        vm.type("sh /var/log/run.sh\n")
+        start_guest_script(vm, tag, first_boot)
         deadline = time.time() + timeout
         while time.time() < deadline and vm.proc.poll() is None:
             time.sleep(3)
@@ -341,6 +345,67 @@ def scenario_reject(work, args):
     assert not mexists(img, DATA_START * 512, "/boot/slot_b/ZonderqOS.elf"), "slot B was written"
     assert state.get("ACTIVE_SLOT") == "A" and not state.get("PENDING_SLOT"), state
     log("PASS reject: foreign-key package refused, slot B untouched")
+
+
+def scenario_corrupt(work, args):
+    bundle = make_bundle(work, "corrupt", args.kernel_b, args.version, args.build_b,
+                         args.private_key)
+    kernel = bundle / "ZonderqOS.elf"
+    # Simulate an interrupted copy after the signed manifest was published.
+    with kernel.open("r+b") as image:
+        image.truncate(kernel.stat().st_size - 1)
+    img = build_disk(work, args, args.kernel_a, bundle, STATUS_SCRIPT.format(p="c_"))
+    boot_and_run(work, img, "corrupt", True, "c_done.txt", 300)
+    assert read_log(img, "c_done.txt").strip(), "corrupt package test did not finish"
+    apply = read_log(img, "c_apply.txt")
+    check = read_log(img, "c_check.txt")
+    assert "checksum mismatch" in (check + apply).lower(), check + apply
+    assert "Update installed" not in apply, apply
+    assert not mexists(img, DATA_START * 512, "/boot/slot_b/ZonderqOS.elf"), "slot B was written"
+    state = boot_state(img)
+    assert state.get("ACTIVE_SLOT") == "A" and not state.get("PENDING_SLOT"), state
+    log("PASS corrupt: truncated signed bundle refused, slot B untouched")
+
+
+def scenario_interrupted_stage(work, args):
+    bundle = make_bundle(work, "interrupt", args.kernel_b, args.version, args.build_b,
+                         args.private_key)
+    img = build_disk(work, args, args.kernel_a, bundle, STATUS_SCRIPT.format(p="i_"))
+    offset = DATA_START * 512
+    vm = Vm(work, img, "interrupt")
+    try:
+        start_guest_script(vm, "interrupt", True)
+        # Software emulation must finish the intact package's multiple full
+        # SHA-256 passes (about 40 seconds per pass for the 28 MiB test kernel).
+        # Use the same budget as the normal apply scenario.
+        deadline = time.monotonic() + 600
+        while time.monotonic() < deadline and vm.proc.poll() is None:
+            if mexists(img, offset, "/boot/slot_b/ZonderqOS.elf.part"):
+                vm._qmp({"execute": "stop"})
+                assert mexists(img, offset, "/boot/slot_b/ZonderqOS.elf.part"), "Staging finished before VM paused"
+                vm.proc.kill()
+                vm.proc.wait()
+                break
+            if read_log(img, "i_done.txt").strip():
+                raise AssertionError("Guest finished before the test could interrupt staging")
+            time.sleep(0.1)
+        else:
+            raise AssertionError("Guest never opened the inactive slot staging file")
+    finally:
+        vm.stop()
+
+    state = boot_state(img)
+    assert state.get("ACTIVE_SLOT") == "A" and not state.get("PENDING_SLOT"), state
+    active = mread(img, offset, "/boot/slot_a/ZonderqOS.elf")
+    assert hashlib.sha256(active).hexdigest() == sha256(args.kernel_a), "slot A changed"
+    script = work / "seed" / "verify-interruption.sh"
+    script.write_text("zupdate status > /var/log/i_reboot.txt\necho DONE > /var/log/i_reboot_done.txt\n")
+    mcopy(img, offset, script, "/var/log/run.sh")
+    serial = boot_and_run(work, img, "interrupt-reboot", False, "i_reboot_done.txt", 300)
+    assert "BootGuard: choosing slot A" in serial, serial[-1500:]
+    status = read_log(img, "i_reboot.txt")
+    assert running_build(status) == args.build_a and booted_slot(status) == "A", status
+    log("PASS interrupted staging: active image survived and slot A booted")
 
 
 def scenario_update(work, args):
@@ -565,7 +630,7 @@ def main():
                     "https://github.com/OWNER/REPO/releases/download/TAG (kernel-b: the published ELF)")
     ap.add_argument("--iso", type=Path, default=ROOT / "output-x64/ZonderqOS.iso")
     ap.add_argument("--bootguard", type=Path, default=ROOT / "tools/bootguard/build/bootguard.efi")
-    ap.add_argument("--scenario", choices=["all", "reject", "update", "rollback", "network", "github"], default="all")
+    ap.add_argument("--scenario", choices=["all", "reject", "corrupt", "interrupt", "update", "rollback", "network", "github"], default="all")
     ap.add_argument("--test-ca-dir", type=Path, help="test CA for the network scenario (from --make-test-ca)")
     ap.add_argument("--keep", type=Path, help="keep work files (disk images, serial logs) here")
     if "--make-test-ca" in sys.argv:
@@ -595,23 +660,40 @@ def main():
     subprocess.run(["xorriso", "-osirrox", "on", "-indev", str(args.iso), "-extract",
                     "/EFI/BOOT/BOOTX64.EFI", str(args.limine_efi)], check=True,
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    failures = []
+
+    def run_scenario(name, fn, *inputs):
+        directory = work / name
+        directory.mkdir(exist_ok=True)
+        try:
+            return fn(directory, args, *inputs)
+        except (AssertionError, OSError, RuntimeError, subprocess.SubprocessError) as error:
+            failures.append(name)
+            log(f"FAIL {name}: {error}")
+            return None
+
     try:
         if args.scenario in ("all", "reject"):
-            (work / "reject").mkdir(exist_ok=True)
-            scenario_reject(work / "reject", args)
-        staged = None
-        if args.scenario in ("all", "update", "rollback"):  # not "network"
-            (work / "update").mkdir(exist_ok=True)
-            staged = scenario_update(work / "update", args)
-        if args.scenario in ("all", "rollback"):
-            (work / "rollback").mkdir(exist_ok=True)
-            scenario_rollback(work / "rollback", args, staged)
+            run_scenario("reject", scenario_reject)
+        if args.scenario in ("all", "corrupt"):
+            run_scenario("corrupt", scenario_corrupt)
+        if args.scenario in ("all", "update", "rollback"):
+            staged = run_scenario("update", scenario_update)
+            if args.scenario in ("all", "rollback"):
+                if staged is None:
+                    failures.append("rollback")
+                    log("BLOCKED rollback: no verified pending-slot image")
+                else:
+                    run_scenario("rollback", scenario_rollback, staged)
+        if args.scenario in ("all", "interrupt"):
+            run_scenario("interrupt", scenario_interrupted_stage)
         if args.scenario == "network":
-            (work / "network").mkdir(exist_ok=True)
-            scenario_network(work / "network", args)
+            run_scenario("network", scenario_network)
         if args.scenario == "github":
-            (work / "github").mkdir(exist_ok=True)
-            scenario_github(work / "github", args)
+            run_scenario("github", scenario_github)
+        if failures:
+            log("SCENARIOS FAILED OR BLOCKED: " + ", ".join(failures))
+            return 1
         log("ALL SCENARIOS PASSED")
         return 0
     finally:
