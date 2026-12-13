@@ -130,6 +130,40 @@ namespace ZonderqOS.Commands
                 return;
             }
 
+            if (subcmd == "iso")
+            {
+                if (!RequireRootPrivilege(subcmd, "Root permissions are required to install an ISO update."))
+                    return;
+
+                string isoPath = args.Length > 2 ? args[2] : UpdateManager.FindIsoUpdateCandidate();
+                if (string.IsNullOrEmpty(isoPath))
+                {
+                    WriteMessage.WriteError("No ISO path given and no .iso found in /updates, /, or USB drives.", "UPDATE");
+                    CommandIO.WriteLine("Usage: zupdate iso [/path/to/ZonderqOS.iso]");
+                    CommandIO.LastCommandSuccess = false;
+                    return;
+                }
+
+                string inactiveSlot = BootSlotManager.GetInactiveSlot();
+                CommandIO.WriteLine("Installing update from ISO: " + isoPath + " -> Slot " + inactiveSlot + "...");
+                bool ok = UpdateManager.InstallFromIso(isoPath, (pct, status) =>
+                {
+                    CommandIO.WriteLine(string.Format("  [{0,3}%] {1}", pct, status));
+                }, out string isoErr);
+
+                if (ok)
+                {
+                    WriteMessage.WriteOK("ISO update installed in slot " + inactiveSlot + "! Run 'reboot' to boot the new kernel.", "UPDATE");
+                    CommandIO.LastCommandSuccess = true;
+                }
+                else
+                {
+                    WriteMessage.WriteError("ISO update failed: " + isoErr, "UPDATE");
+                    CommandIO.LastCommandSuccess = false;
+                }
+                return;
+            }
+
             if (subcmd == "apply" || subcmd == "install")
             {
                 if (!RequireRootPrivilege(subcmd, "Root permissions are required to install updates."))
@@ -486,6 +520,7 @@ namespace ZonderqOS.Commands
             CommandIO.WriteLine("  zupdate set-url <https://...>  - Set HTTPS OTA release base URL (root)");
             CommandIO.WriteLine("  zupdate verify                 - Verify SHA-256 and package signature");
             CommandIO.WriteLine("  zupdate install                - Install to inactive slot safely");
+            CommandIO.WriteLine("  zupdate iso [path.iso]         - Extract kernel from .iso and install to inactive A/B slot");
             CommandIO.WriteLine("  zupdate rollback               - Roll back to the previous slot");
             CommandIO.WriteLine("  zupdate history                - Show installed update history");
             CommandIO.WriteLine("  zupdate drives                 - Inspect partitions and update directories");

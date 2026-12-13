@@ -2218,5 +2218,113 @@ namespace ZonderqOS.SystemCore.Updates
                 return history;
             }
         }
+
+        public static string FindIsoUpdateCandidate()
+        {
+            string[] dirsToScan = { "/updates", "/var/updates/incoming", "/", "/mnt", "/usb" };
+            for (int d = 0; d < dirsToScan.Length; d++)
+            {
+                string found = FindIsoInDir(dirsToScan[d]);
+                if (!string.IsNullOrEmpty(found))
+                    return found;
+            }
+            return string.Empty;
+        }
+
+        private static string FindIsoInDir(string dir)
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir))
+                    return string.Empty;
+                string[] files = Directory.GetFiles(dir, "*.iso");
+                if (files != null && files.Length > 0)
+                {
+                    Array.Sort(files, StringComparer.OrdinalIgnoreCase);
+                    return files[0];
+                }
+            }
+            catch { }
+            return string.Empty;
+        }
+
+        /// <summary>
+        /// Extracts /boot/ZonderqOS.elf from an ISO-9660 file, validates the ELF64 header
+        /// and SHA-256, stages it into the inactive A/B boot slot, and activates that slot.
+        /// </summary>
+        public static bool InstallFromIso(string isoPath, Action<int, string> progress, out string error)
+        {
+            lock (_lock)
+            {
+                Initialize();
+                BootSlotManager.Initialize();
+                error = string.Empty;
+
+                if (string.IsNullOrEmpty(isoPath) || !File.Exists(isoPath))
+                {
+                    error = "ISO file not found: " + (isoPath ?? "(null)");
+                    return false;
+                }
+
+                string stagingPath = "/updates/iso_staging_ZonderqOS.elf";
+                try
+                {
+                    if (!IsoUpdateExtractor.TryExtractKernelFromIso(
+                        isoPath, stagingPath, progress, out string sha256, out long sizeBytes, out error))
+                    {
+                        return false;
+                    }
+
+                    string targetSlot = BootSlotManager.GetInactiveSlot();
+                    progress?.Invoke(60, "Staging kernel to inactive slot " + targetSlot + "...");
+
+                    if (!BootSlotManager.StageKernelToInactiveSlot(
+                        stagingPath,
+                        sha256,
+                        KernelBuildInfo.KernelVersion,
+                        KernelBuildInfo.KernelBuild + 1,
+                        progress,
+                        out error))
+                    {
+                        return false;
+                    }
+
+                    progress?.Invoke(90, "Activating slot " + targetSlot + " in Limine...");
+                    if (!BootSlotManager.ActivateSlot(targetSlot, out error))
+                    {
+                        return false;
+                    }
+
+                    IsRebootRequired = true;
+                    Status = UpdateStatus.NeedsReboot;
+                    progress?.Invoke(100, "ISO update staged in slot " + targetSlot + ". Reboot to apply.");
+
+                    try
+                    {
+                        if (!Directory.Exists("/updates"))
+                            Directory.CreateDirectory("/updates");
+                        string line = FormatUpdateHistoryLine(
+                            DateTime.UtcNow.ToString("yyyy-MM-dd HH:mm:ss"),
+                            targetSlot,
+                            KernelBuildInfo.KernelVersion,
+                            KernelBuildInfo.KernelBuild + 1,
+                            "ISO_UPDATE(" + Path.GetFileName(isoPath) + "," + (sizeBytes / 1024) + "KB)");
+                        File.AppendAllText(HistoryLogPath, line + "\n");
+                    }
+                    catch { }
+
+                    return true;
+                }
+                finally
+                {
+                    try
+                    {
+                        if (File.Exists(stagingPath))
+                            File.Delete(stagingPath);
+                    }
+                    catch { }
+                }
+            }
+        }
     }
 }
