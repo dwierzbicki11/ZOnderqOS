@@ -38,5 +38,10 @@
     <Compile Include="SvgTests.cs" />
     <Compile Include="Program.cs" />
     <Compile Include="LayoutTests.cs" />
+    <Compile Include="../../source/Web/WebTabs.cs" Link="Web/WebTabs.cs" />
+    <Compile Include="../../source/Web/WebBookmarks.cs" Link="Web/WebBookmarks.cs" />
+    <Compile Include="../../source/Web/WebDownloadNames.cs" Link="Web/WebDownloadNames.cs" />
+    <Compile Include="../../source/Web/WebFind.cs" Link="Web/WebFind.cs" />
+    <Compile Include="UxTests.cs" />
   </ItemGroup>
 </Project>

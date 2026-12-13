@@ -62,7 +62,11 @@ namespace ZonderqOS.Web
         }
 
         public static WebPage Load(WebUrl url, string postBody = null, HttpCancellation cancel = null, bool containsPassword = false)
+            => Load(url, postBody, cancel, out _, containsPassword);
+
+        public static WebPage Load(WebUrl url, string postBody, HttpCancellation cancel, out WebDownloadOffer offer, bool containsPassword = false)
         {
+            offer = null;
             if (url == null)
                 return WebPage.Error(null, "Invalid address", "The address could not be understood.");
             if (containsPassword && !url.IsHttps)
@@ -99,6 +103,12 @@ namespace ZonderqOS.Web
             if (result == null || !result.Success || data == null)
             {
                 string why = result == null ? "No response." : result.Error;
+                if (result != null && result.StatusCode == 200 && postBody == null && IsSizeLimitError(why))
+                {
+                    // Too big for a page: the user's choice is to save it (streamed, up to the download limit).
+                    offer = new WebDownloadOffer { Url = finalUrl, Data = null, ContentType = string.Empty };
+                    return DownloadNotice(finalUrl, null);
+                }
                 if (result != null && result.StatusCode >= 400)
                     return WebPage.Error(finalUrl, "HTTP " + result.StatusCode + " " + StatusText(result.StatusCode), why);
                 return WebPage.Error(finalUrl, "Could not load the page", string.IsNullOrEmpty(why) ? "Unknown network error." : why);
@@ -171,9 +181,31 @@ namespace ZonderqOS.Web
                 return imagePage;
             }
 
+            if (postBody == null)
+            {
+                offer = new WebDownloadOffer { Url = finalUrl, Data = data, ContentType = contentType };
+                return DownloadNotice(finalUrl, contentType);
+            }
             return WebPage.Error(finalUrl, "Cannot show this file",
                 "The server sent " + (contentType.Length > 0 ? contentType : "an unknown type") + " (" + data.Length +
                 " bytes). The browser shows HTML and text pages.");
+        }
+
+        private static bool IsSizeLimitError(string why)
+            => why != null && (why.StartsWith("Remote file (", StringComparison.Ordinal) ||
+                               why.StartsWith("Response body exceeded", StringComparison.Ordinal) ||
+                               why.StartsWith("Chunked body exceeded", StringComparison.Ordinal));
+
+        /// <summary>The page shown in the tab while a file is saved (the download itself is on the Downloads list).</summary>
+        private static WebPage DownloadNotice(WebUrl url, string contentType)
+        {
+            string name = WebDownloadNames.FromUrl(url, contentType);
+            string html = "<html><head><title>Download: " + WebPage.Escape(name) + "</title></head><body>" +
+                "<h1>Download</h1><p>The browser cannot show this file, so it is saved to your Downloads folder as <b>" +
+                WebPage.Escape(name) + "</b> (Ctrl+J shows the list). It is never opened or run automatically.</p>" +
+                "<p>Address: <code>" + WebPage.Escape(url.ToString()) + "</code></p>" +
+                "<p><a href=\"about:home\">Go to the start page</a></p></body></html>";
+            return WebPage.FromHtml(url, html, "utf-8", html.Length);
         }
 
         private static long Ms(long since) => (Stopwatch.GetTimestamp() - since) * 1000 / Stopwatch.Frequency;

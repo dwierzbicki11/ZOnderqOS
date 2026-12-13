@@ -39,26 +39,39 @@ namespace ZonderqOS.GUI.Apps
         private WebPage imagesPage;          // the page the image thread works for
         private volatile bool imagesRunning;
         private volatile bool imagesDirty;   // an image arrived: redraw (and lay out again if sizes changed)
-        private bool imagesStopped;          // Esc stopped this page's images
         private int imagesSeenVersion = -1;
         private bool imageFramePending;      // images changed since the last frame
         private long lastImageLayoutTicks;
         private const long ImageRelayoutMs = 1500;
 
         private readonly Action closeCallback;
-        // Back/forward list; loaded pages are kept within a byte budget.
-        private readonly WebHistory history = new WebHistory();
+
+        // The open tabs. Each tab owns its history (loaded pages kept within a byte budget), page,
+        // scroll position, address and load state; the members below forward to the active tab.
+        private readonly WebTabSet tabs = new WebTabSet();
+        private WebTab tab => tabs.Active;
+        private WebHistory history => tab.History;
+        private WebPage page { get => tab.Page; set => tab.Page = value; }
+        private int scrollY { get => tab.ScrollY; set => tab.ScrollY = value; }
+        private string addressText { get => tab.AddressText; set => tab.AddressText = value; }
+        private string statusText { get => tab.StatusText; set => tab.StatusText = value; }
+        private bool readerView { get => tab.ReaderView; set => tab.ReaderView = value; }
+        private bool imagesStopped { get => tab.ImagesStopped; set => tab.ImagesStopped = value; }
+        private bool loading { get => tab.Loading; set => tab.Loading = value; }
+        private WebUrl loadingUrl { get => tab.LoadingUrl; set => tab.LoadingUrl = value; }
+        private bool loadingAddsHistory { get => tab.LoadingAddsHistory; set => tab.LoadingAddsHistory = value; }
+        private string loadingPostBody { get => tab.LoadingPostBody; set => tab.LoadingPostBody = value; }
+        private bool loadingPostHadPassword { get => tab.LoadingPostHadPassword; set => tab.LoadingPostHadPassword = value; }
+        private int loadingRestoreScroll { get => tab.LoadingRestoreScroll; set => tab.LoadingRestoreScroll = value; }
 
         // "Send the form again?" question: the history step it is for (0 = reload).
         private bool resendPending;
         private int resendDelta;
 
-        private WebPage page;
+        // The active tab's layout (inactive tabs keep none).
         private WebLayout layout;
-        private int scrollY;
 
         // Address bar
-        private string addressText = string.Empty;
         private bool addressFocused;
         private bool addressSelectAll;
         private int caret;
@@ -68,19 +81,6 @@ namespace ZonderqOS.GUI.Apps
         private int fieldCaret;
         private int hoverControl = -1;
 
-        // Loading (background thread -> UI thread hand-off)
-        private int loadSequence;
-        private volatile bool loading;
-        private volatile WebPage loadedPage;
-        private int loadedSequence;
-        private WebUrl loadingUrl;
-        private bool loadingAddsHistory;
-        private string loadingPostBody;
-        private bool loadingPostHadPassword;
-        // One load at a time: a new navigation, Stop or Close cancels the previous one.
-        private HttpCancellation loadCancel;
-        private int loadingRestoreScroll;
-        private string statusText = "Ready";
         private int spinner;
 
         // Mouse
@@ -90,13 +90,14 @@ namespace ZonderqOS.GUI.Apps
         private int dragOffset;
         private string cachedHoverUrl = string.Empty;
         private int cachedHoverLink = -2;
-        private string cachedTitle = string.Empty;
 
         public WebBrowserApp(int x, int y, Action onClose, string startUrl = null) : base("Web Browser")
         {
             closeCallback = onClose;
             Window = new Window(x, y, 880, 600, "Web Browser");
             Window.CloseAction = Close;
+            tabs.Open();
+            bookmarks = WebBookmarks.Load(BookmarksPath);
             Navigate(WebUrl.FromUserInput(startUrl ?? HomeUrl), true, 0);
         }
 
@@ -106,20 +107,28 @@ namespace ZonderqOS.GUI.Apps
         private const long LoadingFrameMs = 250;
         private long lastFrameTicks;
 
-        public override bool NeedsContinuousRedraw =>
-            loadedPage != null || draggingThumb ||
-            (imageFramePending && (Stopwatch.GetTimestamp() - lastFrameTicks) * 1000 / Stopwatch.Frequency >= LoadingFrameMs) ||
-            (loading && (Stopwatch.GetTimestamp() - lastFrameTicks) * 1000 / Stopwatch.Frequency >= LoadingFrameMs);
+        public override bool NeedsContinuousRedraw => ComputeNeedsRedraw();
+
+        private bool ComputeNeedsRedraw()
+        {
+            if (draggingThumb || downloadsSeenVersion != WebDownloadManager.Version)
+                return true;
+            for (int i = 0; i < tabs.Count; i++)
+                if (tabs[i].LoadedPage != null)
+                    return true;
+            bool due = (Stopwatch.GetTimestamp() - lastFrameTicks) * 1000 / Stopwatch.Frequency >= LoadingFrameMs;
+            if (!due)
+                return false;
+            return imageFramePending || loading || (panelMode == PanelMode.Downloads && WebDownloadManager.ActiveCount > 0);
+        }
 
         public override void Close()
         {
-            CancelLoad();
+            StopImages();
             // Free the pages now: a cancelled load thread keeps this object alive
-            // until its current network read returns.
-            history.Clear();
-            page = null;
+            // until its current network read returns. Every tab cancels its own load.
+            tabs.ReleaseAll();
             layout = null;
-            loadedPage = null;
             base.Close();
             closeCallback?.Invoke();
             CollectGarbage("close");
@@ -169,10 +178,7 @@ namespace ZonderqOS.GUI.Apps
 
         private void CancelLoad()
         {
-            loadSequence++;
-            loading = false;
-            loadCancel?.Cancel();
-            loadCancel = null;
+            tab.CancelLoad();
             StopImages();
         }
 
@@ -309,11 +315,12 @@ namespace ZonderqOS.GUI.Apps
                 return;
             }
 
-            int seq = loadSequence;
+            WebTab owner = tab;
+            int seq = owner.LoadSequence;
             int layoutWidth = ViewW;
             bool styled = !readerView;
             var cancel = new HttpCancellation();
-            loadCancel = cancel;
+            owner.CancelAction = cancel.Cancel;
             loading = true;
             statusText = "Connecting to " + url.Host + " ...";
             try
@@ -321,25 +328,32 @@ namespace ZonderqOS.GUI.Apps
                 var thread = new Thread(() =>
                 {
                     WebPage result;
+                    WebDownloadOffer offer = null;
                     try
                     {
-                        result = WebFetcher.Load(url, postBody, cancel, postHadPassword);
+                        result = WebFetcher.Load(url, postBody, cancel, out offer, postHadPassword);
                         if (result == null || cancel.IsCancelled)
                             return; // superseded: drop it without laying it out
                         // Lay the page out here too, so a big page does not freeze
                         // the desktop while the GUI thread would compute it.
-                        long ls = Stopwatch.GetTimestamp();
-                        result.GetLayout(layoutWidth, Measurer, styled);
-                        result.LayoutMs = (Stopwatch.GetTimestamp() - ls) * 1000 / Stopwatch.Frequency;
+                        // A background tab keeps no layout: it is built when the tab is shown.
+                        if (ReferenceEquals(tabs.Active, owner))
+                        {
+                            long ls = Stopwatch.GetTimestamp();
+                            result.GetLayout(layoutWidth, Measurer, styled);
+                            result.LayoutMs = (Stopwatch.GetTimestamp() - ls) * 1000 / Stopwatch.Frequency;
+                        }
                     }
                     catch (Exception ex)
                     {
                         result = WebPage.Error(url, "Could not load the page", ex.Message);
+                        offer = null;
                     }
                     if (cancel.IsCancelled)
                         return;
-                    loadedSequence = seq;
-                    loadedPage = result;
+                    owner.LoadedOffer = offer;
+                    owner.LoadedSequence = seq;
+                    owner.LoadedPage = result;
                 });
                 thread.IsBackground = true;
                 thread.Name = "web-load";
@@ -355,14 +369,32 @@ namespace ZonderqOS.GUI.Apps
         public override void Update()
         {
             PollImages();
-            WebPage arrived = loadedPage;
-            if (arrived == null)
-                return;
-            loadedPage = null;
-            if (loadedSequence != loadSequence)
-                return; // a newer navigation or Stop superseded this load
-            loading = false;
-            FinishLoad(arrived);
+            PollDownloads();
+            for (int i = 0; i < tabs.Count; i++)
+            {
+                WebTab t = tabs[i];
+                WebPage arrived = t.LoadedPage;
+                if (arrived == null)
+                    continue;
+                t.LoadedPage = null;
+                WebDownloadOffer offer = t.LoadedOffer;
+                t.LoadedOffer = null;
+                if (t.LoadedSequence != t.LoadSequence)
+                    continue; // a newer navigation or Stop superseded this load
+                if (ReferenceEquals(t, tab))
+                {
+                    loading = false;
+                    FinishLoad(arrived);
+                }
+                else
+                {
+                    // Finished while another tab is shown: only the history and the page are kept.
+                    t.CompleteBackgroundLoad(arrived, t.LoadedSequence);
+                    tabs.ApplyBudgets();
+                    CollectGarbage("background-load");
+                }
+                StartOffer(offer);
+            }
         }
 
         private void FinishLoad(WebPage newPage)
@@ -376,12 +408,14 @@ namespace ZonderqOS.GUI.Apps
             page = newPage;
             layout = null;
             scrollY = 0;
+            if (findOpen)
+                find.Clear();
             focusedControl = -1;
             hoverControl = -1;
             // Never overwrite an address the user is typing while the page arrives.
             if (!addressFocused && newPage.Url != null)
                 addressText = newPage.Url.ToString();
-            cachedTitle = newPage.Title;
+            tab.Title = newPage.Title;
             Window.Title = newPage.Title + " - Web Browser";
 
             if (loadingAddsHistory)
@@ -558,6 +592,584 @@ namespace ZonderqOS.GUI.Apps
             ClampScroll();
         }
 
+        // ---- tabs ------------------------------------------------------------------
+
+        private const int TabStripH = 28;
+        private const int MaxTitleChars = 60;
+
+        private int TabW => Math.Max(60, Math.Min(180, (ContentW - 8 - 28) / Math.Max(1, tabs.Count)));
+        private int TabX(int i) => ContentX + 4 + i * TabW;
+        private int NewTabX => ContentX + 4 + tabs.Count * TabW + 2;
+
+        /// <summary>Forgets what belonged to the page being left (focus, hover, questions, find bar).</summary>
+        private void LeavePageState()
+        {
+            if (findOpen)
+                CloseFind();   // before the layout is dropped: ClampScroll needs it
+            panelMode = PanelMode.None;
+            StopImages();
+            focusedControl = -1;
+            addressFocused = false;
+            hoverLink = -1;
+            hoverControl = -1;
+            cachedHoverLink = -2;
+            resendPending = false;
+            draggingThumb = false;
+            layout = null;
+            imagesSeenVersion = -1;
+        }
+
+        private void NewTab()
+        {
+            if (tabs.Count >= WebTabSet.MaxTabs)
+            {
+                statusText = "At most " + WebTabSet.MaxTabs + " tabs can be open";
+                return;
+            }
+            LeavePageState();
+            tabs.Open();
+            Navigate(WebUrl.FromUserInput("about:blank"), true, 0);
+            FocusAddress();
+            addressText = string.Empty;
+            caret = 0;
+            addressSelectAll = false;
+        }
+
+        private void ActivateTab(int index)
+        {
+            if (index < 0 || index >= tabs.Count || index == tabs.ActiveIndex)
+                return;
+            LeavePageState();
+            tabs.Activate(index);
+            ShowActiveTab();
+        }
+
+        private void SwitchTab(int dir)
+        {
+            if (tabs.Count < 2)
+                return;
+            ActivateTab(((tabs.ActiveIndex + dir) % tabs.Count + tabs.Count) % tabs.Count);
+        }
+
+        /// <summary>The tab just became active: show its page (laid out again), load it again when it was evicted.</summary>
+        private void ShowActiveTab()
+        {
+            WebTab t = tab;
+            if (t.Page != null)
+            {
+                Window.Title = t.Title + " - Web Browser";
+                EnsureLayout();
+                ClampScroll();
+            }
+            else if (t.Loading)
+            {
+                Window.Title = "Loading - Web Browser";
+            }
+            else if (t.History.Current != null)
+            {
+                int keep = t.ScrollY;
+                Window.Title = t.Title + " - Web Browser";
+                WebHistoryEntry e = t.History.Current;
+                if (e.IsPost)
+                    AskResend(0);
+                else
+                    Navigate(e.Url, false, keep);
+            }
+            else
+                Navigate(WebUrl.FromUserInput(HomeUrl), true, 0);
+            tabs.ApplyBudgets();
+        }
+
+        private void CloseTab(int index)
+        {
+            if (index < 0 || index >= tabs.Count)
+                return;
+            if (tabs.Count == 1)
+            {
+                // The last tab becomes a fresh start page.
+                LeavePageState();
+                tab.CancelLoad();
+                history.Clear();
+                page = null;
+                Navigate(WebUrl.FromUserInput(HomeUrl), true, 0);
+                statusText = "Last tab: back to the start page";
+                CollectGarbage("tab");
+                return;
+            }
+            bool wasActive = index == tabs.ActiveIndex;
+            if (wasActive)
+                LeavePageState();
+            tabs.Close(index);
+            if (wasActive)
+                ShowActiveTab();
+            CollectGarbage("tab");
+        }
+
+        // ---- find in page ----------------------------------------------------------
+
+        private const int FindBarH = 30;
+        private bool findOpen;
+        private string findText = string.Empty;
+        private readonly WebFind find = new WebFind();
+
+        private int FindBarY => ViewY + ViewH;
+        private int FindCloseX => ViewX + ViewW - 34;
+        private int FindNextX => FindCloseX - 34;
+        private int FindPrevX => FindNextX - 34;
+
+        private void OpenFind()
+        {
+            if (page == null)
+                return;
+            panelMode = PanelMode.None;
+            addressFocused = false;
+            focusedControl = -1;
+            if (!findOpen)
+            {
+                findOpen = true;
+                ClampScroll();
+            }
+            EnsureLayout();
+            if (findText.Length > 0)
+                RunFind(true);
+        }
+
+        private void CloseFind()
+        {
+            findOpen = false;
+            find.Clear();
+            ClampScroll();
+        }
+
+        /// <summary>Searches for the typed text; <paramref name="scrollTo"/> brings the current match into view.</summary>
+        private void RunFind(bool scrollTo)
+        {
+            EnsureLayout();
+            if (layout == null)
+                return;
+            find.Search(layout, findText, Measurer, scrollY);
+            if (scrollTo)
+                ShowCurrentMatch();
+        }
+
+        private void ShowCurrentMatch()
+        {
+            int y = find.CurrentLineY;
+            if (y < 0 || layout == null)
+                return;
+            WebLine line = layout.Lines[find.Matches[find.Current].Line];
+            if (line.Y < scrollY || line.Y + line.Height > scrollY + ViewH)
+            {
+                scrollY = Math.Max(0, line.Y - ViewH / 3);
+                ClampScroll();
+            }
+        }
+
+        private void FindStep(int dir)
+        {
+            if (!findOpen)
+                return;
+            if (find.Layout == null || !ReferenceEquals(find.Layout, layout))
+                RunFind(false);
+            if (find.Step(dir) >= 0)
+                ShowCurrentMatch();
+        }
+
+        /// <summary>The layout changed (resize, images, another page): search again, keeping the current match number.</summary>
+        private void RefreshFind()
+        {
+            int keep = find.Current;
+            find.Search(layout, findText, Measurer, scrollY);
+            if (keep >= 0 && keep < find.Count)
+                find.Current = keep;
+        }
+
+        private bool HandleFindKey(KeyEvent key)
+        {
+            bool shift = (key.Modifiers & ConsoleModifiers.Shift) != 0;
+            switch (key.Key)
+            {
+                case ConsoleKeyEx.Escape:
+                    CloseFind();
+                    return true;
+                case ConsoleKeyEx.Enter:
+                case ConsoleKeyEx.NumEnter:
+                    FindStep(shift ? -1 : 1);
+                    return true;
+                case ConsoleKeyEx.Backspace:
+                    if (findText.Length > 0)
+                    {
+                        findText = findText.Substring(0, findText.Length - 1);
+                        RunFind(true);
+                    }
+                    return true;
+                case ConsoleKeyEx.UpArrow: EnsureLayout(); scrollY -= 40; ClampScroll(); return true;
+                case ConsoleKeyEx.DownArrow: EnsureLayout(); scrollY += 40; ClampScroll(); return true;
+                case ConsoleKeyEx.PageUp: EnsureLayout(); scrollY -= Math.Max(40, ViewH - 40); ClampScroll(); return true;
+                case ConsoleKeyEx.PageDown: EnsureLayout(); scrollY += Math.Max(40, ViewH - 40); ClampScroll(); return true;
+                case ConsoleKeyEx.Tab:
+                    return true;
+            }
+            char c = key.KeyChar;
+            if (c == '\0' || char.IsControl(c))
+                return false;
+            if (findText.Length < WebFind.MaxQueryLength)
+            {
+                findText += c;
+                RunFind(true);
+            }
+            return true;
+        }
+
+        private void DrawFindBar(Canvas canvas)
+        {
+            int y = FindBarY;
+            Color bg = SystemTheme.PanelSurface;
+            canvas.DrawFilledRectangle(bg, ViewX, y, ViewW + ScrollbarWidth, FindBarH);
+            canvas.DrawFilledRectangle(SystemTheme.Border, ViewX, y, ViewW + ScrollbarWidth, 1);
+            ModernFontAtlas.DrawText(canvas, "Find:", ViewX + 8, y + 7, ModernFontSize.Body, SystemTheme.SecondaryText, bg);
+            int fx = ViewX + 56, fw = Math.Max(60, FindPrevX - fx - 90);
+            Color fieldBg = SystemTheme.InputBackground;
+            canvas.DrawFilledRectangle(fieldBg, fx, y + 3, fw, 24);
+            canvas.DrawRectangle(addressFocused ? SystemTheme.Border : SystemTheme.Accent, fx, y + 3, fw, 24);
+            ModernFontAtlas.DrawTextClipped(canvas, findText, fx + 6, y + 7, fw - 14, ModernFontSize.Body, SystemTheme.PrimaryText, fieldBg);
+            if (!addressFocused)
+            {
+                int cw = Math.Min(fw - 10, ModernFontAtlas.MeasureWidth(findText, ModernFontSize.Body));
+                canvas.DrawFilledRectangle(SystemTheme.Accent, fx + 6 + cw, y + 6, 2, 17);
+            }
+            // The summary is cached: it only changes with the search.
+            if (findSummaryKey != find.Current * 100003 + find.Count * 7 + (find.Truncated ? 1 : 0) || findSummaryQuery != findText)
+            {
+                findSummaryKey = find.Current * 100003 + find.Count * 7 + (find.Truncated ? 1 : 0);
+                findSummaryQuery = findText;
+                findSummaryText = find.Summary();
+            }
+            ModernFontAtlas.DrawTextClipped(canvas, findSummaryText, fx + fw + 10, y + 8, FindPrevX - fx - fw - 14, ModernFontSize.Small,
+                find.Count == 0 && findText.Length > 0 ? SystemTheme.Error : SystemTheme.MutedText, bg);
+            UiControls.DrawButton(canvas, FindPrevX, y + 3, 30, 24, "<", null, UiButtonVariant.Secondary, false);
+            UiControls.DrawButton(canvas, FindNextX, y + 3, 30, 24, ">", null, UiButtonVariant.Secondary, false);
+            UiControls.DrawButton(canvas, FindCloseX, y + 3, 30, 24, "x", null, UiButtonVariant.Secondary, false);
+        }
+
+        private int findSummaryKey = int.MinValue;
+        private string findSummaryQuery = string.Empty;
+        private string findSummaryText = string.Empty;
+
+        private static readonly Color FindColor = Color.FromArgb(unchecked((int)0xFFFFE066));
+        private static readonly Color FindCurrentColor = Color.FromArgb(unchecked((int)0xFFFF9632));
+        private static readonly Color FindText = Color.FromArgb(unchecked((int)0xFF000000));
+
+        private void DrawFindMark(Canvas canvas, int matchIndex, int ty, ModernFontSize size, int right)
+        {
+            WebFindMatch m = find.Matches[matchIndex];
+            int x = ViewX + m.X;
+            int w = Math.Min(m.Width, right - x - 2);
+            if (w <= 0)
+                return;
+            Color c = matchIndex == find.Current ? FindCurrentColor : FindColor;
+            canvas.DrawFilledRectangle(c, x, ty, w, ModernFontAtlas.LineHeight(size));
+            ModernFontAtlas.DrawTextClipped(canvas, m.Text, x, ty, w, size, FindText, c);
+        }
+
+        // ---- bookmarks and downloads -------------------------------------------------
+
+        private enum PanelMode { None, Bookmarks, Downloads }
+
+        private const int PanelRowH = 38;
+        private const int PanelHeaderH = 26;
+        private PanelMode panelMode = PanelMode.None;
+        private int panelSel;
+        private int panelTop;
+
+        private WebBookmarks bookmarks;
+        private int bookmarkVersion;
+        private WebPage starPage;
+        private int starVersion = -1;
+        private bool starBookmarked;
+        private int downloadsSeenVersion;
+
+        private static string BookmarksPath
+        {
+            get
+            {
+                string home = global::ZonderqOS.UserProfileManager.CurrentHome;
+                return (home == "/" ? string.Empty : home) + "/.config/zonderq/web-bookmarks.txt";
+            }
+        }
+
+        private void SaveBookmarks()
+        {
+            bookmarkVersion++;
+            if (!bookmarks.Save(BookmarksPath, out string error))
+            {
+                statusText = "Could not save the bookmarks: " + Shorten(error, 60);
+                return;
+            }
+            try
+            {
+                string user = global::ZonderqOS.SecurityContext.CurrentUser;
+                if (!string.IsNullOrEmpty(user))
+                    global::ZonderqOS.PermissionManager.SetPermission(BookmarksPath, user, 600);
+            }
+            catch { }
+        }
+
+        private void ToggleBookmark()
+        {
+            string url = page?.Url?.ToString();
+            if (page == null || page.IsError || !WebBookmarks.IsBookmarkable(url))
+            {
+                statusText = "This page cannot be bookmarked";
+                return;
+            }
+            if (bookmarks.Contains(url))
+            {
+                bookmarks.Remove(url);
+                statusText = "Bookmark removed";
+            }
+            else if (bookmarks.Add(url, page.Title))
+                statusText = "Bookmarked (Ctrl+B lists the bookmarks)";
+            else
+            {
+                statusText = bookmarks.Count >= WebBookmarks.MaxEntries ? "The bookmark list is full (200)" : "This page cannot be bookmarked";
+                return;
+            }
+            SaveBookmarks();
+        }
+
+        private void TogglePanel(PanelMode mode)
+        {
+            if (panelMode == mode)
+            {
+                panelMode = PanelMode.None;
+                return;
+            }
+            panelMode = mode;
+            panelSel = 0;
+            panelTop = 0;
+        }
+
+        private int PanelCount => panelMode == PanelMode.Bookmarks ? bookmarks.Count : panelMode == PanelMode.Downloads ? WebDownloadManager.Count : 0;
+        private int PanelW => Math.Max(200, Math.Min(480, ViewW - 16));
+        private int PanelX => ViewX + ViewW - PanelW;
+        private int PanelVisibleRows => Math.Max(1, Math.Min(8, (ViewH - PanelHeaderH - 8) / PanelRowH));
+        private int PanelH => PanelHeaderH + Math.Max(1, Math.Min(PanelCount, PanelVisibleRows)) * PanelRowH + 4;
+
+        private void ClampPanel()
+        {
+            int n = PanelCount;
+            if (panelSel >= n) panelSel = n - 1;
+            if (panelSel < 0) panelSel = 0;
+            int vis = PanelVisibleRows;
+            if (panelSel < panelTop) panelTop = panelSel;
+            if (panelSel >= panelTop + vis) panelTop = panelSel - vis + 1;
+            if (panelTop < 0) panelTop = 0;
+        }
+
+        private bool HandlePanelKey(KeyEvent key)
+        {
+            switch (key.Key)
+            {
+                case ConsoleKeyEx.Escape: panelMode = PanelMode.None; return true;
+                case ConsoleKeyEx.UpArrow: panelSel--; ClampPanel(); return true;
+                case ConsoleKeyEx.DownArrow: panelSel++; ClampPanel(); return true;
+                case ConsoleKeyEx.PageUp: panelSel -= PanelVisibleRows; ClampPanel(); return true;
+                case ConsoleKeyEx.PageDown: panelSel += PanelVisibleRows; ClampPanel(); return true;
+                case ConsoleKeyEx.Home: panelSel = 0; ClampPanel(); return true;
+                case ConsoleKeyEx.End: panelSel = PanelCount - 1; ClampPanel(); return true;
+                case ConsoleKeyEx.Enter:
+                case ConsoleKeyEx.NumEnter: ActivatePanelRow(panelSel); return true;
+                case ConsoleKeyEx.Delete: RemovePanelRow(panelSel); return true;
+            }
+            return false;
+        }
+
+        private void ActivatePanelRow(int row)
+        {
+            if (row < 0 || row >= PanelCount)
+                return;
+            if (panelMode == PanelMode.Bookmarks)
+            {
+                string url = bookmarks[row].Url;
+                panelMode = PanelMode.None;
+                Navigate(WebUrl.FromUserInput(url), true, 0);
+            }
+            else
+            {
+                WebDownload d = WebDownloadManager.At(row);
+                if (d != null)
+                    statusText = d.State == WebDownloadState.Done ? "Saved in " + d.Path : d.Text();
+            }
+        }
+
+        private void RemovePanelRow(int row)
+        {
+            if (row < 0 || row >= PanelCount)
+                return;
+            if (panelMode == PanelMode.Bookmarks)
+            {
+                bookmarks.RemoveAt(row);
+                SaveBookmarks();
+                statusText = "Bookmark removed";
+            }
+            else
+            {
+                WebDownload d = WebDownloadManager.At(row);
+                if (d == null)
+                    return;
+                if (d.IsActive)
+                {
+                    WebDownloadManager.Cancel(d);
+                    statusText = "Download cancelled: " + d.FileName;
+                }
+                else
+                    WebDownloadManager.Remove(d);
+            }
+            ClampPanel();
+        }
+
+        private void StartOffer(WebDownloadOffer o)
+        {
+            if (o == null)
+                return;
+            string error;
+            WebDownload d = o.Data != null
+                ? WebDownloadManager.StartBytes(o.Url, o.ContentType, o.Data, out error)
+                : WebDownloadManager.StartUrl(o.Url, out error);
+            if (d == null)
+            {
+                statusText = "Download not started: " + Shorten(error, 80);
+                return;
+            }
+            statusText = "Downloading " + d.FileName + " to " + WebDownloadManager.DownloadsDirectory;
+            panelMode = PanelMode.Downloads;
+            panelSel = Math.Max(0, WebDownloadManager.Count - 1);
+            ClampPanel();
+        }
+
+        private void SaveLink(int linkIndex)
+        {
+            if (layout == null || linkIndex < 0 || linkIndex >= layout.Links.Count)
+                return;
+            WebUrl target = layout.Links[linkIndex].Target;
+            if (target == null || target.IsAbout)
+            {
+                statusText = "This link cannot be saved";
+                return;
+            }
+            StartOffer(new WebDownloadOffer { Url = target, Data = null, ContentType = null });
+        }
+
+        /// <summary>UI thread: a download finished or failed since the last look.</summary>
+        private void PollDownloads()
+        {
+            int v = WebDownloadManager.Version;
+            if (v == downloadsSeenVersion)
+                return;
+            downloadsSeenVersion = v;
+            WebDownloadManager.ApplyPermissions();
+            for (int i = 0; i < WebDownloadManager.Count; i++)
+            {
+                WebDownload d = WebDownloadManager.At(i);
+                if (d == null || d.IsActive || d.Announced)
+                    continue;
+                d.Announced = true;
+                statusText = d.State == WebDownloadState.Done ? "Saved: " + d.Path
+                           : d.State == WebDownloadState.Cancelled ? "Download cancelled: " + d.FileName
+                           : "Download failed: " + d.FileName + " (" + Shorten(d.Error, 60) + ")";
+            }
+            if (starVersion != bookmarkVersion || !ReferenceEquals(starPage, page))
+                RefreshStar();
+        }
+
+        private void RefreshStar()
+        {
+            starPage = page;
+            starVersion = bookmarkVersion;
+            starBookmarked = page?.Url != null && bookmarks.Contains(page.Url.ToString());
+        }
+
+        private void DrawTabs(Canvas canvas)
+        {
+            int y = ContentY + 3;
+            int h = TabStripH - 4;
+            int w = TabW - 2;
+            for (int i = 0; i < tabs.Count; i++)
+            {
+                WebTab t = tabs[i];
+                bool active = i == tabs.ActiveIndex;
+                int x = TabX(i);
+                Color bg = active ? SystemTheme.AccentSoft : SystemTheme.PanelSurface;
+                canvas.DrawFilledRectangle(bg, x, y, w, h);
+                canvas.DrawRectangle(active ? SystemTheme.Accent : SystemTheme.Border, x, y, w, h);
+                int tx = x + 8;
+                if (t.Loading)
+                {
+                    canvas.DrawFilledRectangle(SystemTheme.Accent, x + 6, y + 9, 5, 5);
+                    tx += 9;
+                }
+                ModernFontAtlas.DrawTextClipped(canvas, t.Title, tx, y + 5, w - (tx - x) - 18, ModernFontSize.Small,
+                    active ? SystemTheme.PrimaryText : SystemTheme.SecondaryText, bg);
+                ModernFontAtlas.DrawText(canvas, "x", x + w - 13, y + 5, ModernFontSize.Small, SystemTheme.MutedText, bg);
+            }
+            if (tabs.Count < WebTabSet.MaxTabs)
+            {
+                int nx = NewTabX;
+                canvas.DrawFilledRectangle(SystemTheme.PanelSurface, nx, y, 24, h);
+                canvas.DrawRectangle(SystemTheme.Border, nx, y, 24, h);
+                ModernFontAtlas.DrawText(canvas, "+", nx + 8, y + 4, ModernFontSize.Body, SystemTheme.SecondaryText, SystemTheme.PanelSurface);
+            }
+        }
+
+        private void DrawPanel(Canvas canvas)
+        {
+            int n = PanelCount;
+            int x = PanelX, y = ViewY, w = PanelW, h = PanelH;
+            Color bg = SystemTheme.PanelSurface;
+            canvas.DrawFilledRectangle(bg, x, y, w, h);
+            canvas.DrawRectangle(SystemTheme.Accent, x, y, w, h);
+            ModernFontAtlas.DrawTextClipped(canvas,
+                panelMode == PanelMode.Bookmarks ? "Bookmarks    Enter: open  Del: remove  Esc: close" : "Downloads    Del: cancel or remove  Esc: close",
+                x + 8, y + 6, w - 16, ModernFontSize.Small, SystemTheme.MutedText, bg);
+            if (n == 0)
+            {
+                ModernFontAtlas.DrawTextClipped(canvas,
+                    panelMode == PanelMode.Bookmarks ? "No bookmarks yet. Ctrl+D bookmarks the page." : "No downloads yet. Right-click a link to save it.",
+                    x + 8, y + PanelHeaderH + 10, w - 16, ModernFontSize.Body, SystemTheme.SecondaryText, bg);
+                return;
+            }
+            int vis = PanelVisibleRows;
+            for (int r = 0; r < vis; r++)
+            {
+                int i = panelTop + r;
+                if (i >= n)
+                    break;
+                int ry = y + PanelHeaderH + r * PanelRowH;
+                bool sel = i == panelSel;
+                Color rowBg = sel ? SystemTheme.AccentSoft : bg;
+                canvas.DrawFilledRectangle(rowBg, x + 2, ry, w - 4, PanelRowH - 2);
+                string line1, line2;
+                if (panelMode == PanelMode.Bookmarks)
+                {
+                    WebBookmark b = bookmarks[i];
+                    line1 = b.Title;
+                    line2 = b.Url;
+                }
+                else
+                {
+                    WebDownload d = WebDownloadManager.At(i);
+                    if (d == null)
+                        break;
+                    line1 = d.FileName;
+                    line2 = d.Text();
+                }
+                ModernFontAtlas.DrawTextClipped(canvas, line1, x + 8, ry + 3, w - 40, ModernFontSize.Body, SystemTheme.PrimaryText, rowBg);
+                ModernFontAtlas.DrawTextClipped(canvas, line2, x + 8, ry + 20, w - 40, ModernFontSize.Small, SystemTheme.MutedText, rowBg);
+                ModernFontAtlas.DrawText(canvas, "x", x + w - 22, ry + 10, ModernFontSize.Body, SystemTheme.SecondaryText, rowBg);
+            }
+        }
+
         // ---- geometry ----------------------------------------------------------
 
         private int ContentX => Window.X + 8;
@@ -566,24 +1178,27 @@ namespace ZonderqOS.GUI.Apps
         private int ContentH => Math.Max(1, Window.Height - 46);
 
         private int ViewX => ContentX;
-        private int ViewY => ContentY + ToolbarHeight;
+        private int ViewY => ContentY + TabStripH + ToolbarHeight;
         private int ViewW => Math.Max(60, ContentW - ScrollbarWidth);
-        private int ViewH => Math.Max(20, ContentH - ToolbarHeight - StatusHeight);
+        private int ViewH => Math.Max(20, ContentH - TabStripH - ToolbarHeight - StatusHeight - (findOpen ? FindBarH : 0));
+        private int ToolbarY => ContentY + TabStripH;
+        private int StatusY => ViewY + ViewH + (findOpen ? FindBarH : 0);
 
         private int AddressX => ContentX + 4 + (ButtonW + 4) * 4;
-        private int AddressW => Math.Max(80, ContentW - (AddressX - ContentX) - 54);
+        private int AddressW => Math.Max(80, ContentW - (AddressX - ContentX) - 54 - 3 * (ButtonW + 4));
         private int GoX => AddressX + AddressW + 6;
+        private int ExtraX(int k) => GoX + 48 + k * (ButtonW + 4);
 
         private void EnsureLayout()
         {
             if (page == null)
                 return;
             layout = page.GetLayout(ViewW, Measurer, !readerView);
+            if (findOpen && !ReferenceEquals(find.Layout, layout))
+                RefreshFind();
         }
 
         // F7: the reader view ignores the page's style sheets (the browser's dark theme).
-        private bool readerView;
-
         private void ToggleReaderView()
         {
             readerView = !readerView;
@@ -617,6 +1232,27 @@ namespace ZonderqOS.GUI.Apps
                 if (key.Key == ConsoleKeyEx.Escape) { AnswerResend(false); return; }
             }
 
+            if (ctrl && !alt)
+            {
+                switch (key.Key)
+                {
+                    case ConsoleKeyEx.T: NewTab(); return;
+                    case ConsoleKeyEx.W: CloseTab(tabs.ActiveIndex); return;
+                    case ConsoleKeyEx.Tab: SwitchTab(shift ? -1 : 1); return;
+                    case ConsoleKeyEx.PageDown: SwitchTab(1); return;
+                    case ConsoleKeyEx.PageUp: SwitchTab(-1); return;
+                    case ConsoleKeyEx.F: OpenFind(); return;
+                    case ConsoleKeyEx.D: ToggleBookmark(); return;
+                    case ConsoleKeyEx.B: TogglePanel(PanelMode.Bookmarks); return;
+                    case ConsoleKeyEx.J: TogglePanel(PanelMode.Downloads); return;
+                }
+            }
+            if (key.Key == ConsoleKeyEx.F3 && findOpen)
+            {
+                FindStep(shift ? -1 : 1);
+                return;
+            }
+
             if ((ctrl && key.Key == ConsoleKeyEx.L) || key.Key == ConsoleKeyEx.F6)
             {
                 FocusAddress();
@@ -635,6 +1271,10 @@ namespace ZonderqOS.GUI.Apps
             if (alt && key.Key == ConsoleKeyEx.LeftArrow) { GoHistory(-1); return; }
             if (alt && key.Key == ConsoleKeyEx.RightArrow) { GoHistory(1); return; }
 
+            if (panelMode != PanelMode.None && !addressFocused && HandlePanelKey(key))
+                return;
+            if (findOpen && !addressFocused && HandleFindKey(key))
+                return;
             if (addressFocused)
             {
                 HandleAddressKey(key);
@@ -915,6 +1555,55 @@ namespace ZonderqOS.GUI.Apps
                 return;
             }
 
+            // Bookmarks / downloads list (drawn over the page)
+            if (panelMode != PanelMode.None && press)
+            {
+                if (mouseX >= PanelX && mouseX < PanelX + PanelW && mouseY >= ViewY && mouseY < ViewY + PanelH)
+                {
+                    HandlePanelClick(mouseX, mouseY);
+                    return;
+                }
+                if (mouseY >= ViewY && mouseY < StatusY)
+                {
+                    panelMode = PanelMode.None;
+                    return;
+                }
+            }
+            if (panelMode != PanelMode.None && mouseX >= PanelX && mouseX < PanelX + PanelW && mouseY >= ViewY + PanelHeaderH && mouseY < ViewY + PanelH)
+            {
+                int row = panelTop + (mouseY - ViewY - PanelHeaderH) / PanelRowH;
+                if (row < PanelCount) panelSel = row;
+                return;
+            }
+
+            // Find bar
+            if (findOpen && press && mouseY >= FindBarY && mouseY < FindBarY + FindBarH)
+            {
+                if (mouseX >= FindCloseX) CloseFind();
+                else if (mouseX >= FindNextX) FindStep(1);
+                else if (mouseX >= FindPrevX) FindStep(-1);
+                else addressFocused = false;
+                return;
+            }
+
+            // Tab strip
+            if (press && mouseY >= ContentY + 2 && mouseY < ContentY + TabStripH - 1)
+            {
+                for (int i = 0; i < tabs.Count; i++)
+                {
+                    int tx = TabX(i);
+                    if (mouseX >= tx && mouseX < tx + TabW - 2)
+                    {
+                        if (mouseX >= tx + TabW - 2 - 18) CloseTab(i);
+                        else ActivateTab(i);
+                        return;
+                    }
+                }
+                if (tabs.Count < WebTabSet.MaxTabs && mouseX >= NewTabX && mouseX < NewTabX + 24)
+                    NewTab();
+                return;
+            }
+
             // "Send the form again?" bar
             if (resendPending && press && mouseY >= ViewY && mouseY < ViewY + ResendBarH)
             {
@@ -925,7 +1614,7 @@ namespace ZonderqOS.GUI.Apps
 
             // Toolbar
             hoverButton = -1;
-            int barY = ContentY + 5;
+            int barY = ToolbarY + 5;
             if (mouseY >= barY && mouseY < barY + 28)
             {
                 for (int b = 0; b < 4; b++)
@@ -934,6 +1623,8 @@ namespace ZonderqOS.GUI.Apps
                     if (mouseX >= bx && mouseX < bx + ButtonW) hoverButton = b;
                 }
                 if (mouseX >= GoX && mouseX < GoX + 44) hoverButton = 4;
+                for (int k = 0; k < 3; k++)
+                    if (mouseX >= ExtraX(k) && mouseX < ExtraX(k) + ButtonW) hoverButton = 5 + k;
             }
 
             if (press)
@@ -950,6 +1641,9 @@ namespace ZonderqOS.GUI.Apps
                             addressFocused = false;
                             Navigate(WebUrl.FromUserInput(addressText), true, 0);
                             break;
+                        case 5: ToggleBookmark(); break;
+                        case 6: TogglePanel(PanelMode.Bookmarks); break;
+                        case 7: TogglePanel(PanelMode.Downloads); break;
                     }
                     return;
                 }
@@ -996,6 +1690,11 @@ namespace ZonderqOS.GUI.Apps
                 int px = mouseX - ViewX, py = mouseY - ViewY + scrollY;
                 hoverControl = layout.ControlAt(px, py);
                 hoverLink = hoverControl >= 0 ? -1 : layout.LinkAt(px, py);
+                if (rightClicked && !rightWasClicked && hoverLink >= 0)
+                {
+                    SaveLink(hoverLink);   // right-click a link: save the file it points to
+                    return;
+                }
                 if (press)
                 {
                     if (hoverControl >= 0)
@@ -1010,6 +1709,20 @@ namespace ZonderqOS.GUI.Apps
                     }
                 }
             }
+        }
+
+        private void HandlePanelClick(int mouseX, int mouseY)
+        {
+            if (mouseY < ViewY + PanelHeaderH)
+                return;
+            int row = panelTop + (mouseY - ViewY - PanelHeaderH) / PanelRowH;
+            if (row < 0 || row >= PanelCount)
+                return;
+            panelSel = row;
+            if (mouseX >= PanelX + PanelW - 34)
+                RemovePanelRow(row);
+            else
+                ActivatePanelRow(row);
         }
 
         private void GetThumb(out int thumbY, out int thumbH)
@@ -1037,18 +1750,23 @@ namespace ZonderqOS.GUI.Apps
             Color surface = SystemTheme.WindowBackground;
             canvas.DrawFilledRectangle(surface, ContentX, ContentY, ContentW, ContentH);
 
+            DrawTabs(canvas);
             DrawToolbar(canvas);
             DrawPage(canvas);
             if (resendPending)
                 DrawResendBar(canvas);
             DrawScrollbar(canvas);
+            if (findOpen)
+                DrawFindBar(canvas);
+            if (panelMode != PanelMode.None)
+                DrawPanel(canvas);
             DrawStatus(canvas);
         }
 
         private void DrawToolbar(Canvas canvas)
         {
-            UiComponents.DrawToolbarStrip(canvas, ContentX + 2, ContentY + 2, ContentW - 4, ToolbarHeight - 4);
-            int y = ContentY + 5;
+            UiComponents.DrawToolbarStrip(canvas, ContentX + 2, ToolbarY + 2, ContentW - 4, ToolbarHeight - 4);
+            int y = ToolbarY + 5;
             bool canBack = history.CanGoBack;
             bool canFwd = history.CanGoForward;
             DrawToolButton(canvas, 0, "<", canBack, y);
@@ -1099,6 +1817,9 @@ namespace ZonderqOS.GUI.Apps
             }
 
             UiControls.DrawButton(canvas, GoX, y, 44, 28, "Go", null, UiButtonVariant.Primary, hoverButton == 4);
+            UiControls.DrawButton(canvas, ExtraX(0), y, ButtonW, 28, "*", null, starBookmarked ? UiButtonVariant.Primary : UiButtonVariant.Secondary, hoverButton == 5);
+            UiControls.DrawButton(canvas, ExtraX(1), y, ButtonW, 28, "Bk", null, panelMode == PanelMode.Bookmarks ? UiButtonVariant.Primary : UiButtonVariant.Secondary, hoverButton == 6);
+            UiControls.DrawButton(canvas, ExtraX(2), y, ButtonW, 28, "Dl", null, panelMode == PanelMode.Downloads ? UiButtonVariant.Primary : UiButtonVariant.Secondary, hoverButton == 7);
         }
 
         private void DrawToolButton(Canvas canvas, int index, string label, bool enabled, int y)
@@ -1150,6 +1871,8 @@ namespace ZonderqOS.GUI.Apps
             }
 
             int first = layout.FirstLineAtOrBelow(top);
+            bool marks = findOpen && find.Count > 0 && ReferenceEquals(find.Layout, layout);
+            int mi = marks ? find.FirstAtOrAfterLine(first) : 0;
             for (int i = first; i < layout.Lines.Count; i++)
             {
                 WebLine line = layout.Lines[i];
@@ -1174,6 +1897,10 @@ namespace ZonderqOS.GUI.Apps
                     continue;
                 }
 
+                if (marks)
+                    while (mi < find.Count && find.Matches[mi].Line < i)
+                        mi++;
+                int mj = mi;
                 for (int r = 0; r < line.Runs.Count; r++)
                 {
                     WebRun run = line.Runs[r];
@@ -1212,6 +1939,16 @@ namespace ZonderqOS.GUI.Apps
                         int uw = Math.Min(run.Width, maxW);
                         if (uw > 0)
                             canvas.DrawFilledRectangle(fg, sx, ty + ModernFontAtlas.LineHeight(size) - 1, uw, 1);
+                    }
+                    if (marks)
+                    {
+                        while (mj < find.Count && find.Matches[mj].Line == i && find.Matches[mj].Run < r)
+                            mj++;
+                        while (mj < find.Count && find.Matches[mj].Line == i && find.Matches[mj].Run == r)
+                        {
+                            DrawFindMark(canvas, mj, ty, size, right);
+                            mj++;
+                        }
                     }
                 }
             }
@@ -1379,7 +2116,7 @@ namespace ZonderqOS.GUI.Apps
 
         private void DrawStatus(Canvas canvas)
         {
-            int y = ViewY + ViewH;
+            int y = StatusY;
             Color bg = SystemTheme.PanelSurface;
             canvas.DrawFilledRectangle(bg, ContentX, y, ContentW, StatusHeight);
 
