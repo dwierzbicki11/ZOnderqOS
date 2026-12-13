@@ -50,6 +50,7 @@ namespace ZonderqOS
                     BootSplash.Start();
                     BootSplash.Advance(8, "CHECKING MEMORY AND DISKS");
                 }
+                ZonderqOS.Platform.PlatformStorageInitializer.Initialize();
                 if (!Disk.Initialize())
                     throw new InvalidOperationException(
                         "No approved ZONDERQDATA volume: refusing normal boot before any filesystem/user writes.");

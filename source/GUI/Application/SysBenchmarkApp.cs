@@ -984,11 +984,19 @@ namespace ZonderqOS.GUI.Apps
 
             SmallTextRenderer.Draw(canvas, "CENTRAL PROCESSING UNIT (CPU):", sx, sy, GoldColor);
             sy += lineH;
+#if ZONDERQ_ARCH_ARM64
+            string brand = hardware != null ? hardware.CpuBrand : "ARM64 processor";
+            SmallTextRenderer.Draw(canvas, "  Model:        " + brand, sx, sy, TextColor);
+            sy += lineH;
+            string vendor = hardware != null ? hardware.CpuVendor : "ARM";
+            string arch = hardware != null ? hardware.Architecture : "ARM64";
+#else
             string brand = hardware != null ? hardware.CpuBrand : "x86_64 processor";
             SmallTextRenderer.Draw(canvas, "  Model:        " + brand, sx, sy, TextColor);
             sy += lineH;
             string vendor = hardware != null ? hardware.CpuVendor : "GenuineIntel / AuthenticAMD";
             string arch = hardware != null ? hardware.Architecture : "x86_64";
+#endif
             SmallTextRenderer.Draw(canvas, "  Manufacturer:  " + vendor + " (" + arch + ")", sx, sy, TextColor);
             sy += lineH;
             int cores = hardware != null ? hardware.PhysicalCores : 1;

@@ -632,6 +632,8 @@ namespace ZonderqOS.Storage
                     interfaceType = "VirtIO Block";
                 else if (lower.StartsWith("ata") || lower.StartsWith("ide"))
                     interfaceType = "ATA / IDE";
+                else if (lower.StartsWith("mmc") || lower.StartsWith("sdhci") || lower.Contains("emmc2"))
+                    interfaceType = "SD / microSD (SDHCI)";
             }
 
             if (model == "Unknown" && !string.IsNullOrWhiteSpace(rawName))

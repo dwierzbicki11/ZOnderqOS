@@ -211,8 +211,13 @@ namespace ZonderqOS.GUI.Apps
 
             ModernFontAtlas.DrawTextClipped(canvas, "ZONDERQOS 1.0 ALPHA - TEST RELEASE", x + 68, y + 10,
                 Math.Max(60, w - 184), ModernFontSize.Body, AccentColor, Panel);
+#if ZONDERQ_ARCH_ARM64
+            ModernFontAtlas.DrawTextClipped(canvas, "Independent ARM64 (AArch64) operating system based on Cosmos Native Core.", x + 68, y + 30,
+                Math.Max(60, w - 184), ModernFontSize.Small, TextColor, Panel);
+#else
             ModernFontAtlas.DrawTextClipped(canvas, "Independent x86_64 operating system based on Cosmos Native Core.", x + 68, y + 30,
                 Math.Max(60, w - 184), ModernFontSize.Small, TextColor, Panel);
+#endif
             ModernFontAtlas.DrawTextClipped(canvas, "44 desktop applications, persistent FAT32 storage and OTA updates.", x + 68, y + 48,
                 Math.Max(60, w - 184), ModernFontSize.Small, MutedColor, Panel);
 
@@ -376,11 +381,19 @@ namespace ZonderqOS.GUI.Apps
             int itemY = y + 42;
             int stride = 28;
 
+#if ZONDERQ_ARCH_ARM64
+            DrawSpecRow(canvas, x + 16, itemY, "Kernel:", "Cosmos Kernel " + ZonderqOS.SystemCore.KernelBuildInfo.CosmosSdkVersion + " ARM64 Native Core (single vCPU)");
+            itemY += stride;
+            DrawSpecRow(canvas, x + 16, itemY, "Architecture:", "Native AOT ARM64 (AArch64), NativeAOT compiler, no interpreter");
+            itemY += stride;
+            DrawSpecRow(canvas, x + 16, itemY, "Desktop Environment:", "ZOnderqOS Gen 3 Desktop, UEFI GOP / VideoCore / ramfb 32bpp");
+#else
             DrawSpecRow(canvas, x + 16, itemY, "Kernel:", "Cosmos Kernel " + ZonderqOS.SystemCore.KernelBuildInfo.CosmosSdkVersion + " x64 Native Core (single vCPU)");
             itemY += stride;
             DrawSpecRow(canvas, x + 16, itemY, "Architecture:", "Native AOT x86_64, IL2CPU compiler, no interpreter");
             itemY += stride;
             DrawSpecRow(canvas, x + 16, itemY, "Desktop Environment:", "ZOnderqOS Gen 3 Desktop, VESA/GOP 1366x768 / 32bpp");
+#endif
             itemY += stride;
             DrawSpecRow(canvas, x + 16, itemY, "File System:", "Dedicated FAT32 ZONDERQDATA partition (root '/'), fail-closed");
             itemY += stride;

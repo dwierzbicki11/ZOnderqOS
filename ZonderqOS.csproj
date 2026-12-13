@@ -88,6 +88,7 @@
        architecture-specific backend remains in Compile items for each build. -->
   <ItemGroup Condition="'$(CosmosArch)' == 'arm64'">
     <Compile Remove="source/Platform/X64/**/*.cs" />
+    <AsmFiles Include="source/Platform/Arm64/Native/*.s" />
   </ItemGroup>
 
   <ItemGroup Condition="'$(CosmosArch)' != 'arm64'">
@@ -124,6 +125,10 @@
     </EmbeddedResource>
     <EmbeddedResource Include="Bootloader/Assets/*">
       <LogicalName>Bootloader.%(Filename)%(Extension)</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="$(NuGetPackageRoot)cosmos.build.common/3.0.100/tools/Limine/BOOTAA64.EFI"
+                      Condition="'$(CosmosArch)' == 'arm64' and Exists('$(NuGetPackageRoot)cosmos.build.common/3.0.100/tools/Limine/BOOTAA64.EFI')">
+      <LogicalName>Bootloader.BOOTAA64.EFI</LogicalName>
     </EmbeddedResource>
   </ItemGroup>
 
@@ -231,27 +236,31 @@
     <Exec Command="dotnet run --project &quot;$(MSBuildProjectDirectory)/tools/rpi4-serial-patch/Rpi4SerialPatch.csproj&quot; -c Release -- &quot;$(ZonderqRpi4CoreRef)&quot; &quot;$(ZonderqRpi4UartOut)ZonderqOS.Rpi4Uart.dll&quot; $(_ZqRpi4TraceArg)" StandardOutputImportance="high" />
   </Target>
 
-  <!-- Raspberry Pi 4 diagnostic builds only: assemble an instrumented COPY of
-       the Cosmos ARM64 CPU/ sources (exception vectors print one character to
-       the Pi 4 UART on entry). The package itself is not modified. -->
-  <Target Name="ZonderqRpi4InstrumentVectors" BeforeTargets="FindAsmSourceFiles"
-          Condition="'$(ZonderqRpi4Serial)' == 'true'">
+  <!-- ARM64 builds: assemble a patched COPY of the Cosmos ARM64 CPU/ sources
+       inside obj/ (the NuGet package itself is never modified).
+       - All ARM64 builds apply the EL1t -> EL1h (SP_EL1) stack fix.
+       - ZonderqRpi4Serial=true additionally adds the RPi4 PL011/ACT-LED sync
+         exception dump, _zonderq_rpi4_write_mair, and optional trace probes. -->
+  <Target Name="ZonderqArm64PrepareVectors" BeforeTargets="FindAsmSourceFiles"
+          Condition="'$(CosmosArch)' == 'arm64'">
     <ItemGroup>
-      <_ZqRpi4CpuAsmDir Include="@(AsmSearchPath)" Condition="$([System.String]::Copy('%(FullPath)').TrimEnd('/').EndsWith('/CPU'))" />
+      <_ZqArm64CpuAsmDir Include="@(AsmSearchPath)" Condition="$([System.String]::Copy('%(FullPath)').TrimEnd('/').EndsWith('/CPU'))" />
     </ItemGroup>
-    <Error Condition="'@(_ZqRpi4CpuAsmDir)' == ''" Text="Cosmos ARM64 CPU/ assembly directory not found in AsmSearchPath." />
+    <Error Condition="'@(_ZqArm64CpuAsmDir)' == ''" Text="Cosmos ARM64 CPU/ assembly directory not found in AsmSearchPath." />
     <PropertyGroup>
-      <_ZqRpi4CpuSrc>%(_ZqRpi4CpuAsmDir.FullPath)</_ZqRpi4CpuSrc>
-      <_ZqRpi4CpuDst>$([System.IO.Path]::GetFullPath('$(IntermediateOutputPath)rpi4asm/CPU/'))</_ZqRpi4CpuDst>
+      <_ZqArm64CpuSrc>%(_ZqArm64CpuAsmDir.FullPath)</_ZqArm64CpuSrc>
+      <_ZqArm64CpuDst>$([System.IO.Path]::GetFullPath('$(IntermediateOutputPath)arm64asm/CPU/'))</_ZqArm64CpuDst>
+      <_ZqArm64VectorMode Condition="'$(ZonderqRpi4Serial)' == 'true'">rpi4</_ZqArm64VectorMode>
+      <_ZqArm64VectorMode Condition="'$(ZonderqRpi4Serial)' != 'true'">generic</_ZqArm64VectorMode>
     </PropertyGroup>
     <ItemGroup>
-      <_ZqRpi4CpuFiles Include="$(_ZqRpi4CpuSrc)/*.s" />
+      <_ZqArm64CpuFiles Include="$(_ZqArm64CpuSrc)/*.s" />
     </ItemGroup>
-    <Copy SourceFiles="@(_ZqRpi4CpuFiles)" DestinationFolder="$(_ZqRpi4CpuDst)" />
-    <Exec Command="python3 &quot;$(MSBuildProjectDirectory)/tools/rpi4-serial-patch/patch-vectors.py&quot; &quot;$(_ZqRpi4CpuDst)Interrupts.s&quot; $(_ZqRpi4TraceArg)" StandardOutputImportance="high" />
+    <Copy SourceFiles="@(_ZqArm64CpuFiles)" DestinationFolder="$(_ZqArm64CpuDst)" />
+    <Exec Command="python3 &quot;$(MSBuildProjectDirectory)/tools/rpi4-serial-patch/patch-vectors.py&quot; $(_ZqArm64VectorMode) &quot;$(_ZqArm64CpuDst)Interrupts.s&quot; $(_ZqRpi4TraceArg)" StandardOutputImportance="high" />
     <ItemGroup>
-      <AsmSearchPath Remove="@(_ZqRpi4CpuAsmDir)" />
-      <AsmSearchPath Include="$(_ZqRpi4CpuDst)" />
+      <AsmSearchPath Remove="@(_ZqArm64CpuAsmDir)" />
+      <AsmSearchPath Include="$(_ZqArm64CpuDst)" />
     </ItemGroup>
   </Target>
 

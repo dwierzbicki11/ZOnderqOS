@@ -67,17 +67,20 @@ namespace ZonderqOS
                 Console.WriteLine(allowContinue
                     ? "[R] Reboot   [S] Shutdown   [C] Continue at your own risk"
                     : "[R] Reboot   [S] Shutdown");
+                ZonderqOS.Platform.PlatformFramebufferHooks.Flush();
 
                 while (true)
                 {
                     ConsoleKey key = Console.ReadKey(true).Key;
                     if (key == ConsoleKey.R)
                     {
-                        Cosmos.Kernel.System.Power.Reboot();
+                        SystemLogger.Log(SystemLogLevel.Warning, "PANIC", "Reboot requested from panic screen.");
+                        ZonderqOS.Platform.PlatformPower.Reboot();
                     }
                     else if (key == ConsoleKey.S)
                     {
-                        Cosmos.Kernel.System.Power.Shutdown();
+                        SystemLogger.Log(SystemLogLevel.Warning, "PANIC", "Shutdown requested from panic screen.");
+                        ZonderqOS.Platform.PlatformPower.ShutdownOrHalt();
                     }
                     else if (allowContinue && key == ConsoleKey.C)
                     {
@@ -97,9 +100,9 @@ namespace ZonderqOS
                     {
                         ConsoleKey key = Console.ReadKey(true).Key;
                         if (key == ConsoleKey.R)
-                            Cosmos.Kernel.System.Power.Reboot();
+                            ZonderqOS.Platform.PlatformPower.Reboot();
                         else if (key == ConsoleKey.S)
-                            Cosmos.Kernel.System.Power.Shutdown();
+                            ZonderqOS.Platform.PlatformPower.ShutdownOrHalt();
                     }
                 }
                 catch
