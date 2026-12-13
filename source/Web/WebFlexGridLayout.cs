@@ -23,6 +23,7 @@ namespace ZonderqOS.Web
         private HtmlNode _flexItem;                // the item being laid out: the container fixed its width
         private int _itemPadL, _itemPadR;
         private WebBox _itemBox;                   // the background box the item itself created
+        private HtmlNode _shrinkNode;              // an inline-flex/inline-grid container laid out at its content width
         private HtmlNode _preNode;                 // an element whose style was computed already
         private CssComputed _preCs;
         private int _measureBudget = 120000;       // node visits left for measuring (per page layout)
@@ -46,6 +47,35 @@ namespace ZonderqOS.Web
             // Grid cell
             public int Col, Row, ColSpan = 1, RowSpan = 1;
             public int Extra;
+        }
+
+        private static bool InlineSibling(HtmlNode c)
+        {
+            if (c.IsText) return !string.IsNullOrWhiteSpace(c.Text);
+            switch (c.Tag)
+            {
+                case "a": case "span": case "img": case "b": case "i": case "em": case "strong": case "button": case "input":
+                case "svg": case "label": case "small": case "code": case "select": case "sup": case "sub": case "u": case "br":
+                    return true;
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// An inline-flex/inline-grid element that stands alone on its line is laid out as a container
+        /// as wide as its content; next to other inline content it keeps flowing inline (as before).
+        /// </summary>
+        private bool CanShrinkContainer(HtmlNode n, CssComputed cs)
+        {
+            if ((!cs.Flex && !cs.Grid) || _cell > 0 || _pre > 0 || _css == null || _flexDepth >= MaxFlexDepth || IsTablePart(n.Tag) ||
+                n.Children == null || n.Children.Count > MaxFlexItems || n.Parent == null || n.Parent.Children == null)
+                return false;
+            if (_line != null && _line.Runs.Count > 0 && !OnlyMarkers())
+                return false;
+            foreach (HtmlNode c in n.Parent.Children)
+                if (!ReferenceEquals(c, n) && InlineSibling(c))
+                    return false;
+            return true;
         }
 
         /// <summary>True when the element is laid out as a flex or grid container (and does it).</summary>
@@ -74,6 +104,12 @@ namespace ZonderqOS.Web
             if (IsListTag(n.Tag) && !cs.ListNone) l += ListIndent;
             if (r - l < MinContainerWidth)
                 return false;
+            if (ReferenceEquals(n, _shrinkNode) && cs.Width <= 0)
+            {
+                _shrinkNode = null;
+                int content = MeasureContent(n, cs, 0) + 2;
+                r = Math.Max(l + MinContainerWidth, Math.Min(r, l + content + fx.PadR));
+            }
 
             var items = new List<FlexItem>(n.Children.Count);
             List<HtmlNode> abs = null;
@@ -464,7 +500,7 @@ namespace ZonderqOS.Web
             int w;
             switch (c.Tag)
             {
-                case "img":
+                case "img": case "svg":
                     return ImageWidthEstimate(c, cfx, ccs) + pad;
                 case "input": case "button": case "select": case "textarea":
                     return ControlWidthEstimate(c);
@@ -490,7 +526,7 @@ namespace ZonderqOS.Web
             {
                 string src = c.GetAttribute("data-src");
                 if (string.IsNullOrWhiteSpace(src)) src = c.GetAttribute("src");
-                WebImage img = _images.Get(_base, src);
+                WebImage img = c.Tag == "svg" ? _images.GetInlineSvg(c) : _images.Get(_base, src);
                 if (img != null && img.State == WebImageState.Ready)
                 {
                     int ah = PixelAttribute(c, "height");

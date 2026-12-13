@@ -93,6 +93,8 @@ internal static class Program
             }
             return 0;
         }
+        if (args.Length >= 5 && args[0] == "svgraw")
+            return SvgTests.RenderRaw(args);
         if (args.Length >= 2 && args[0] == "ydump") return LayoutTests.YDump(args);
         if (args.Length >= 2 && args[0] == "dump")
         {
@@ -180,6 +182,7 @@ internal static class Program
         Images();
         Floats();
         LayoutTests.Run(Check);
+        SvgTests.Run(Check);
         Robustness();
         CookieTests.Run(Check);
         Console.WriteLine(_failures == 0
@@ -925,7 +928,7 @@ internal static class Program
             if (next.InlineData != null) { inline = next; WebImageLoader.Finish(page.Images, next, next.InlineData, 0xFFFFFFFF); }
             else if (url.EndsWith("/b.gif")) { bee = next; WebImageLoader.Finish(page.Images, next, Convert.FromBase64String(ProgressiveJpegB64), 0xFFFFFFFF); }
             else if (url.EndsWith("/a.jpg")) WebImageLoader.Finish(page.Images, next, Convert.FromBase64String(JpegB64), 0xFFFFFFFF);
-            else WebImageLoader.Finish(page.Images, next, Encoding.ASCII.GetBytes("<svg></svg>  not an image at all"), 0xFFFFFFFF);
+            else WebImageLoader.Finish(page.Images, next, Encoding.ASCII.GetBytes("BM unsupported bitmap format, not decoded here"), 0xFFFFFFFF);
         }
         Check(inline != null && inline.State == WebImageState.Ready && inline.Width == 4, "a data: image loads without the network");
         Check(bee.State == WebImageState.Ready && bee.NaturalWidth == 24, "a loaded image knows its natural size");
@@ -939,7 +942,7 @@ internal static class Program
         Check(page.Images.EstimatedBytes > 120 * 80 * 4 && page.EstimatedBytes > page.Images.EstimatedBytes, "image memory counts towards the page");
         bool failedSvg = false;
         foreach (WebLine line in l.Lines) foreach (WebRun r in line.Runs)
-            if (r.Image != null && r.Image.State == WebImageState.Failed && r.Image.FailReason.Contains("Svg")) failedSvg = true;
+            if (r.Image != null && r.Image.State == WebImageState.Failed && r.Image.FailReason.Contains("Bmp")) failedSvg = true;
         Check(failedSvg, "a failed image with a declared size keeps its box (drawn as a frame)");
 
         // Budget: an image that does not fit the page budget fails instead of growing memory.

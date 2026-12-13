@@ -1293,7 +1293,8 @@ namespace ZonderqOS.Web
         public CssFloat Float;
         public bool Flex;               // display:flex or inline-flex
         public bool FlexColumn;         // flex-direction: column
-        public bool Grid;               // display:grid (inline-grid is laid out inline)
+        public bool Grid;               // display:grid or inline-grid
+        public bool InlineBox;          // display:inline-flex or inline-grid
         public CssFlexData Fx;          // flex/grid container and item properties (null: all defaults)
         public bool Clear;              // clear: left, right or both: start below floats
 
@@ -2199,6 +2200,9 @@ namespace ZonderqOS.Web
                             s.Grid = false;
                             break;
                     }
+                    s.Flex = lv == "flex" || lv == "inline-flex";
+                    s.Grid = lv == "grid" || lv == "inline-grid";
+                    s.InlineBox = lv == "inline-flex" || lv == "inline-grid";
                     break;
                 case "visibility":
                     if (lv == "visible") s.Visibility = CssVisibility.Visible;

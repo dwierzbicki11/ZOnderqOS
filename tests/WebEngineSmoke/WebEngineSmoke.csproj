@@ -34,6 +34,8 @@
     <Compile Include="../../source/Web/WebPositioning.cs" Link="Web/WebPositioning.cs" />
     <Compile Include="../../source/Web/WebViewportMedia.cs" Link="Web/WebViewportMedia.cs" />
     <Compile Include="../../source/Web/WebTableLayout.cs" Link="Web/WebTableLayout.cs" />
+    <Compile Include="../../source/Web/WebSvg.cs" Link="Web/WebSvg.cs" />
+    <Compile Include="SvgTests.cs" />
     <Compile Include="Program.cs" />
     <Compile Include="LayoutTests.cs" />
   </ItemGroup>
