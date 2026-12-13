@@ -538,7 +538,7 @@ namespace ZonderqOS.Web
             if (_style.Width >= 160 && _style.Width < avail)
             {
                 if (_style.CenterBox) _indent += (avail - _style.Width) / 2;
-                _right = _indent + _style.Width;
+                _right = _indent + _style.Width + _style.PadRight;
             }
             else if (_style.Indent > 0 && _style.Indent < avail / 3)
                 _indent += _style.Indent;
@@ -709,8 +709,12 @@ namespace ZonderqOS.Web
                 bool flexItem = ReferenceEquals(n, _flexItem);
                 if (!flexItem && cs.Width >= 160 && cs.Width < avail)
                 {
-                    if (cs.CenterBox) _indent += (avail - cs.Width) / 2;
-                    _right = _indent + cs.Width;
+                    int outerWidth = cs.Width + cs.Indent + cs.PadRight;
+                    if (cs.CenterBox) _indent += Math.Max(0, (avail - outerWidth) / 2);
+                    // CSS width is the content width in the default content-box model.
+                    // Keep the right padding inside the declared box instead of silently
+                    // letting text consume it.
+                    _right = _indent + outerWidth;
                 }
                 if (cs.Background != 0)
                 {
@@ -732,6 +736,8 @@ namespace ZonderqOS.Web
                     _right = Math.Max(_indent + 8, _right - _itemPadR);
                 }
                 else if (cs.Indent > 0 && _right - _indent - cs.Indent >= 240)
+                    _indent += cs.Indent;
+                else if (!flexItem && cs.Width >= 160 && cs.Width < avail && cs.Indent > 0)
                     _indent += cs.Indent;
             }
             else if (cs.Background != 0 && n.Tag == "tr" && _cell == 0)

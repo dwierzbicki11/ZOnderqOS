@@ -722,6 +722,28 @@ internal static class Program
         WebRun col = FindRun(l, "column");
         Check(col.X >= 240 && col.X <= 260, "max-width with auto margins centres the column (x=" + col.X + ")");
 
+        // Box model: a declared content width keeps right padding inside the block,
+        // while the background box still covers both content and padding.
+        l = Styled("<style>.padded{width:200px;padding:8px 20px;background:#abcdef}</style>" +
+                   "<div class=padded>padded content</div>", 600);
+        Check(l.Boxes.Count == 1 && l.Boxes[0].Width == 240,
+            "content-box width includes left and right padding in the painted box (width=" +
+            (l.Boxes.Count == 0 ? -1 : l.Boxes[0].Width) + ")");
+        Check(FindRun(l, "padded").X >= WebLayoutEngine.Margin + 8,
+            "left padding offsets content inside the box");
+
+        // Flexbox: ordering, fixed content widths, gap and row alignment are all
+        // resolved by the flex container rather than ordinary block flow.
+        l = Styled("<style>.row{display:flex;width:300px;gap:12px;align-items:center}" +
+                   ".one{width:90px;order:2}.two{width:90px;order:1}</style>" +
+                   "<div class=row><div class=one>first</div><div class=two>second</div></div>", 600);
+        WebRun first = FindRun(l, "first");
+        WebRun second = FindRun(l, "second");
+        Check(first != null && second != null && second.X < first.X,
+            "flex order changes visual item order (second=" + second?.X + ", first=" + first?.X + ")");
+        Check(first != null && second != null && first.X - (second.X + second.Width) >= 12,
+            "flex gap separates row items (gap=" + (first == null || second == null ? -1 : first.X - (second.X + second.Width)) + ")");
+
         // example.com: background on html via light-dark(), a centred body column.
         l = Styled("<html><style>html{color-scheme:light dark;background:light-dark(#eee,#222)}" +
                    "body{font:16px/1.6 system-ui,sans-serif;max-width:26em;margin:auto;padding:25vh 2em 2em;text-align:center}</style>" +

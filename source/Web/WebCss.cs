@@ -863,7 +863,7 @@ namespace ZonderqOS.Web
         public uint Background;         // 0 = transparent
         public int MarginTop = -1, MarginBottom = -1;   // -1 = not set
         public int Indent;              // margin-left + padding-left, px
-        public int PadTop, PadBottom;
+        public int PadTop, PadBottom, PadRight;
         public int Width = -1;          // px of the content box, -1 = auto
         public bool CenterBox;          // margin-left/right: auto
         public CssDecoration Decoration;
@@ -1470,7 +1470,7 @@ namespace ZonderqOS.Web
             if (s.Flex || s.Grid || parent.Flex || parent.Grid || CssFlexData.HasFlexKey(p))
                 s.Fx = CssFlexData.Parse(p, s);
             float fp = s.FontPx;
-            int top = -1, bottom = -1, left = 0, padLeft = 0, padTop = 0, padBottom = 0;
+            int top = -1, bottom = -1, left = 0, padLeft = 0, padRight = 0, padTop = 0, padBottom = 0;
             bool autoLeft = false, autoRight = false;
             if (p.TryGetValue("margin", out string m))
             {
@@ -1491,16 +1491,19 @@ namespace ZonderqOS.Web
                 padTop = CssValues.LengthPx(q[0], fp, 16, 0);
                 padBottom = CssValues.LengthPx(q[2], fp, 16, 0);
                 padLeft = CssValues.LengthPx(q[3], fp, 16, 0);
+                padRight = CssValues.LengthPx(q[1], fp, 16, 0);
             }
             if (p.TryGetValue("padding-left", out v)) padLeft = CssValues.LengthPx(v, fp, 16, 0);
             if (p.TryGetValue("padding-top", out v)) padTop = CssValues.LengthPx(v, fp, 16, 0);
             if (p.TryGetValue("padding-bottom", out v)) padBottom = CssValues.LengthPx(v, fp, 16, 0);
+            if (p.TryGetValue("padding-right", out v)) padRight = CssValues.LengthPx(v, fp, 16, 0);
 
             s.MarginTop = top < 0 ? -1 : Math.Min(top, 48);
             s.MarginBottom = bottom < 0 ? -1 : Math.Min(bottom, 48);
             s.Indent = Math.Max(0, Math.Min(left, 80)) + Math.Max(0, Math.Min(padLeft, 48));
             s.PadTop = Math.Max(0, Math.Min(padTop, 32));
             s.PadBottom = Math.Max(0, Math.Min(padBottom, 32));
+            s.PadRight = Math.Max(0, Math.Min(padRight, 48));
             s.CenterBox = autoLeft && autoRight;
 
             int width = -1;
