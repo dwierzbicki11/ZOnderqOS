@@ -185,6 +185,7 @@ internal static class Program
         Floats();
         LayoutTests.Run(Check);
         SvgTests.Run(Check);
+        CssLayoutTests.Run(Check);
         Robustness();
         CookieTests.Run(Check);
         UxTests.Run(Check);
@@ -661,6 +662,7 @@ internal static class Program
         Check(CssSelectorParser.Parse("p::before") == null, "pseudo-elements not matched");
         Check(CssSelectorParser.Parse("a + b") != null && CssSelectorParser.Parse("a:hover") != null,
             "sibling combinators and interactive pseudo-classes parse");
+        Check(CssSelectorParser.Parse("a ~ b") != null, "general sibling combinator parses");
 
         // Cascade: specificity, order, !important, inline style, inheritance.
         WebLayout l = Styled("<style>p{color:#111111} .x{color:#222222} p{color:#333333} #i{color:#444444}" +

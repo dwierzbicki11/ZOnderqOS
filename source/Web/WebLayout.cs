@@ -45,6 +45,8 @@ namespace ZonderqOS.Web
         public int ControlIndex = -1;   // a form control box (WebForms.Controls); Text is empty
         public WebImage Image;          // an image: Width x ImageHeight, bottom on the line's baseline; Text is empty
         public int ImageHeight;
+        public int InlineHeight;        // an atomic inline box (display:inline-block) reserves this height; Text is empty
+        public int BoxIndex = -1;       // its WebBox, so text-align can move the box with the line
         // Page styles (only when the layout is Styled): 0 = the renderer's default for Kind.
         public uint Color;
         public uint Background;         // the colour behind the text (0 = the page background)
@@ -52,11 +54,17 @@ namespace ZonderqOS.Web
         public CssDecoration Decoration;
     }
 
-    /// <summary>A block element's background, drawn before the text.</summary>
+    /// <summary>A block element's background and borders, drawn before the text.</summary>
     public sealed class WebBox
     {
         public int X, Y, Width, Height;
         public uint Color;
+        public bool Fill = true;         // false for a border-only box
+        public int BorderTop, BorderRight, BorderBottom, BorderLeft;
+        public uint BorderColor;
+        public CssBorderStyle BorderStyle;
+
+        public bool HasBorder => BorderTop > 0 || BorderRight > 0 || BorderBottom > 0 || BorderLeft > 0;
     }
 
     public sealed class WebLine
@@ -171,6 +179,8 @@ namespace ZonderqOS.Web
         public const int CellGap = 18;
         public const int MaxLines = 30000;
         public const int BoxPad = 6;      // extra height of a line holding form control boxes
+
+        private int _inlineBlockDepth;
 
         private readonly IWebTextMeasurer _m;
         private readonly WebForms _forms;
@@ -352,7 +362,7 @@ namespace ZonderqOS.Web
         /// <summary>The width a float takes: its CSS or attribute width, else its widest sized image.</summary>
         private int FloatWidth(HtmlNode n, CssComputed cs, int avail)
         {
-            int w = cs.Width;
+            int w = ResolveLength(cs.Width, cs.WidthSpec, cs.FontPx, avail, -1);
             if (w <= 0)
             {
                 w = PixelAttribute(n, "width");
@@ -374,6 +384,10 @@ namespace ZonderqOS.Web
             }
             if (w <= 0)
                 return -1;
+            int maxW = ResolveLength(cs.MaxWidth, cs.MaxWidthSpec, cs.FontPx, avail, -1);
+            if (maxW > 0) w = Math.Min(w, maxW);
+            int minW = ResolveLength(cs.MinWidth, cs.MinWidthSpec, cs.FontPx, avail, -1);
+            if (minW > 0) w = Math.Max(w, minW);
             return w + Math.Min(cs.Indent, 48);
         }
 
@@ -518,7 +532,7 @@ namespace ZonderqOS.Web
         /// <summary>The root and body styles: inherited by everything, and the page background.</summary>
         private void StartStyles(HtmlDocument doc, HtmlNode body)
         {
-            _layout.Styled = _css.RuleCount > 0;
+            _layout.Styled = _css.RuleCount > 0 || doc.HasInlineStyle;
             // A page without <html> or <body> still has them, as in browsers: rules for
             // :root, html and body apply to stand-ins that are not part of the tree.
             HtmlNode html = doc.Root.Find("html") ?? HtmlNode.Element("html");
@@ -533,15 +547,35 @@ namespace ZonderqOS.Web
             _color = _style.Color;
             _align = _style.Align;
             _font = MapFont(_style.FontPx);
-            // The body's own column: max-width with auto margins (a centred reading column).
+            // The body's own column: width/max-width with auto margins (a centred reading column).
             int avail = _right - _indent;
-            if (_style.Width >= 160 && _style.Width < avail)
+            bool column = _style.WidthSet || _style.MinWidthSet || _style.MaxWidthSet ||
+                          _style.MarginLeftAuto || _style.MarginRightAuto;
+            if (column && avail > 0)
             {
-                if (_style.CenterBox) _indent += (avail - _style.Width) / 2;
-                _right = _indent + _style.Width;
+                ResolveBlockBox(_style, _style.FontPx, avail, out int ml, out _, out int contentW, out _);
+                if (contentW > 0 && contentW < avail)
+                {
+                    int boxX = _indent + ml;
+                    _indent = boxX + _style.BorderLeftWidth + _style.PadLeft;
+                    _right = _indent + contentW;
+                }
+                else
+                    ApplyBodyInsets(avail);
             }
-            else if (_style.Indent > 0 && _style.Indent < avail / 3)
-                _indent += _style.Indent;
+            else
+                ApplyBodyInsets(avail);
+        }
+
+        /// <summary>The body's padding and margins when it has no width or auto margins of its own.</summary>
+        private void ApplyBodyInsets(int avail)
+        {
+            int left = _style.Indent;
+            if (left > 0 && left < avail / 3)
+                _indent += left;
+            int right = Math.Max(0, _style.MarginRight) + _style.BorderRightWidth + _style.PadRight;
+            if (right > 0 && right < avail / 3 && _right - right - _indent >= 160)
+                _right -= right;
         }
 
         /// <summary>A CSS font size mapped to the nearest of the system font's four faces.</summary>
@@ -639,20 +673,27 @@ namespace ZonderqOS.Web
             int savedRight = _right;
             int savedPre = _pre;
 
-            bool blockLevel = false, asInline = false, asBlock = false;
+            bool blockLevel = false, asInline = false, asBlock = false, asInlineBlock = false;
             WebBox box = null;
+            int contentTop = -1;
             if (cs != null)
             {
                 bool tagBlock = IsBlockTag(n.Tag);
-                asInline = cs.Display == CssDisplay.Inline && tagBlock && !IsTablePart(n.Tag);
-                asBlock = cs.Display == CssDisplay.Block && !tagBlock && !IsTablePart(n.Tag) && n.Tag != "br";
-                blockLevel = (tagBlock && !asInline) || asBlock;
-                box = ApplyStyle(n, cs, blockLevel);
+                asInlineBlock = cs.Display == CssDisplay.InlineBlock && n.Tag != "br";
+                asInline = !asInlineBlock && cs.Display == CssDisplay.Inline && tagBlock && !IsTablePart(n.Tag);
+                asBlock = !asInlineBlock && cs.Display == CssDisplay.Block && !tagBlock && !IsTablePart(n.Tag) && n.Tag != "br";
+                blockLevel = !asInlineBlock && ((tagBlock && !asInline) || asBlock);
+                if (asInlineBlock) ApplyTextStyle(cs);
+                else box = ApplyStyle(n, cs, blockLevel, out contentTop);
             }
 
             if (cs != null)
                 _css.Push(n);
-            if (asInline)
+            if (asInlineBlock)
+            {
+                LayoutInlineBlock(n, cs);
+            }
+            else if (asInline)
             {
                 // A block the page shows inline (menus made of list items): its content only.
                 _breakPending = false;
@@ -671,11 +712,22 @@ namespace ZonderqOS.Web
             if (cs != null)
                 _css.Pop();
 
-            if (box != null)
+            if (cs != null && blockLevel && _cell == 0)
             {
                 FinishLine();
-                _y += cs.PadBottom;
-                box.Height = _y - box.Y;
+                int contentBottom = _y;
+                float fp = cs.FontPx;
+                int basis = Math.Max(0, _right - _indent);
+                int h = ResolveLength(cs.Height, cs.HeightSpec, fp, basis, -1);
+                int minH = ResolveLength(cs.MinHeight, cs.MinHeightSpec, fp, basis, -1);
+                int maxH = ResolveLength(cs.MaxHeight, cs.MaxHeightSpec, fp, basis, -1);
+                int wanted = Math.Max(h, minH);
+                if (wanted > 0 && contentTop >= 0 && contentBottom - contentTop < wanted)
+                    contentBottom = contentTop + wanted;
+                if (maxH > 0 && contentTop >= 0 && contentBottom - contentTop > maxH)
+                    contentBottom = contentTop + maxH;
+                _y = contentBottom + cs.BorderBottomWidth + cs.PadBottom;
+                if (box != null) box.Height = Math.Max(0, _y - box.Y);
             }
 
             _font = savedFont;
@@ -695,8 +747,8 @@ namespace ZonderqOS.Web
                 Block(cs.MarginBottom);
         }
 
-        /// <summary>Applies an element's computed style to the layout state; returns its background box, if any.</summary>
-        private WebBox ApplyStyle(HtmlNode n, CssComputed cs, bool blockLevel)
+        /// <summary>Applies the inherited text properties of an element to the inline state.</summary>
+        private void ApplyTextStyle(CssComputed cs)
         {
             _style = cs;
             _color = cs.Color;
@@ -705,40 +757,65 @@ namespace ZonderqOS.Web
             if (cs.Mono && _kind != WebTextKind.Link) _kind = WebTextKind.Code;
             if (cs.Weight >= 600 && (_kind == WebTextKind.Normal || _kind == WebTextKind.Quote)) _kind = WebTextKind.Strong;
             if (cs.Pre && _pre == 0) _pre++;
+        }
 
+        /// <summary>Applies an element's computed style to the layout state; returns its box, if any.</summary>
+        private WebBox ApplyStyle(HtmlNode n, CssComputed cs, bool blockLevel, out int contentTop)
+        {
+            ApplyTextStyle(cs);
+            contentTop = -1;
             WebBox box = null;
             if (blockLevel && _cell == 0)
             {
                 _align = cs.Align;
                 if (cs.MarginTop > 0) Block(cs.MarginTop);
-                int avail = _right - _indent;
+                FinishLine();
+                _y += _pendingMargin;
+                _pendingMargin = 0;
+                int boxTop = _y;
+                _y += cs.BorderTopWidth + cs.PadTop;
+                contentTop = _y;
+
+                int boxX, boxW, contentW;
                 bool flexItem = ReferenceEquals(n, _flexItem);
-                if (!flexItem && cs.Width >= 160 && cs.Width < avail)
-                {
-                    if (cs.CenterBox) _indent += (avail - cs.Width) / 2;
-                    _right = _indent + cs.Width;
-                }
-                if (cs.Background != 0)
-                {
-                    Block(0);
-                    FinishLine();
-                    _y += _pendingMargin;
-                    _pendingMargin = cs.PadTop;
-                    uint under = _textBg != 0 ? _textBg : _layout.PageBackground;
-                    box = new WebBox { X = _indent, Y = _y, Width = _right - _indent, Color = CssValues.Over(cs.Background, under) };
-                    _layout.Boxes.Add(box);
-                    _textBg = box.Color;
-                    _ownBg = false;
-                    if (flexItem) _itemBox = box;
-                }
                 if (flexItem)
                 {
-                    // The container fixed the item's border box: padding goes inside it.
-                    _indent += _itemPadL;
-                    _right = Math.Max(_indent + 8, _right - _itemPadR);
+                    // The container fixed the item's border box: padding and borders go inside it.
+                    boxX = _indent;
+                    boxW = Math.Max(8, _right - _indent);
+                    contentW = Math.Max(0, boxW - cs.BorderLeftWidth - cs.BorderRightWidth - _itemPadL - _itemPadR);
+                    _indent = boxX + cs.BorderLeftWidth + _itemPadL;
+                    _right = _indent + contentW;
                 }
-                else if (cs.Indent > 0 && _right - _indent - cs.Indent >= 240)
-                    _indent += cs.Indent;
+                else
+                {
+                    int parentW = Math.Max(0, _right - _indent);
+                    ResolveBlockBox(cs, cs.FontPx, parentW, out int ml, out _, out contentW, out int pbx);
+                    boxX = _indent + ml;
+                    boxW = contentW + pbx;
+                    _indent = boxX + cs.BorderLeftWidth + cs.PadLeft;
+                    _right = _indent + contentW;
+                }
+
+                if (cs.Background != 0 || cs.HasBorder)
+                {
+                    uint under = _textBg != 0 ? _textBg : _layout.PageBackground;
+                    box = new WebBox
+                    {
+                        X = boxX, Y = boxTop, Width = Math.Max(0, boxW), Color = CssValues.Over(cs.Background, under),
+                        Fill = cs.Background != 0,
+                        BorderTop = cs.BorderTopWidth, BorderRight = cs.BorderRightWidth,
+                        BorderBottom = cs.BorderBottomWidth, BorderLeft = cs.BorderLeftWidth,
+                        BorderColor = cs.BorderColor, BorderStyle = cs.BorderStyle
+                    };
+                    _layout.Boxes.Add(box);
+                    if (cs.Background != 0)
+                    {
+                        _textBg = box.Color;
+                        _ownBg = false;
+                    }
+                    if (flexItem) _itemBox = box;
+                }
             }
             else if (cs.Background != 0 && n.Tag == "tr" && _cell == 0)
             {
@@ -764,6 +841,200 @@ namespace ZonderqOS.Web
                 }
             }
             return box;
+        }
+
+        /// <summary>A stored length: plain px, or a percentage/calc() resolved against the containing width.</summary>
+        private static int ResolveLength(int px, string spec, float fontPx, int basis, int fallback)
+        {
+            if (spec == null) return px;
+            return CssLen.Px(spec, fontPx, basis, fallback);
+        }
+
+        /// <summary>
+        /// Resolves a block's horizontal box model: margins, borders, padding and content width
+        /// within <paramref name="avail"/> px of containing block. Auto margins centre or push.
+        /// </summary>
+        private static void ResolveBlockBox(CssComputed cs, float fp, int avail, out int ml, out int mr, out int contentW, out int pbx)
+        {
+            pbx = cs.BorderAndPadX;
+            ml = Math.Max(-160, Math.Min(160, ResolveLength(cs.MarginLeftSet && !cs.MarginLeftAuto ? cs.MarginLeft : 0, cs.MarginLeftSpec, fp, avail, 0)));
+            mr = Math.Max(-160, Math.Min(160, ResolveLength(cs.MarginRightSet && !cs.MarginRightAuto ? cs.MarginRight : 0, cs.MarginRightSpec, fp, avail, 0)));
+            int w;
+            if (cs.WidthSet)
+            {
+                w = ResolveLength(cs.Width, cs.WidthSpec, fp, avail, -1);
+                if (w < 0) w = Math.Max(0, avail - ml - mr - pbx);
+                else if (cs.BorderBox) w = Math.Max(0, w - pbx);
+            }
+            else
+            {
+                w = Math.Max(0, avail - ml - mr - pbx);
+            }
+            int minW = ResolveLength(cs.MinWidth, cs.MinWidthSpec, fp, avail, -1);
+            if (minW > 0)
+            {
+                if (cs.BorderBox) minW = Math.Max(0, minW - pbx);
+                w = Math.Max(w, minW);
+            }
+            int maxW = ResolveLength(cs.MaxWidth, cs.MaxWidthSpec, fp, avail, -1);
+            if (maxW > 0)
+            {
+                if (cs.BorderBox) maxW = Math.Max(0, maxW - pbx);
+                w = Math.Min(w, maxW);
+            }
+            if (minW > 0) w = Math.Max(w, minW);
+            w = Math.Max(0, Math.Min(w, 20000));
+
+            int outer = w + pbx;
+            if (cs.MarginLeftAuto && cs.MarginRightAuto)
+            {
+                int free = Math.Max(0, avail - outer);
+                ml = free / 2;
+                mr = free - ml;
+            }
+            else if (cs.MarginLeftAuto)
+            {
+                ml = Math.Max(0, avail - outer - mr);
+            }
+            else if (cs.MarginRightAuto)
+            {
+                mr = Math.Max(0, avail - outer - ml);
+            }
+            else if (ml + mr + outer > avail)
+            {
+                // Shrink instead of spilling past the window; text browsers wrap at the edge.
+                w = Math.Max(0, w - (ml + mr + outer - avail));
+            }
+            contentW = w;
+        }
+
+        /// <summary>display:inline-block: an atomic box on the current line with its own block content.</summary>
+        private void LayoutInlineBlock(HtmlNode n, CssComputed cs)
+        {
+            if (++_inlineBlockDepth > 4)
+            {
+                // Deep inline-block nesting: fall back to an inline element rather than recurse.
+                _inlineBlockDepth--;
+                ApplyTextStyle(cs);
+                Walk(n);
+                return;
+            }
+            try
+            {
+                ApplyTextStyle(cs);
+                float fp = cs.FontPx;
+                int avail = Math.Max(16, Right - _indent);
+                int pbx = cs.BorderAndPadX;
+                int contentW;
+                if (cs.WidthSet)
+                {
+                    contentW = ResolveLength(cs.Width, cs.WidthSpec, fp, avail, -1);
+                    if (contentW < 0) contentW = Math.Max(0, avail - pbx);
+                    if (cs.BorderBox) contentW = Math.Max(0, contentW - pbx);
+                }
+                else
+                {
+                    int savedBudget = _measureBudget;
+                    int measured;
+                    try { measured = MeasureContent(n, cs, 0); }
+                    finally { _measureBudget = savedBudget; }
+                    contentW = Math.Max(8, Math.Min(measured, Math.Max(8, avail - pbx)));
+                }
+                int minW = ResolveLength(cs.MinWidth, cs.MinWidthSpec, fp, avail, -1);
+                if (minW > 0) contentW = Math.Max(contentW, cs.BorderBox ? Math.Max(0, minW - pbx) : minW);
+                int maxW = ResolveLength(cs.MaxWidth, cs.MaxWidthSpec, fp, avail, -1);
+                if (maxW > 0) contentW = Math.Min(contentW, cs.BorderBox ? Math.Max(0, maxW - pbx) : maxW);
+                contentW = Math.Max(0, Math.Min(contentW, 20000));
+                int outerW = contentW + pbx;
+                int marginL = Math.Max(-160, Math.Min(160, ResolveLength(cs.MarginLeftSet && !cs.MarginLeftAuto ? cs.MarginLeft : 0, cs.MarginLeftSpec, fp, avail, 0)));
+                int marginR = Math.Max(-160, Math.Min(160, ResolveLength(cs.MarginRightSet && !cs.MarginRightAuto ? cs.MarginRight : 0, cs.MarginRightSpec, fp, avail, 0)));
+
+                int gap = _pendingGap > 0 ? _pendingGap : (_pendingSpace ? _spaceWidth[(int)_font] : 0);
+                if (_line != null && _line.Runs.Count > 0 && !OnlyMarkers() && _x + gap + Math.Max(0, marginL) + outerW + Math.Max(0, marginR) > Right)
+                    FinishLine();
+                EnsureLine();
+                if (_line.Runs.Count == 0) gap = 0;
+                else if (OnlyMarkers()) { gap = 0; _x = Math.Max(_x, Left); }
+                _x += gap;
+
+                int lineTop = _line.Y;
+                int boxX = _x + marginL;
+                int contentX = boxX + cs.BorderLeftWidth + cs.PadLeft;
+                int contentY = lineTop + cs.BorderTopWidth + cs.PadTop;
+
+                WebBox box = null;
+                int boxIndex = -1;
+                if (cs.Background != 0 || cs.HasBorder)
+                {
+                    uint under = _textBg != 0 ? _textBg : _layout.PageBackground;
+                    box = new WebBox
+                    {
+                        X = boxX, Y = lineTop, Width = outerW, Color = CssValues.Over(cs.Background, under), Fill = cs.Background != 0,
+                        BorderTop = cs.BorderTopWidth, BorderRight = cs.BorderRightWidth, BorderBottom = cs.BorderBottomWidth, BorderLeft = cs.BorderLeftWidth,
+                        BorderColor = cs.BorderColor, BorderStyle = cs.BorderStyle
+                    };
+                    _layout.Boxes.Add(box);
+                    boxIndex = _layout.Boxes.Count - 1;
+                }
+
+                int savedY = _y, savedIndent = _indent, savedRight = _right, savedX = _x;
+                WebLine savedLine = _line;
+                bool savedSpace = _pendingSpace;
+                int savedGap = _pendingGap;
+                int savedMargin = _pendingMargin;
+                int contentBottom;
+                try
+                {
+                    _line = null;
+                    _y = contentY;
+                    _pendingMargin = 0;
+                    _pendingSpace = false;
+                    _pendingGap = 0;
+                    _indent = contentX;
+                    _right = contentX + contentW;
+                    ElementCore(n);
+                    FinishLine();
+                    if (_pendingMargin > 0) { _y += _pendingMargin; _pendingMargin = 0; }
+                    contentBottom = _y;
+                }
+                finally
+                {
+                    _y = savedY;
+                    _indent = savedIndent;
+                    _right = savedRight;
+                    _x = savedX;
+                    _line = savedLine;
+                    _pendingSpace = savedSpace;
+                    _pendingGap = savedGap;
+                    _pendingMargin = savedMargin;
+                }
+
+                int contentH = Math.Max(0, contentBottom - contentY);
+                int outerH = contentH + cs.BorderAndPadY;
+                int explicitH = ResolveLength(cs.Height, cs.HeightSpec, fp, avail, -1);
+                if (explicitH >= 0) outerH = Math.Max(outerH, explicitH + (cs.BorderBox ? 0 : cs.BorderAndPadY));
+                int minH = ResolveLength(cs.MinHeight, cs.MinHeightSpec, fp, avail, -1);
+                if (minH > 0) outerH = Math.Max(outerH, minH + (cs.BorderBox ? 0 : cs.BorderAndPadY));
+                outerH = Math.Max(1, Math.Min(outerH, 4000));
+                if (box != null) box.Height = outerH;
+
+                EnsureLine();
+                FlushRunText();
+                _line.Runs.Add(new WebRun
+                {
+                    Text = string.Empty, X = _x, Width = outerW, InlineHeight = outerH,
+                    Font = _font, Kind = _kind, Color = _color, Background = 0,
+                    BoxIndex = boxIndex
+                });
+                _x = boxX + outerW + marginR;
+                _pendingSpace = false;
+                _pendingGap = 0;
+                _floatsUsed = true; // the nested lines may be out of top order
+            }
+            finally
+            {
+                _inlineBlockDepth--;
+            }
         }
 
         /// <summary>The element by its tag (the HTML defaults): headings, lists, tables, links, forms ...</summary>
@@ -1511,7 +1782,8 @@ namespace ZonderqOS.Web
             bool boxes = false;
             foreach (WebRun r in _line.Runs)
             {
-                h = Math.Max(h, r.Image != null ? r.ImageHeight - 1 : _m.LineHeight(r.Font));
+                h = Math.Max(h, r.InlineHeight > 0 ? r.InlineHeight
+                    : r.Image != null ? r.ImageHeight - 1 : _m.LineHeight(r.Font));
                 boxes |= r.ControlIndex >= 0;
             }
             if (h == 0)
@@ -1530,7 +1802,7 @@ namespace ZonderqOS.Web
         }
 
         /// <summary>text-align: shifts the line's content (not its list marker) within its block.</summary>
-        private static void AlignLine(WebLine line)
+        private void AlignLine(WebLine line)
         {
             int end = int.MinValue;
             foreach (WebRun r in line.Runs)
@@ -1543,6 +1815,9 @@ namespace ZonderqOS.Web
             foreach (WebRun r in line.Runs)
                 if (r.Kind != WebTextKind.Marker)
                     r.X += shift;
+            foreach (WebRun r in line.Runs)
+                if (r.BoxIndex >= 0 && r.BoxIndex < _layout.Boxes.Count)
+                    _layout.Boxes[r.BoxIndex].X += shift;
         }
 
         /// <summary>&lt;br&gt;: ends the line; an empty line still takes a line's height.</summary>

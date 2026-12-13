@@ -46,5 +46,6 @@
     <Compile Include="UxTests.cs" />
     <Compile Include="../../source/Core/Networking/OtaUrlParser.cs" Link="Core/OtaUrlParser.cs" />
     <Compile Include="BrowserAuditTests.cs" />
+    <Compile Include="CssLayoutTests.cs" />
   </ItemGroup>
 </Project>

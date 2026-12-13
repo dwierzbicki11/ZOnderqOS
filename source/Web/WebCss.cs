@@ -45,6 +45,7 @@ namespace ZonderqOS.Web
     {
         public int A;
         public int B;
+        public byte Kind; // child, last-child, of-type, last-of-type
     }
 
     /// <summary>One simple-selector sequence, like <c>a.ext[href]:first-child</c>.</summary>
@@ -630,10 +631,19 @@ namespace ZonderqOS.Web
                         case "checked": if (arg != null) return null; cmp.Checked = true; b++; break;
                         case "disabled": if (arg != null) return null; cmp.Disabled = true; b++; break;
                         case "enabled": if (arg != null) return null; cmp.Enabled = true; b++; break;
-                        case "nth-child":
+                        case "first-of-type":
+                        case "last-of-type":
+                        case "only-of-type":
+                            if (arg != null) return null;
+                            (nths ??= new List<CssNthRule>()).Add(new CssNthRule { B = 1, Kind = (byte)(name == "last-of-type" ? 3 : 2) });
+                            if (name == "only-of-type") nths.Add(new CssNthRule { B = 1, Kind = 3 });
+                            b++;
+                            break;
+                        case "nth-child": case "nth-last-child": case "nth-of-type": case "nth-last-of-type":
                         {
                             if (arg == null || !TryParseNth(arg, out int na, out int nb)) return null;
-                            (nths ??= new List<CssNthRule>()).Add(new CssNthRule { A = na, B = nb });
+                            byte kind = name == "nth-last-child" ? (byte)1 : name == "nth-of-type" ? (byte)2 : name == "nth-last-of-type" ? (byte)3 : (byte)0;
+                            (nths ??= new List<CssNthRule>()).Add(new CssNthRule { A = na, B = nb, Kind = kind });
                             b++;
                             break;
                         }
@@ -1215,7 +1225,7 @@ namespace ZonderqOS.Web
         }
     }
 
-    public enum CssDisplay : byte { Default, None, Inline, Block }
+    public enum CssDisplay : byte { Default, None, Inline, Block, InlineBlock }
     public enum CssAlign : byte { Default, Left, Center, Right }
     [Flags]
     public enum CssDecoration : byte { Default = 0, None = 1, Underline = 2, LineThrough = 4, Overline = 8 }
@@ -1269,6 +1279,11 @@ namespace ZonderqOS.Web
         public int Width = -1, MinWidth = -1, MaxWidth = -1;          // -1 = auto/none
         public int Height = -1, MinHeight = -1, MaxHeight = -1;       // -1 = auto/none
         public bool CenterBox;          // margin-left/right: auto
+        public bool MarginLeftAuto, MarginRightAuto, MarginLeftSet, MarginRightSet;
+        public bool WidthSet, MinWidthSet, MaxWidthSet, HeightSet, MinHeightSet, MaxHeightSet;
+        public string MarginLeftSpec, MarginRightSpec, MarginTopSpec, MarginBottomSpec;
+        public string PadLeftSpec, PadRightSpec, PadTopSpec, PadBottomSpec;
+        public string WidthSpec, MinWidthSpec, MaxWidthSpec, HeightSpec, MinHeightSpec, MaxHeightSpec;
         public bool BorderBox;          // box-sizing: border-box
         public CssBorderSide BorderTop, BorderRight, BorderBottom, BorderLeft;
         public int BorderTopWidth => BorderTop.Width;
@@ -1279,6 +1294,13 @@ namespace ZonderqOS.Web
         public uint BorderRightColor => BorderRight.Color;
         public uint BorderBottomColor => BorderBottom.Color;
         public uint BorderLeftColor => BorderLeft.Color;
+        public bool HasBorder => BorderTopWidth > 0 || BorderRightWidth > 0 || BorderBottomWidth > 0 || BorderLeftWidth > 0;
+        public int BorderAndPadX => BorderLeftWidth + BorderRightWidth + PadLeft + PadRight;
+        public int BorderAndPadY => BorderTopWidth + BorderBottomWidth + PadTop + PadBottom;
+        // Uniform fallback for the renderer; the four computed sides remain independent.
+        public CssBorderSide VisibleBorder => BorderTopWidth > 0 ? BorderTop : BorderRightWidth > 0 ? BorderRight : BorderBottomWidth > 0 ? BorderBottom : BorderLeft;
+        public uint BorderColor => VisibleBorder.Color;
+        public CssBorderStyle BorderStyle => VisibleBorder.Style;
         public int BorderRadiusTL, BorderRadiusTR, BorderRadiusBR, BorderRadiusBL;
         public CssPosition Position;
         public int Left = int.MinValue, Top = int.MinValue, Right = int.MinValue, Bottom = int.MinValue;
@@ -1731,10 +1753,11 @@ namespace ZonderqOS.Web
                 if (c.LastChild && FirstElement(p, false) != n) return false;
                 if (c.NthChild != null)
                 {
-                    int pos = ElementIndex1Based(p, n);
-                    if (pos <= 0) return false;
                     foreach (CssNthRule rule in c.NthChild)
-                        if (!MatchesNth(rule.A, rule.B, pos)) return false;
+                    {
+                        int pos = StructuralIndex(p, n, rule.Kind);
+                        if (pos <= 0 || !MatchesNth(rule.A, rule.B, pos)) return false;
+                    }
                 }
             }
             if (c.Empty && n.Children != null && n.Children.Count > 0) return false;
@@ -1814,6 +1837,21 @@ namespace ZonderqOS.Web
 
         private static bool IsEnabled(HtmlNode n, CssPseudoState state)
             => !IsDisabled(n, state) && ((state & CssPseudoState.Enabled) != 0 || IsDisableable(n.Tag));
+
+        private static int StructuralIndex(HtmlNode parent, HtmlNode child, byte kind)
+        {
+            List<HtmlNode> kids = parent.Children;
+            int pos = 0;
+            bool reverse = (kind & 1) != 0, sameTag = (kind & 2) != 0;
+            for (int i = 0; i < kids.Count; i++)
+            {
+                HtmlNode k = kids[reverse ? kids.Count - 1 - i : i];
+                if (!IsElement(k) || (sameTag && k.Tag != child.Tag)) continue;
+                if (ReferenceEquals(k, child)) return pos + 1;
+                pos++;
+            }
+            return 0;
+        }
 
         private static int ElementIndex1Based(HtmlNode parent, HtmlNode child)
         {
@@ -2182,7 +2220,11 @@ namespace ZonderqOS.Web
                     switch (lv)
                     {
                         case "none": s.Display = CssDisplay.None; s.Flex = false; s.Grid = false; break;
-                        case "inline": case "inline-block": case "inline-flex": case "inline-grid": case "contents": case "inline-table":
+                        case "inline-block":
+                            s.Display = CssDisplay.InlineBlock;
+                            s.Flex = false; s.Grid = false;
+                            break;
+                        case "inline": case "inline-flex": case "inline-grid": case "contents": case "inline-table":
                             s.Display = CssDisplay.Inline;
                             s.Flex = lv == "inline-flex";
                             s.Grid = false;
@@ -3204,6 +3246,18 @@ namespace ZonderqOS.Web
             s.PadLeft = padLeft;
             s.PadRight = padRight;
             s.CenterBox = autoLeft && autoRight;
+            s.MarginLeftAuto = autoLeft; s.MarginRightAuto = autoRight;
+            s.MarginLeftSet = p.ContainsKey("margin-left"); s.MarginRightSet = p.ContainsKey("margin-right");
+            if (s.MarginLeftSet && !autoLeft && left < 0 && p.TryGetValue("margin-left", out string ml) && CssValues.TryLengthPxFloat(ml, fp, rp, -1, out _)) s.MarginLeft = Math.Max(-160, left);
+            if (s.MarginRightSet && !autoRight && right < 0 && p.TryGetValue("margin-right", out string mr) && CssValues.TryLengthPxFloat(mr, fp, rp, -1, out _)) s.MarginRight = Math.Max(-160, right);
+            s.MarginLeftSpec = DeferredLength(p, "margin-left"); s.MarginRightSpec = DeferredLength(p, "margin-right");
+            s.MarginTopSpec = DeferredLength(p, "margin-top"); s.MarginBottomSpec = DeferredLength(p, "margin-bottom");
+            s.PadLeftSpec = DeferredLength(p, "padding-left"); s.PadRightSpec = DeferredLength(p, "padding-right");
+            s.PadTopSpec = DeferredLength(p, "padding-top"); s.PadBottomSpec = DeferredLength(p, "padding-bottom");
+            s.WidthSet = p.ContainsKey("width"); s.MinWidthSet = p.ContainsKey("min-width"); s.MaxWidthSet = p.ContainsKey("max-width");
+            s.HeightSet = p.ContainsKey("height"); s.MinHeightSet = p.ContainsKey("min-height"); s.MaxHeightSet = p.ContainsKey("max-height");
+            s.WidthSpec = DeferredLength(p, "width"); s.MinWidthSpec = DeferredLength(p, "min-width"); s.MaxWidthSpec = DeferredLength(p, "max-width");
+            s.HeightSpec = DeferredLength(p, "height"); s.MinHeightSpec = DeferredLength(p, "min-height"); s.MaxHeightSpec = DeferredLength(p, "max-height");
             if (p.TryGetValue("box-sizing", out v))
                 s.BorderBox = v == "border-box";
 
@@ -3286,6 +3340,12 @@ namespace ZonderqOS.Web
                 s.OffScreen = true;
         }
 
+        private static string DeferredLength(Dictionary<string, string> p, string key)
+        {
+            if (!p.TryGetValue(key, out string value)) return null;
+            return value.IndexOf('%') >= 0 || value.StartsWith("calc(", StringComparison.Ordinal) ? value : null;
+        }
+
         private static CssBorderSide ResolveBorderSide(Dictionary<string, string> p, string side, float fp, float rp, uint currentColor)
         {
             CssBorderStyle style = CssBorderStyle.None;
@@ -3307,13 +3367,13 @@ namespace ZonderqOS.Web
                 }
             }
 
-            uint color = currentColor;
+            uint color = currentColor != 0 ? currentColor : 0xFF000000;
             if (p.TryGetValue("border-" + side + "-color", out string cStr) && cStr != "currentcolor")
             {
                 if (CssValues.Color(cStr, out uint parsed))
                     color = parsed;
             }
-            return new CssBorderSide { Width = width, Color = color, Style = style };
+            return new CssBorderSide { Width = Math.Max(0, Math.Min(32, width)), Color = color, Style = style };
         }
 
         private static int ResolveRadius(Dictionary<string, string> p, string key, float fp, float rp, int basis)

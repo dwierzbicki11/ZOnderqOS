@@ -1969,16 +1969,23 @@ namespace ZonderqOS.GUI.Apps
             int bottom = scrollY + ViewH;
             int right = ViewX + ViewW;
 
-            // Block backgrounds first (outer boxes were added first), clipped to the view.
+            // Block backgrounds first (outer boxes were added first), then their borders;
+            // both clipped to the view so nothing spills over the toolbars.
             if (styled)
             {
+                int clipL = ViewX, clipR = right, clipT = ViewY, clipB = ViewY + ViewH;
                 foreach (WebBox box in layout.Boxes)
                 {
+                    if (!box.Fill)
+                        continue;
+                    int x0 = Math.Max(ViewX + box.X, clipL), x1 = Math.Min(ViewX + box.X + box.Width, clipR);
                     int y0 = Math.Max(box.Y, top), y1 = Math.Min(box.Y + box.Height, bottom);
-                    int x0 = ViewX + box.X, x1 = Math.Min(right, ViewX + box.X + box.Width);
                     if (y1 > y0 && x1 > x0)
-                        canvas.DrawFilledRectangle(Argb(box.Color), x0, ViewY + y0 - top, x1 - x0, y1 - y0);
+                        canvas.DrawFilledRectangle(Argb(box.Color), x0, clipT + y0 - top, x1 - x0, y1 - y0);
                 }
+                foreach (WebBox box in layout.Boxes)
+                    if (box.HasBorder)
+                        DrawBoxBorder(canvas, box, Argb(box.BorderColor), top, clipL, clipR, clipT, clipB);
             }
 
             int first = layout.FirstLineAtOrBelow(top);
@@ -2069,6 +2076,78 @@ namespace ZonderqOS.GUI.Apps
         }
 
         private static Color Argb(uint argb) => Color.FromArgb((int)(argb | 0xFF000000));
+
+        /// <summary>Draws one rectangle, clipped to the page view.</summary>
+        private static void FillClipped(Canvas canvas, Color color, int x, int y, int w, int h,
+            int clipL, int clipR, int clipT, int clipB)
+        {
+            int x0 = Math.Max(x, clipL), x1 = Math.Min(x + w, clipR);
+            int y0 = Math.Max(y, clipT), y1 = Math.Min(y + h, clipB);
+            if (x1 > x0 && y1 > y0)
+                canvas.DrawFilledRectangle(color, x0, y0, x1 - x0, y1 - y0);
+        }
+
+        /// <summary>
+        /// A box's four borders in layout coordinates (box.Y is a page coordinate), clipped to the
+        /// view. Dashed and dotted styles are drawn as segments; double as two thin lines.
+        /// </summary>
+        private void DrawBoxBorder(Canvas canvas, WebBox box, Color color, int top,
+            int clipL, int clipR, int clipT, int clipB)
+        {
+            int x = ViewX + box.X, w = box.Width, h = box.Height;
+            int y = clipT + box.Y - top;
+            int t = box.BorderTop, r = box.BorderRight, b = box.BorderBottom, l = box.BorderLeft;
+            switch (box.BorderStyle)
+            {
+                case CssBorderStyle.Dashed:
+                case CssBorderStyle.Dotted:
+                {
+                    int on = box.BorderStyle == CssBorderStyle.Dotted ? Math.Max(1, l / 2) : Math.Max(2, l * 2);
+                    int step = on + Math.Max(1, on / 2);
+                    if (t > 0)
+                        for (int sx = 0; sx < w; sx += step)
+                            FillClipped(canvas, color, x + sx, y, on, t, clipL, clipR, clipT, clipB);
+                    if (b > 0)
+                        for (int sx = 0; sx < w; sx += step)
+                            FillClipped(canvas, color, x + sx, y + h - b, on, b, clipL, clipR, clipT, clipB);
+                    if (l > 0)
+                        for (int sy = 0; sy < h; sy += step)
+                            FillClipped(canvas, color, x, y + sy, l, on, clipL, clipR, clipT, clipB);
+                    if (r > 0)
+                        for (int sy = 0; sy < h; sy += step)
+                            FillClipped(canvas, color, x + w - r, y + sy, r, on, clipL, clipR, clipT, clipB);
+                    break;
+                }
+                case CssBorderStyle.Double:
+                {
+                    int part = Math.Max(1, t / 3);
+                    if (t >= 3)
+                    {
+                        FillClipped(canvas, color, x, y, w, part, clipL, clipR, clipT, clipB);
+                        FillClipped(canvas, color, x, y + t - part, w, part, clipL, clipR, clipT, clipB);
+                    }
+                    else if (t > 0)
+                        FillClipped(canvas, color, x, y, w, t, clipL, clipR, clipT, clipB);
+                    part = Math.Max(1, b / 3);
+                    if (b >= 3)
+                    {
+                        FillClipped(canvas, color, x, y + h - b, w, part, clipL, clipR, clipT, clipB);
+                        FillClipped(canvas, color, x, y + h - part, w, part, clipL, clipR, clipT, clipB);
+                    }
+                    else if (b > 0)
+                        FillClipped(canvas, color, x, y + h - b, w, b, clipL, clipR, clipT, clipB);
+                    FillClipped(canvas, color, x, y + t, l, Math.Max(0, h - t - b), clipL, clipR, clipT, clipB);
+                    FillClipped(canvas, color, x + w - r, y + t, r, Math.Max(0, h - t - b), clipL, clipR, clipT, clipB);
+                    break;
+                }
+                default:
+                    if (t > 0) FillClipped(canvas, color, x, y, w, t, clipL, clipR, clipT, clipB);
+                    if (b > 0) FillClipped(canvas, color, x, y + h - b, w, b, clipL, clipR, clipT, clipB);
+                    if (l > 0) FillClipped(canvas, color, x, y + t, l, Math.Max(0, h - t - b), clipL, clipR, clipT, clipB);
+                    if (r > 0) FillClipped(canvas, color, x + w - r, y + t, r, Math.Max(0, h - t - b), clipL, clipR, clipT, clipB);
+                    break;
+            }
+        }
 
         private int[] imageRow = new int[0];
 

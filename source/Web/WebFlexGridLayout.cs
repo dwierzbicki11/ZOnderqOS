@@ -96,7 +96,7 @@ namespace ZonderqOS.Web
             FinishLine();
             int top = _y + _pendingMargin;
             int l = Left + (cs.Display == CssDisplay.Inline ? fx.PadL : 0);
-            int r = Right - fx.PadR;
+            int r = Right - (cs.Display == CssDisplay.Inline ? fx.PadR : 0);
             if (cs.Display == CssDisplay.Inline && fx.Width != null)
             {
                 int cw = CssLen.Px(fx.Width, cs.FontPx, Math.Max(0, r - l), -1);
@@ -349,7 +349,7 @@ namespace ZonderqOS.Web
             if (it.IsText) return;
             float fp = it.Cs.FontPx;
             int mv = it.MarginT + it.MarginB;
-            int padV = it.Fx.BorderBox ? 0 : Math.Max(0, it.Cs.PadTop) + Math.Max(0, it.Cs.PadBottom);
+            int padV = it.Fx.BorderBox ? 0 : Math.Max(0, it.Cs.PadTop) + Math.Max(0, it.Cs.PadBottom) + it.Cs.BorderTopWidth + it.Cs.BorderBottomWidth;
             int h = CssLen.Px(it.Fx.Height, fp, heightBasis, -1);
             int minH = CssLen.Px(it.Fx.MinHeight, fp, heightBasis, -1);
             int maxH = CssLen.Px(it.Fx.MaxHeight, fp, heightBasis, -1);
@@ -403,7 +403,7 @@ namespace ZonderqOS.Web
             try { w = MeasureContent(it.Node, it.Cs, 0); }
             finally { _css.Pop(); }
             _measureBudget = saved - (local - Math.Max(0, _measureBudget));
-            return w + it.PadL + it.PadR;
+            return w + it.PadL + it.PadR + it.Cs.BorderLeftWidth + it.Cs.BorderRightWidth;
         }
 
         private int ParseWidth(string v, FlexItem it, int basis)
@@ -411,7 +411,7 @@ namespace ZonderqOS.Web
             if (v == null || v == "auto" || v == "none" || v == "content" || v == "min-content" || v == "max-content" || v == "fit-content") return -1;
             if (!CssLen.TryPx(v, it.IsText ? 16 : it.Cs.FontPx, basis, out int px)) return -1;
             px = Math.Max(0, Math.Min(px, 20000));
-            return it.Fx.BorderBox ? px : px + it.PadL + it.PadR;
+            return it.Fx.BorderBox ? px : px + it.PadL + it.PadR + (it.IsText ? 0 : it.Cs.BorderLeftWidth + it.Cs.BorderRightWidth);
         }
 
         private int ParseHeight(string v, FlexItem it, int basis)
@@ -420,7 +420,7 @@ namespace ZonderqOS.Web
             if (!CssLen.TryPx(v, it.IsText ? 16 : it.Cs.FontPx, basis, out int px) || px < 0) return -1;
             px = Math.Min(px, 4000);
             if (it.IsText || it.Fx.BorderBox) return px;
-            return px + Math.Max(0, it.Cs.PadTop) + Math.Max(0, it.Cs.PadBottom);
+            return px + Math.Max(0, it.Cs.PadTop) + Math.Max(0, it.Cs.PadBottom) + it.Cs.BorderTopWidth + it.Cs.BorderBottomWidth;
         }
 
         // ---- max-content measuring ----------------------------------------------------
@@ -762,7 +762,7 @@ namespace ZonderqOS.Web
                         int target = cross;
                         if (!it.IsText && CssLen.TryPx(it.Fx.MaxHeight, it.Cs.FontPx, heightBasis, out int maxH) && maxH >= 0)
                         {
-                            int padV = it.Fx.BorderBox ? 0 : Math.Max(0, it.Cs.PadTop) + Math.Max(0, it.Cs.PadBottom);
+                            int padV = it.Fx.BorderBox ? 0 : Math.Max(0, it.Cs.PadTop) + Math.Max(0, it.Cs.PadBottom) + it.Cs.BorderTopWidth + it.Cs.BorderBottomWidth;
                             int mv = it.MarginT + it.MarginB;
                             int cap = Math.Max(0, Math.Min(maxH, 4000) + padV + mv);
                             if (CssLen.TryPx(it.Fx.MinHeight, it.Cs.FontPx, heightBasis, out int minH) && minH >= 0)
