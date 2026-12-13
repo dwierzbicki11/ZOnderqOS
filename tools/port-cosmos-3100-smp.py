@@ -555,6 +555,12 @@ def patch_local_apic_and_irq_ctrl(root: Path) -> None:
     )
     replace_exact(
         p,
+        """        s_ticksPerMs = lapicTicksElapsed / CalibrationDurationMs;""",
+        """        s_ticksPerMs = Math.Max(1u, lapicTicksElapsed / CalibrationDurationMs);""",
+        "LocalApic CalibrateTimer non-zero",
+    )
+    replace_exact(
+        p,
         """        s_timerTickCount++;
 
         // Get current CPU ID from APIC
@@ -1501,7 +1507,7 @@ def patch_scheduler(root: Path) -> None:
                 return;
             }
             SchedulerThread? victim = s_currentScheduler.GetRunQueueThread(srcState, count - 1);
-            if (victim == null || (victim.Flags & SchedulerThreadFlags.Pinned) != 0)
+            if (victim == null || ReferenceEquals(victim, srcState.CurrentThread) || (victim.Flags & SchedulerThreadFlags.Pinned) != 0)
             {
                 return;
             }
