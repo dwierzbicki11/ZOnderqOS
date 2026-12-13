@@ -39,6 +39,11 @@ namespace ZonderqOS.SystemCore.Networking
         /// data ends at the next data or at the timeout.
         /// </summary>
         public HttpCancellation Cancellation { get; set; } = null;
+        /// <summary>
+        /// Opt-in HTTP/1.1 persistent connections from the bounded HttpConnectionPool (browser loads). Default false:
+        /// one connection per request with "Connection: close", exactly as OTA needs it. Ignored when ExtraTrustedRoot is set.
+        /// </summary>
+        public bool ReuseConnections { get; set; } = false;
         /// <summary>Cookie store consulted on every hop (null: no cookies are sent or kept, as for OTA).</summary>
         public IHttpCookieStore Cookies { get; set; } = null;
         /// <summary>Host of the top-level page a subresource is loaded for; null for a top-level navigation.</summary>
@@ -76,6 +81,10 @@ namespace ZonderqOS.SystemCore.Networking
         public long WaitMs;         // request sent until the response headers are read
         public long BodyMs;         // reading the body
         public int Hops;
+        public int Connects;        // TCP connections opened (a reused connection opens none)
+        public int TlsHandshakes;   // TLS handshakes performed (full + resumed)
+        public int TlsResumed;      // of those, abbreviated handshakes that resumed a session
+        public int Reused;          // requests served on a connection from the pool
     }
 
     public sealed class HttpDownloadResult
@@ -307,48 +316,145 @@ namespace ZonderqOS.SystemCore.Networking
         private static HttpDownloadResult ExecuteSingleHop(ParsedOtaUrl target, HttpDownloadOptions opts,
             string postBody, long maxBytes, Stream sink, Action<long, long> onProgress, int hop, out string redirectLocation)
         {
+            // A reused connection that the server already closed fails before any response byte: one transparent
+            // retry on a fresh connection, for GET only (a POST may already have been processed).
+            bool pooled = opts.ReuseConnections && opts.ExtraTrustedRoot == null;
+            bool mayRetry = pooled && postBody == null;
+            for (int attempt = 0; ; attempt++)
+            {
+                HttpDownloadResult r = ExecuteAttempt(target, opts, postBody, maxBytes, sink, onProgress, hop,
+                    pooled, forceFresh: attempt > 0, allowStaleRetry: mayRetry && attempt == 0,
+                    out redirectLocation, out bool retry);
+                if (!retry)
+                    return r;
+                HttpConnectionPool.CountStaleRetry();
+            }
+        }
+
+        private static bool HasToken(string headerValue, string token)
+        {
+            if (string.IsNullOrEmpty(headerValue))
+                return false;
+            string[] parts = headerValue.Split(',');
+            for (int i = 0; i < parts.Length; i++)
+            {
+                if (string.Equals(parts[i].Trim(), token, StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+            return false;
+        }
+
+        /// <summary>Largest response body of a redirect or error that is read just to keep the connection.</summary>
+        private const long MaxDrainBytes = 64 * 1024;
+
+        /// <summary>
+        /// Reads the (small) body of a redirect or error response so the connection can be reused.
+        /// True only when the response ended exactly at its framing boundary with nothing left over.
+        /// </summary>
+        private static bool DrainForReuse(BufferedHttpReader reader, Dictionary<string, string> headers, int statusCode, byte[] buf)
+        {
+            if (statusCode == 204 || statusCode == 304)
+                return reader.Buffered == 0;
+            bool chunked = headers.TryGetValue("transfer-encoding", out string te) &&
+                           te.IndexOf("chunked", StringComparison.OrdinalIgnoreCase) >= 0;
+            if (chunked)
+            {
+                return ReadChunkedBody(reader, Stream.Null, null, buf, MaxDrainBytes, null, out _, out _, out bool clean) &&
+                       clean && reader.Buffered == 0;
+            }
+            if (headers.TryGetValue("content-length", out string clStr) &&
+                long.TryParse(clStr.Trim(), out long len) && len >= 0 && len <= MaxDrainBytes)
+            {
+                while (len > 0)
+                {
+                    int read = reader.Read(buf, 0, len < buf.Length ? (int)len : buf.Length);
+                    if (read <= 0)
+                        return false;
+                    len -= read;
+                }
+                return reader.Buffered == 0;
+            }
+            return false;
+        }
+
+        private static HttpDownloadResult ExecuteAttempt(ParsedOtaUrl target, HttpDownloadOptions opts,
+            string postBody, long maxBytes, Stream sink, Action<long, long> onProgress, int hop,
+            bool pooled, bool forceFresh, bool allowStaleRetry, out string redirectLocation, out bool retry)
+        {
             redirectLocation = null;
+            retry = false;
             HttpTimings tm = opts.Timings;
             long t0 = Stopwatch.GetTimestamp();
-            if (tm != null) tm.Hops++;
-
-            string ipText = ResolveHost(target.Host, opts.DnsResolver, out string dnsError);
-            if (string.IsNullOrEmpty(ipText))
-            {
-                return new HttpDownloadResult { Success = false, Error = dnsError };
-            }
-
-            if (!IPAddress.TryParse(ipText, out IPAddress remoteIp))
-            {
-                return new HttpDownloadResult { Success = false, Error = "Invalid resolved IP address: " + ipText };
-            }
+            if (tm != null && !forceFresh) tm.Hops++;
 
             int timeoutMs = Math.Max(1000, Math.Min(opts.TimeoutMs, 60000));
-            if (tm != null) tm.DnsMs += Lap(ref t0);
-            if (opts.Cancellation != null && opts.Cancellation.IsCancelled)
-                return new HttpDownloadResult { Success = false, Error = HttpCancellation.CancelledError };
-
-            TcpClient tcp = null;
-            NetworkStream netStream = null;
-            ManagedTlsConnection tls = null;
+            HttpConnection conn = null;
+            bool reused = false;
+            bool reserved = false;
+            string key = null;
             BufferedHttpReader reader = null;
             byte[] buf = null;
+            bool reusable = false;
+            long requestSentAt = 0;
 
             try
             {
-                tcp = ConnectWithRetry(remoteIp, target.Port, timeoutMs);
-                netStream = tcp.GetStream();
-                if (tm != null) tm.ConnectMs += Lap(ref t0);
-                opts.Cancellation?.ThrowIfCancelled();
-
-                Stream ioStream = netStream;
-                if (target.IsHttps)
+                if (pooled)
                 {
-                    tls = ManagedTlsConnection.Connect(netStream, target.Host, opts.ExtraTrustedRoot);
-                    ioStream = tls.Stream;
-                    if (tm != null) tm.TlsMs += Lap(ref t0);
+                    key = (target.IsHttps ? "https://" : "http://") + (target.Host ?? string.Empty).ToLowerInvariant() + ":" + target.Port;
+                    conn = HttpConnectionPool.Acquire(key, opts.Cancellation, timeoutMs, forceFresh, out reserved);
+                    reused = conn != null;
+                }
+
+                if (reused)
+                {
+                    HttpConnectionPool.CountReuse();
+                    if (tm != null) tm.Reused++;
+                    try
+                    {
+                        if (conn.Tcp.Client != null)
+                        {
+                            conn.Tcp.Client.ReceiveTimeout = timeoutMs;
+                            conn.Tcp.Client.SendTimeout = timeoutMs;
+                        }
+                    }
+                    catch { }
                     opts.Cancellation?.ThrowIfCancelled();
                 }
+                else
+                {
+                    conn = new HttpConnection { Key = key, Counted = reserved, Generation = reserved ? HttpConnectionPool.CurrentGeneration : 0 };
+
+                    string ipText = ResolveHost(target.Host, opts.DnsResolver, out string dnsError);
+                    if (string.IsNullOrEmpty(ipText))
+                        return new HttpDownloadResult { Success = false, Error = dnsError };
+
+                    if (!IPAddress.TryParse(ipText, out IPAddress remoteIp))
+                        return new HttpDownloadResult { Success = false, Error = "Invalid resolved IP address: " + ipText };
+
+                    if (tm != null) tm.DnsMs += Lap(ref t0);
+                    if (opts.Cancellation != null && opts.Cancellation.IsCancelled)
+                        return new HttpDownloadResult { Success = false, Error = HttpCancellation.CancelledError };
+
+                    conn.Tcp = ConnectWithRetry(remoteIp, target.Port, timeoutMs);
+                    HttpConnectionPool.CountConnect();
+                    if (tm != null) tm.Connects++;
+                    conn.Net = conn.Tcp.GetStream();
+                    if (tm != null) tm.ConnectMs += Lap(ref t0);
+                    opts.Cancellation?.ThrowIfCancelled();
+
+                    conn.Io = conn.Net;
+                    if (target.IsHttps)
+                    {
+                        conn.Tls = ManagedTlsConnection.Connect(conn.Net, target.Host, opts.ExtraTrustedRoot, pooled);
+                        conn.Io = conn.Tls.Stream;
+                        HttpConnectionPool.CountTls(conn.Tls.Resumed);
+                        if (tm != null) { tm.TlsHandshakes++; if (conn.Tls.Resumed) tm.TlsResumed++; }
+                        if (tm != null) tm.TlsMs += Lap(ref t0);
+                        opts.Cancellation?.ThrowIfCancelled();
+                    }
+                }
+                Stream ioStream = conn.Io;
 
                 bool post = postBody != null;
                 HttpRequestInfo cookieInfo = DescribeForCookies(target, opts, post, hop);
@@ -361,17 +467,24 @@ namespace ZonderqOS.SystemCore.Networking
                     CookieHeaderLine(cookieInfo, opts) +
                     (post ? "Content-Type: application/x-www-form-urlencoded\r\nContent-Length: " +
                             Encoding.ASCII.GetByteCount(postBody) + "\r\n" : string.Empty) +
-                    "Connection: close\r\n\r\n" +
+                    (pooled ? "Connection: keep-alive\r\n\r\n" : "Connection: close\r\n\r\n") +
                     (post ? postBody : string.Empty);
 
                 byte[] requestBytes = Encoding.ASCII.GetBytes(requestText);
+                requestSentAt = Stopwatch.GetTimestamp();
+                HttpConnectionPool.CountRequest();
                 ioStream.Write(requestBytes, 0, requestBytes.Length);
                 ioStream.Flush();
 
                 reader = new BufferedHttpReader(ioStream, RentReaderBuffer());
                 if (!TryReadResponseHeaders(reader, out int statusCode, out Dictionary<string, string> headers,
-                        out List<string> setCookies, out string hdrErr))
+                        out List<string> setCookies, out bool http11, out string hdrErr))
                 {
+                    if (reused && allowStaleRetry && reader.StreamBytes == 0 && !IsCancelled(opts) && !LooksLikeTimeout(requestSentAt, timeoutMs))
+                    {
+                        retry = true;
+                        return null;
+                    }
                     return new HttpDownloadResult { Success = false, Error = hdrErr };
                 }
                 if (cookieInfo != null && setCookies != null && setCookies.Count > 0)
@@ -382,9 +495,21 @@ namespace ZonderqOS.SystemCore.Networking
                 if (tm != null) tm.WaitMs += Lap(ref t0);
                 opts.Cancellation?.ThrowIfCancelled();
 
+                bool isChunked = headers.TryGetValue("transfer-encoding", out string te) &&
+                                 te.IndexOf("chunked", StringComparison.OrdinalIgnoreCase) >= 0;
+                // Only a response that frames its body exactly may leave the connection open.
+                bool canKeep = pooled && http11 && statusCode >= 200 &&
+                               !(headers.TryGetValue("connection", out string connHdr) && HasToken(connHdr, "close")) &&
+                               !(isChunked && headers.ContainsKey("content-length"));
+
                 if (statusCode == 301 || statusCode == 302 || statusCode == 303 ||
                     statusCode == 307 || statusCode == 308)
                 {
+                    if (canKeep)
+                    {
+                        buf = RentTransferBuffer();
+                        reusable = DrainForReuse(reader, headers, statusCode, buf);
+                    }
                     if (headers.TryGetValue("location", out string loc) && !string.IsNullOrWhiteSpace(loc))
                     {
                         redirectLocation = loc;
@@ -400,6 +525,11 @@ namespace ZonderqOS.SystemCore.Networking
 
                 if (statusCode != 200)
                 {
+                    if (canKeep)
+                    {
+                        buf = RentTransferBuffer();
+                        reusable = DrainForReuse(reader, headers, statusCode, buf);
+                    }
                     return new HttpDownloadResult
                     {
                         Success = false,
@@ -407,9 +537,6 @@ namespace ZonderqOS.SystemCore.Networking
                         Error = "HTTP server returned status " + statusCode + "."
                     };
                 }
-
-                bool isChunked = headers.TryGetValue("transfer-encoding", out string te) &&
-                                 te.IndexOf("chunked", StringComparison.OrdinalIgnoreCase) >= 0;
 
                 long contentLength = -1;
                 if (!isChunked && headers.TryGetValue("content-length", out string clStr))
@@ -437,10 +564,11 @@ namespace ZonderqOS.SystemCore.Networking
                 Sha256Digest sha = opts.ComputeSha256 ? new Sha256Digest() : null;
                 buf = RentTransferBuffer();
                 long totalReceived = 0;
+                bool framedExactly = false;
 
                 if (isChunked)
                 {
-                    if (!ReadChunkedBody(reader, sink, sha, buf, maxBytes, onProgress, out totalReceived, out string chunkErr))
+                    if (!ReadChunkedBody(reader, sink, sha, buf, maxBytes, onProgress, out totalReceived, out string chunkErr, out bool cleanEnd))
                     {
                         return new HttpDownloadResult
                         {
@@ -450,6 +578,7 @@ namespace ZonderqOS.SystemCore.Networking
                             Error = chunkErr
                         };
                     }
+                    framedExactly = cleanEnd;
                 }
                 else if (contentLength >= 0)
                 {
@@ -474,6 +603,7 @@ namespace ZonderqOS.SystemCore.Networking
                         remaining -= read;
                         onProgress?.Invoke(totalReceived, contentLength);
                     }
+                    framedExactly = true;
                 }
                 else
                 {
@@ -508,6 +638,7 @@ namespace ZonderqOS.SystemCore.Networking
                 }
                 if (tm != null) tm.BodyMs += Lap(ref t0);
 
+                reusable = canKeep && framedExactly && reader.Buffered == 0;
                 return new HttpDownloadResult
                 {
                     Success = true,
@@ -523,6 +654,13 @@ namespace ZonderqOS.SystemCore.Networking
             }
             catch (Exception ex)
             {
+                // A reused connection that broke before the response started (reset, closed by the server).
+                if (reused && allowStaleRetry && (reader == null || reader.StreamBytes == 0) && !IsCancelled(opts) &&
+                    !LooksLikeTimeout(requestSentAt, timeoutMs))
+                {
+                    retry = true;
+                    return null;
+                }
                 return new HttpDownloadResult
                 {
                     Success = false,
@@ -535,10 +673,25 @@ namespace ZonderqOS.SystemCore.Networking
                     ReturnTransferBuffer(buf);
                 if (reader != null)
                     ReturnReaderBuffer(reader.DetachBuffer());
-                try { tls?.Dispose(); } catch { }
-                try { netStream?.Close(); } catch { }
-                SafeCloseTcpClient(tcp);
+                if (conn != null)
+                {
+                    if (reusable && pooled)
+                        HttpConnectionPool.Release(conn);
+                    else
+                        HttpConnectionPool.Discard(conn);
+                }
             }
+        }
+
+        private static bool IsCancelled(HttpDownloadOptions opts) => opts.Cancellation != null && opts.Cancellation.IsCancelled;
+
+        /// <summary>A failure that took (nearly) the whole timeout was a stalled server, not a closed connection: no retry.</summary>
+        private static bool LooksLikeTimeout(long requestSentAt, int timeoutMs)
+        {
+            if (requestSentAt == 0)
+                return false;
+            long ms = (Stopwatch.GetTimestamp() - requestSentAt) * 1000 / Stopwatch.Frequency;
+            return ms >= timeoutMs * 8L / 10;
         }
 
         private static TcpClient ConnectWithRetry(IPAddress remoteIp, int port, int timeoutMs)
@@ -569,13 +722,7 @@ namespace ZonderqOS.SystemCore.Networking
             throw lastError ?? new SocketException();
         }
 
-        private static void SafeCloseTcpClient(TcpClient client)
-        {
-            if (client == null)
-                return;
-            try { client.Client?.Close(1000); } catch { }
-            try { client.Close(); } catch { }
-        }
+        private static void SafeCloseTcpClient(TcpClient client) => HttpConnectionPool.SafeCloseTcpClient(client);
 
         private static string ResolveHost(string host, Func<string, string> customResolver, out string error)
         {
@@ -614,9 +761,10 @@ namespace ZonderqOS.SystemCore.Networking
         private const int MaxSetCookieHeaders = 64;
 
         private static bool TryReadResponseHeaders(BufferedHttpReader reader, out int statusCode,
-            out Dictionary<string, string> headers, out List<string> setCookies, out string error)
+            out Dictionary<string, string> headers, out List<string> setCookies, out bool http11, out string error)
         {
             statusCode = 0;
+            http11 = false;
             setCookies = null;
             headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             error = string.Empty;
@@ -630,6 +778,7 @@ namespace ZonderqOS.SystemCore.Networking
             }
 
             // Expected: HTTP/1.1 200 OK
+            http11 = statusLine.StartsWith("HTTP/1.1", StringComparison.OrdinalIgnoreCase);
             int sp1 = statusLine.IndexOf(' ');
             if (sp1 <= 0 || !statusLine.StartsWith("HTTP/", StringComparison.OrdinalIgnoreCase))
             {
@@ -684,9 +833,10 @@ namespace ZonderqOS.SystemCore.Networking
         }
 
         private static bool ReadChunkedBody(BufferedHttpReader reader, Stream sink, Sha256Digest sha,
-            byte[] buf, long maxBytes, Action<long, long> onProgress, out long totalReceived, out string error)
+            byte[] buf, long maxBytes, Action<long, long> onProgress, out long totalReceived, out string error, out bool cleanEnd)
         {
             totalReceived = 0;
+            cleanEnd = false;
             error = string.Empty;
             int lineBudget = 0;
 
@@ -711,12 +861,18 @@ namespace ZonderqOS.SystemCore.Networking
                 if (chunkSize == 0)
                 {
                     // Drain optional trailer lines until empty line.
+                    // cleanEnd: the final empty line was seen, so the response ended exactly here.
                     int trailerBudget = 0;
                     for (int t = 0; t < 64; t++)
                     {
                         string trailer = reader.ReadLineAscii(4096, ref trailerBudget);
-                        if (string.IsNullOrEmpty(trailer))
+                        if (trailer == null)
                             break;
+                        if (trailer.Length == 0)
+                        {
+                            cleanEnd = trailerBudget <= 64 * 1024;
+                            break;
+                        }
                     }
                     return true;
                 }
@@ -809,6 +965,12 @@ namespace ZonderqOS.SystemCore.Networking
                 this.buffer = rentedBuffer ?? new byte[ReaderBufferSize];
             }
 
+            /// <summary>Bytes taken from the stream so far (0: the peer sent nothing yet).</summary>
+            public long StreamBytes { get; private set; }
+
+            /// <summary>Bytes read from the stream but not yet consumed.</summary>
+            public int Buffered => len - pos;
+
             public byte[] DetachBuffer()
             {
                 byte[] b = buffer;
@@ -826,7 +988,9 @@ namespace ZonderqOS.SystemCore.Networking
                     pos += copy;
                     return copy;
                 }
-                return stream.Read(dst, offset, count);
+                int n = stream.Read(dst, offset, count);
+                if (n > 0) StreamBytes += n;
+                return n;
             }
 
             public string ReadLineAscii(int maxTotalBytes, ref int totalBytes)
@@ -860,7 +1024,11 @@ namespace ZonderqOS.SystemCore.Networking
                     pos = 0;
                     len = stream.Read(buffer, 0, buffer.Length);
                     if (len <= 0)
+                    {
+                        len = 0;
                         return -1;
+                    }
+                    StreamBytes += len;
                 }
                 return buffer[pos++];
             }

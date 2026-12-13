@@ -41,6 +41,7 @@ namespace ZonderqOS.Web
                 IsTopLevelNavigation = kind == RequestKind.Page,
                 SiteForCookies = kind == RequestKind.Page ? null : pageUrl?.Host
             };
+            options.ReuseConnections = true;   // persistent connections from the bounded pool
             if (kind == RequestKind.Image)
                 options.Accept = "image/webp,image/png,image/jpeg,image/gif;q=0.9,*/*;q=0.5";
             return options;
@@ -122,7 +123,8 @@ namespace ZonderqOS.Web
                     (timings.TlsMs > 0 ? ", TLS " + Sec(timings.TlsMs) : string.Empty) +
                     ", server " + Sec(timings.WaitMs) + ", download " + Sec(timings.BodyMs) +
                     (timings.Hops > 1 ? " (" + timings.Hops + " requests)" : string.Empty) +
-                    ", decode " + Sec(decodeMs) + ", parse " + Sec(parseMs) + cssTiming;
+                    ", decode " + Sec(decodeMs) + ", parse " + Sec(parseMs) + cssTiming +
+                    ", page conn " + timings.Connects + " tls " + timings.TlsHandshakes + (timings.Reused > 0 ? " reused " + timings.Reused : string.Empty);
                 return p;
             }
 
@@ -173,6 +175,8 @@ namespace ZonderqOS.Web
             WebImageSet set = page.Images;
             int loaded = 0, failed = 0;
             long started = Stopwatch.GetTimestamp();
+            long connects0 = HttpConnectionPool.TcpConnects, tls0 = HttpConnectionPool.TlsFullHandshakes + HttpConnectionPool.TlsResumedHandshakes;
+            long requests0 = HttpConnectionPool.Requests, reused0 = HttpConnectionPool.ReusedConnections;
             WebImage img;
             while ((img = set.NextPending()) != null)
             {
@@ -217,7 +221,9 @@ namespace ZonderqOS.Web
                 onImage?.Invoke();
             }
             ImageSummary = loaded + failed == 0 ? string.Empty
-                : "images " + loaded + (failed > 0 ? " (+" + failed + " not shown)" : string.Empty) + " in " + Sec(Ms(started));
+                : "images " + loaded + (failed > 0 ? " (+" + failed + " not shown)" : string.Empty) + " in " + Sec(Ms(started)) +
+                  " (conn " + (HttpConnectionPool.TcpConnects - connects0) + " tls " + (HttpConnectionPool.TlsFullHandshakes + HttpConnectionPool.TlsResumedHandshakes - tls0) +
+                  " reqs " + (HttpConnectionPool.Requests - requests0) + " reused " + (HttpConnectionPool.ReusedConnections - reused0) + ")";
         }
 
         /// <summary>The last LoadImages run, for the status bar.</summary>

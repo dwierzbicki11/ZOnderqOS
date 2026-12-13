@@ -687,6 +687,8 @@ namespace ZonderqOS.SystemCore.Updates
         public static void PollBackground()
         {
             PollUsbBackground();
+            // Idle browser connections are released even when no page is loading.
+            global::ZonderqOS.SystemCore.Networking.HttpConnectionPool.Sweep();
             MaybeStartOnlineCheck(false);
             string onlineVersion = pendingOnlineNotifyVersion;
             if (onlineVersion != null)
