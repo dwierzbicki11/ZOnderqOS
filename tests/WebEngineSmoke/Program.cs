@@ -180,6 +180,7 @@ internal static class Program
         Images();
         Floats();
         LayoutTests.Run(Check);
+        CssLayoutTests.Run(Check);
         Robustness();
         CookieTests.Run(Check);
         Console.WriteLine(_failures == 0
@@ -650,8 +651,11 @@ internal static class Program
         CssSelector sel = CssSelectorParser.Parse("div.a > p.b#c:first-child");
         Check(sel != null && sel.Parts.Length == 2 && sel.Combinators[0] == '>', "compound and child combinator");
         Equal(1 * 65536 + 3 * 256 + 2, sel.Specificity, "specificity (1 id, 2 classes + 1 pseudo, 2 tags)");
-        Check(CssSelectorParser.Parse("a + b") == null && CssSelectorParser.Parse("p::before") == null && CssSelectorParser.Parse("a:hover") == null,
-            "sibling combinators, pseudo-elements and states never match");
+        CssSelector adj = CssSelectorParser.Parse("a + b");
+        CssSelector sib = CssSelectorParser.Parse("a ~ b");
+        Check(adj != null && adj.Combinators[0] == '+' && sib != null && sib.Combinators[0] == '~' &&
+              CssSelectorParser.Parse("p::before") == null && CssSelectorParser.Parse("a:hover") == null,
+            "sibling combinators parse; pseudo-elements and states never match");
 
         // Cascade: specificity, order, !important, inline style, inheritance.
         WebLayout l = Styled("<style>p{color:#111111} .x{color:#222222} p{color:#333333} #i{color:#444444}" +

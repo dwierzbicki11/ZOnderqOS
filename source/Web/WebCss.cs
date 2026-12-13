@@ -31,7 +31,18 @@ namespace ZonderqOS.Web
         public string[] Classes;
         public CssAttributeTest[] Attributes;
         public bool FirstChild, LastChild, Root, Link, Empty;
-        public CssCompound[] Not;   // :not(a, b): none may match
+        public bool FirstOfType, LastOfType, OnlyOfType;
+        public CssNth[] Nth;        // :nth-child() and its variants
+        public CssSelector[] Is;    // :is(...): any may match; the most specific one counts
+        public CssSelector[] Where; // :where(...): like :is(), but contributes no specificity
+        public CssSelector[] Not;   // :not(...): none may match
+    }
+
+    /// <summary>An :nth-child() argument: position = A*k + B (1-based).</summary>
+    public struct CssNth
+    {
+        public int A, B;
+        public byte Kind;           // 0 child, 1 last-child, 2 of-type, 3 last-of-type
     }
 
     public sealed class CssAttributeTest
@@ -39,6 +50,7 @@ namespace ZonderqOS.Web
         public string Name;
         public char Op;             // '\0' present, '=' equals, '~' word, '^' prefix, '$' suffix, '*' contains, '|' dash
         public string Value;
+        public bool CaseInsensitive; // [attr=value i]
     }
 
     public sealed class CssSelector
@@ -107,7 +119,13 @@ namespace ZonderqOS.Web
             "column-gap", "grid-gap", "grid-row-gap", "grid-column-gap", "grid-template-columns", "grid-template-rows",
             "grid-template-areas", "grid-template", "grid-auto-flow", "grid-auto-rows", "grid-auto-columns", "grid-column",
             "grid-row", "grid-area", "grid-column-start", "grid-column-end", "grid-row-start", "grid-row-end", "box-sizing",
-            "min-width", "min-height", "max-height", "padding-right"
+            "min-width", "min-height", "max-height", "padding-right",
+            // borders (drawn as boxes; style is parsed for border:none/solid/dashed/dotted)
+            "border", "border-top", "border-right", "border-bottom", "border-left", "border-width", "border-style",
+            "border-color", "border-top-width", "border-right-width", "border-bottom-width", "border-left-width",
+            "border-top-style", "border-right-style", "border-bottom-style", "border-left-style",
+            "border-top-color", "border-right-color", "border-bottom-color", "border-left-color",
+            "border-radius"
         };
 
         public const int MaxRules = 20000;
@@ -392,13 +410,20 @@ namespace ZonderqOS.Web
         }
     }
 
-    /// <summary>Selector parsing (CSS level 3 subset; sibling combinators and pseudo-elements never match).</summary>
+    /// <summary>
+    /// Selector parsing (CSS level 3/4 subset): type, class, id, attribute tests, combinators
+    /// (descendant, child, adjacent and general sibling), :first/last/only-child,
+    /// :nth-child() and the of-type forms, :root, :link, :empty, :not(), :is() and :where().
+    /// Pseudo-elements and interactive states (::before, :hover, ...) still never match.
+    /// </summary>
     public static class CssSelectorParser
     {
-        public static CssSelector Parse(string text)
+        public static CssSelector Parse(string text) => Parse(text, 0);
+
+        internal static CssSelector Parse(string text, int depth)
         {
             text = text.Trim();
-            if (text.Length == 0 || text.Length > 512)
+            if (text.Length == 0 || text.Length > 512 || depth > 8)
                 return null;
             var parts = new List<CssCompound>();
             var combinators = new List<char>();
@@ -416,13 +441,12 @@ namespace ZonderqOS.Web
                 }
                 if (ch == '>' || ch == '+' || ch == '~')
                 {
-                    if (ch != '>') return null;      // siblings: not supported
-                    if (parts.Count == 0) return null;
-                    pending = '>';
+                    if (parts.Count == 0 || pending == '>' || pending == '+' || pending == '~') return null;
+                    pending = ch;
                     p++;
                     continue;
                 }
-                CssCompound compound = ParseCompound(text, ref p, ref a, ref b, ref c);
+                CssCompound compound = ParseCompound(text, ref p, ref a, ref b, ref c, depth);
                 if (compound == null)
                     return null;
                 if (parts.Count > 0)
@@ -438,6 +462,9 @@ namespace ZonderqOS.Web
             for (int i = 1; i < parts.Count; i++)
             {
                 // Every id, class and tag an ancestor part names must be somewhere above the subject.
+                // A part reached through a sibling combinator is not an ancestor of the subject.
+                char comb = combinators[i - 1];
+                if (comb == '+' || comb == '~') continue;
                 CssCompound part = parts[i];
                 if (part.Id != null && !keys.Contains("#" + part.Id)) keys.Add("#" + part.Id);
                 if (part.Classes != null)
@@ -454,11 +481,29 @@ namespace ZonderqOS.Web
             };
         }
 
-        private static CssCompound ParseCompound(string s, ref int p, ref int a, ref int b, ref int c)
+        /// <summary>Adds a specificity triple, saturating each part at 255.</summary>
+        private static void Add(ref int a, ref int b, ref int c, int moreA, int moreB, int moreC)
+        {
+            a = Math.Min(255, a + moreA);
+            b = Math.Min(255, b + moreB);
+            c = Math.Min(255, c + moreC);
+        }
+
+        /// <summary>The largest specificity among the arguments (CSS :is()/:not() rules).</summary>
+        private static void AddMax(ref int a, ref int b, ref int c, List<CssSelector> list)
+        {
+            int best = 0;
+            foreach (CssSelector s in list)
+                if (s.Specificity > best) best = s.Specificity;
+            Add(ref a, ref b, ref c, (best >> 16) & 0xFF, (best >> 8) & 0xFF, best & 0xFF);
+        }
+
+        private static CssCompound ParseCompound(string s, ref int p, ref int a, ref int b, ref int c, int depth)
         {
             var cmp = new CssCompound();
             List<string> classes = null;
             List<CssAttributeTest> attrs = null;
+            List<CssNth> nth = null;
             bool any = false;
             while (p < s.Length)
             {
@@ -512,8 +557,9 @@ namespace ZonderqOS.Web
                     string arg = null;
                     if (p < s.Length && s[p] == '(')
                     {
-                        int depth = 1, q = p + 1;
-                        while (q < s.Length && depth > 0) { if (s[q] == '(') depth++; else if (s[q] == ')') depth--; q++; }
+                        int level = 1, q = p + 1;
+                        while (q < s.Length && level > 0) { if (s[q] == '(') level++; else if (s[q] == ')') level--; q++; }
+                        if (level != 0) return null;
                         arg = s.Substring(p + 1, Math.Max(0, q - p - 2));
                         p = q;
                     }
@@ -522,23 +568,52 @@ namespace ZonderqOS.Web
                         case "first-child": cmp.FirstChild = true; b++; break;
                         case "last-child": cmp.LastChild = true; b++; break;
                         case "only-child": cmp.FirstChild = cmp.LastChild = true; b++; break;
+                        case "first-of-type": cmp.FirstOfType = true; b++; break;
+                        case "last-of-type": cmp.LastOfType = true; b++; break;
+                        case "only-of-type": cmp.OnlyOfType = true; b++; break;
                         case "root": cmp.Root = true; b++; break;
                         case "link": case "any-link": cmp.Link = true; b++; break;
                         case "empty": cmp.Empty = true; b++; break;
-                        case "not":
+                        case "nth-child": case "nth-last-child": case "nth-of-type": case "nth-last-of-type":
                         {
-                            var nots = new List<CssCompound>();
+                            if (!ParseNth(arg ?? string.Empty, out int na, out int nb)) return null;
+                            byte kind = name == "nth-last-child" ? (byte)1 : name == "nth-of-type" ? (byte)2 : name == "nth-last-of-type" ? (byte)3 : (byte)0;
+                            (nth ??= new List<CssNth>()).Add(new CssNth { A = na, B = nb, Kind = kind });
+                            b++;
+                            break;
+                        }
+                        case "not":
+                        case "is":
+                        case "where":
+                        {
+                            var list = new List<CssSelector>();
                             foreach (string alt in CssStyleSheet.SplitTopLevel(arg ?? string.Empty, ','))
                             {
-                                int q = 0, x = 0, y = 0, z = 0;
-                                string t = alt.Trim();
-                                CssCompound inner = ParseCompound(t, ref q, ref x, ref y, ref z);
-                                if (inner == null || q != t.Length) return null; // complex :not() is not supported
-                                nots.Add(inner);
-                                a += x; b += y; c += z;
+                                CssSelector inner = Parse(alt, depth + 1);
+                                if (inner == null) return null; // a selector the engine cannot match makes the rule unusable
+                                list.Add(inner);
                             }
-                            if (cmp.Not != null) nots.AddRange(cmp.Not);
-                            cmp.Not = nots.ToArray();
+                            if (list.Count == 0) return null;
+                            if (name == "not")
+                            {
+                                var merged = new List<CssSelector>(cmp.Not ?? Array.Empty<CssSelector>());
+                                merged.AddRange(list);
+                                cmp.Not = merged.ToArray();
+                                AddMax(ref a, ref b, ref c, list);
+                            }
+                            else if (name == "is")
+                            {
+                                var merged = new List<CssSelector>(cmp.Is ?? Array.Empty<CssSelector>());
+                                merged.AddRange(list);
+                                cmp.Is = merged.ToArray();
+                                AddMax(ref a, ref b, ref c, list);
+                            }
+                            else
+                            {
+                                var merged = new List<CssSelector>(cmp.Where ?? Array.Empty<CssSelector>());
+                                merged.AddRange(list);
+                                cmp.Where = merged.ToArray();
+                            }
                             break;
                         }
                         // States a page without JavaScript or input never has.
@@ -554,7 +629,35 @@ namespace ZonderqOS.Web
                 return null;
             cmp.Classes = classes?.ToArray();
             cmp.Attributes = attrs?.ToArray();
+            cmp.Nth = nth?.ToArray();
             return cmp;
+        }
+
+        /// <summary>Parses an :nth-*() argument: odd, even, a number, or An+B.</summary>
+        private static bool ParseNth(string v, out int a, out int b)
+        {
+            a = 0; b = 0;
+            var compact = new StringBuilder(v.Length);
+            foreach (char ch in v)
+                if (!char.IsWhiteSpace(ch)) compact.Append(char.ToLowerInvariant(ch));
+            v = compact.ToString();
+            if (v.Length == 0) return false;
+            if (v == "odd") { a = 2; b = 1; return true; }
+            if (v == "even") { a = 2; b = 0; return true; }
+            if (CssValues.Number(v, out float only)) { b = (int)only; return true; }
+            int n = v.IndexOf('n');
+            if (n < 0) return false;
+            string left = v.Substring(0, n).Trim();
+            string right = v.Substring(n + 1).Trim();
+            if (left.Length == 0 || left == "+") a = 1;
+            else if (left == "-") a = -1;
+            else if (!CssValues.Number(left, out float av)) return false;
+            else a = (int)av;
+            if (right.Length == 0) { b = 0; return true; }
+            if (right[0] != '+' && right[0] != '-') return false;
+            if (!CssValues.Number(right, out float bv)) return false;
+            b = (int)bv;
+            return true;
         }
 
         private static CssAttributeTest ParseAttribute(string inner)
@@ -569,11 +672,15 @@ namespace ZonderqOS.Web
                 return null;
             string name = inner.Substring(0, op).Trim().ToLowerInvariant();
             string value = inner.Substring(eq + 1).Trim();
+            bool insensitive = false;
             if (value.EndsWith(" i", StringComparison.OrdinalIgnoreCase) || value.EndsWith(" s", StringComparison.OrdinalIgnoreCase))
+            {
+                insensitive = value.EndsWith(" i", StringComparison.OrdinalIgnoreCase);
                 value = value.Substring(0, value.Length - 2).Trim();
+            }
             if (value.Length >= 2 && (value[0] == '"' || value[0] == '\'') && value[value.Length - 1] == value[0])
                 value = value.Substring(1, value.Length - 2);
-            return name.Length == 0 ? null : new CssAttributeTest { Name = name, Op = kind, Value = value };
+            return name.Length == 0 ? null : new CssAttributeTest { Name = name, Op = kind, Value = value, CaseInsensitive = insensitive };
         }
 
         private static bool IsNameChar(char ch) => char.IsLetterOrDigit(ch) || ch == '-' || ch == '_' || ch > 127 || ch == '\\';
@@ -741,7 +848,21 @@ namespace ZonderqOS.Web
             { "goldenrod", 0xDAA520 }, { "darkkhaki", 0xBDB76B }, { "olivedrab", 0x6B8E23 }, { "yellowgreen", 0x9ACD32 },
             { "limegreen", 0x32CD32 }, { "mediumseagreen", 0x3CB371 }, { "lightseagreen", 0x20B2AA }, { "turquoise", 0x40E0D0 },
             { "deepskyblue", 0x00BFFF }, { "mediumblue", 0x0000CD }, { "darkslateblue", 0x483D8B }, { "slateblue", 0x6A5ACD },
-            { "hotpink", 0xFF69B4 }, { "deeppink", 0xFF1493 }, { "orangered", 0xFF4500 }, { "indianred", 0xCD5C5C }
+            { "hotpink", 0xFF69B4 }, { "deeppink", 0xFF1493 }, { "orangered", 0xFF4500 }, { "indianred", 0xCD5C5C },
+            // The rest of the CSS named colours.
+            { "aquamarine", 0x7FFFD4 }, { "azure", 0xF0FFFF }, { "blueviolet", 0x8A2BE2 }, { "burlywood", 0xDEB887 },
+            { "chartreuse", 0x7FFF00 }, { "darkmagenta", 0x8B008B }, { "darkolivegreen", 0x556B2F },
+            { "darkorchid", 0x9932CC }, { "darksalmon", 0xE9967A }, { "darkseagreen", 0x8FBC8F },
+            { "darkturquoise", 0x00CED1 }, { "greenyellow", 0xADFF2F }, { "lavenderblush", 0xFFF0F5 },
+            { "lawngreen", 0x7CFC00 }, { "lightcoral", 0xF08080 }, { "lightgoldenrodyellow", 0xFAFAD2 },
+            { "lightsalmon", 0xFFA07A }, { "lightskyblue", 0x87CEFA }, { "mediumaquamarine", 0x66CDAA },
+            { "mediumorchid", 0xBA55D3 }, { "mediumpurple", 0x9370DB }, { "mediumslateblue", 0x7B68EE },
+            { "mediumspringgreen", 0x00FA9A }, { "mediumturquoise", 0x48D1CC }, { "mediumvioletred", 0xC71585 },
+            { "navajowhite", 0xFFDEAD }, { "palegoldenrod", 0xEEE8AA }, { "paleturquoise", 0xAFEEEE },
+            { "palevioletred", 0xDB7093 }, { "peachpuff", 0xFFDAB9 }, { "peru", 0xCD853F }, { "plum", 0xDDA0DD },
+            { "rosybrown", 0xBC8F8F }, { "saddlebrown", 0x8B4513 }, { "sandybrown", 0xF4A460 },
+            { "springgreen", 0x00FF7F }, { "thistle", 0xD8BFD8 }, { "darkslategrey", 0x2F4F4F },
+            { "lightslategrey", 0x778899 }, { "dimgrey", 0x696969 }, { "slategrey", 0x708090 }
         };
 
         private static bool Named(string v, out uint argb)
@@ -838,10 +959,11 @@ namespace ZonderqOS.Web
         }
     }
 
-    public enum CssDisplay : byte { Default, None, Inline, Block }
+    public enum CssDisplay : byte { Default, None, Inline, Block, InlineBlock }
     public enum CssAlign : byte { Default, Left, Center, Right }
     public enum CssDecoration : byte { Default, None, Underline }
     public enum CssFloat : byte { None, Left, Right }
+    public enum CssBorderStyle : byte { None, Solid, Dashed, Dotted, Double }
 
     /// <summary>The computed values the layout uses for one element.</summary>
     public sealed class CssComputed
@@ -858,13 +980,32 @@ namespace ZonderqOS.Web
         public bool Invisible;
         public Dictionary<string, string> Vars;
 
-        // Not inherited
+        // Not inherited: the box model
         public CssDisplay Display;
         public uint Background;         // 0 = transparent
-        public int MarginTop = -1, MarginBottom = -1;   // -1 = not set
-        public int Indent;              // margin-left + padding-left, px
-        public int PadTop, PadBottom;
+        public int MarginTop = -1, MarginBottom = -1;   // -1 = not set (tag defaults apply)
+        public int MarginLeft, MarginRight;             // px; auto is flagged below
+        public bool MarginLeftAuto, MarginRightAuto;
+        public bool MarginTopSet, MarginBottomSet, MarginLeftSet, MarginRightSet;
+        public int PadTop, PadBottom, PadLeft, PadRight;
+        public int BorderTop, BorderBottom, BorderLeft, BorderRight;
+        public CssBorderStyle BorderStyle;               // uniform style; None unless a border shorthand/style set one
+        public uint BorderColor;                         // 0 = currentColor
+        public bool BorderColorSet;
+        public bool BorderBox;                           // box-sizing: border-box
+        // Percentages and calc() need the containing block: kept as lower-case specs and
+        // resolved by the layout. null for plain lengths (the common case).
+        public string MarginTopSpec, MarginBottomSpec, MarginLeftSpec, MarginRightSpec;
+        public string PadTopSpec, PadBottomSpec, PadLeftSpec, PadRightSpec;
+        public string WidthSpec, MinWidthSpec, MaxWidthSpec, HeightSpec, MinHeightSpec, MaxHeightSpec;
         public int Width = -1;          // px of the content box, -1 = auto
+        public int MinWidth = -1;       // -1 = none
+        public int MaxWidth = -1;       // -1 = none
+        public int Height = -1;         // px of the content box, -1 = auto
+        public int MinHeight = -1;
+        public int MaxHeight = -1;
+        public bool WidthSet, HeightSet, MinWidthSet, MaxWidthSet, MinHeightSet, MaxHeightSet;
+        public int Indent;              // margin-left + border-left + padding-left, px (fast path)
         public bool CenterBox;          // margin-left/right: auto
         public CssDecoration Decoration;
         public bool OffScreen;          // positioned away or clipped: text for screen readers only
@@ -874,6 +1015,11 @@ namespace ZonderqOS.Web
         public bool Grid;               // display:grid (inline-grid is laid out inline)
         public CssFlexData Fx;          // flex/grid container and item properties (null: all defaults)
         public bool Clear;              // clear: left, right or both: start below floats
+
+        public bool InlineLevel => Display == CssDisplay.Inline || Display == CssDisplay.InlineBlock;
+        public bool HasBorder => BorderTop > 0 || BorderRight > 0 || BorderBottom > 0 || BorderLeft > 0;
+        public int BorderAndPadX => BorderLeft + BorderRight + PadLeft + PadRight;
+        public int BorderAndPadY => BorderTop + BorderBottom + PadTop + PadBottom;
 
         public CssComputed InheritFrom()
         {
@@ -907,6 +1053,8 @@ namespace ZonderqOS.Web
         private bool _filter;
 
         public int RuleCount { get; private set; }
+        /// <summary>A style attribute was seen: the page must be drawn with page styles even without rules.</summary>
+        public bool SawInlineStyle { get; private set; }
 
         /// <summary>
         /// The walker enters an element (after computing its style, before its children).
@@ -1027,9 +1175,12 @@ namespace ZonderqOS.Web
             }
             string inline = n.GetAttribute("style");
             CssDeclaration[] inlineDecls = string.IsNullOrEmpty(inline) ? null : CssStyleSheet.ParseDeclarations(inline);
-            if (inlineDecls != null)
+            if (inlineDecls != null && inlineDecls.Length > 0)
+            {
+                SawInlineStyle = true;
                 foreach (CssDeclaration d in inlineDecls)
                     (d.Important ? _important : _normal).Add(d);
+            }
 
             // Custom properties first: other declarations of this element may use them.
             bool ownVars = false;
@@ -1037,9 +1188,10 @@ namespace ZonderqOS.Web
             ApplyVars(s, _important, ref ownVars);
             Dictionary<string, string> props = null;
             _box.Clear();
+            _boxKeys.Clear();
             foreach (CssDeclaration d in _normal) Apply(s, parent, d, ref props);
             foreach (CssDeclaration d in _important) Apply(s, parent, d, ref props);
-            FinishBox(s, props, parent);
+            FinishBox(s, props, parent, n);
             return s;
         }
 
@@ -1139,20 +1291,66 @@ namespace ZonderqOS.Web
             return MatchFrom(sel, 1, n);
         }
 
+        private static bool MatchAt(CssSelector sel, HtmlNode n, bool isRoot)
+        {
+            for (int i = 0; i < sel.Parts.Length; i++)
+                if (sel.Parts[i] == null) return false;
+            if (!MatchCompound(sel.Parts[0], n, isRoot))
+                return false;
+            return MatchFrom(sel, 1, n);
+        }
+
         private static bool MatchFrom(CssSelector sel, int part, HtmlNode n)
         {
             if (part >= sel.Parts.Length)
                 return true;
             char comb = sel.Combinators[part - 1];
-            HtmlNode p = n.Parent;
             if (comb == '>')
-                return p != null && p.Tag != null && MatchCompound(sel.Parts[part], p, p.Parent == null || p.Parent.Tag == null) && MatchFrom(sel, part + 1, p);
-            for (; p != null && p.Tag != null; p = p.Parent)
+            {
+                HtmlNode p = n.Parent;
+                return p != null && p.Tag != null &&
+                    MatchCompound(sel.Parts[part], p, p.Parent == null || p.Parent.Tag == null) && MatchFrom(sel, part + 1, p);
+            }
+            if (comb == '+')
+            {
+                HtmlNode prev = PreviousElement(n, 1);
+                return prev != null && MatchCompound(sel.Parts[part], prev, prev.Parent == null || prev.Parent.Tag == null) && MatchFrom(sel, part + 1, prev);
+            }
+            if (comb == '~')
+            {
+                for (HtmlNode prev = PreviousElement(n, 1); prev != null; prev = PreviousElement(prev, 1))
+                    if (MatchCompound(sel.Parts[part], prev, prev.Parent == null || prev.Parent.Tag == null) && MatchFrom(sel, part + 1, prev))
+                        return true;
+                return false;
+            }
+            for (HtmlNode p = n.Parent; p != null && p.Tag != null; p = p.Parent)
             {
                 if (MatchCompound(sel.Parts[part], p, p.Parent == null || p.Parent.Tag == null) && MatchFrom(sel, part + 1, p))
                     return true;
             }
             return false;
+        }
+
+        /// <summary>The element <paramref name="steps"/> element siblings before <paramref name="n"/> (1 = adjacent).</summary>
+        private static HtmlNode PreviousElement(HtmlNode n, int steps)
+        {
+            HtmlNode parent = n.Parent;
+            if (parent?.Children == null) return null;
+            int i = parent.Children.Count - 1;
+            bool seen = false;
+            for (; i >= 0; i--)
+            {
+                HtmlNode c = parent.Children[i];
+                if (ReferenceEquals(c, n)) { seen = true; i--; break; }
+            }
+            if (!seen) return null;
+            for (; i >= 0; i--)
+            {
+                HtmlNode c = parent.Children[i];
+                if (c.IsText) continue;
+                if (--steps <= 0) return c;
+            }
+            return null;
         }
 
         private static bool MatchCompound(CssCompound c, HtmlNode n, bool isRoot)
@@ -1181,11 +1379,42 @@ namespace ZonderqOS.Web
                 if (c.FirstChild && FirstElement(p, true) != n) return false;
                 if (c.LastChild && FirstElement(p, false) != n) return false;
             }
-            if (c.Empty && n.Children != null && n.Children.Count > 0) return false;
+            if (c.FirstOfType && FirstOfType(n, true) != n) return false;
+            if (c.LastOfType && FirstOfType(n, false) != n) return false;
+            if (c.OnlyOfType && (FirstOfType(n, true) != n || FirstOfType(n, false) != n)) return false;
+            if (c.Nth != null)
+                foreach (CssNth q in c.Nth)
+                    if (!MatchNth(q, n)) return false;
+            if (c.Empty && !IsEmpty(n)) return false;
+            if (c.Is != null)
+            {
+                bool any = false;
+                foreach (CssSelector x in c.Is)
+                    if (MatchAt(x, n, isRoot)) { any = true; break; }
+                if (!any) return false;
+            }
+            if (c.Where != null)
+            {
+                bool any = false;
+                foreach (CssSelector x in c.Where)
+                    if (MatchAt(x, n, isRoot)) { any = true; break; }
+                if (!any) return false;
+            }
             if (c.Not != null)
             {
-                foreach (CssCompound x in c.Not)
-                    if (MatchCompound(x, n, isRoot)) return false;
+                foreach (CssSelector x in c.Not)
+                    if (MatchAt(x, n, isRoot)) return false;
+            }
+            return true;
+        }
+
+        private static bool IsEmpty(HtmlNode n)
+        {
+            if (n.Children == null) return true;
+            foreach (HtmlNode c in n.Children)
+            {
+                if (!c.IsText) return false;
+                if (!string.IsNullOrWhiteSpace(c.Text)) return false;
             }
             return true;
         }
@@ -1193,6 +1422,7 @@ namespace ZonderqOS.Web
         private static HtmlNode FirstElement(HtmlNode parent, bool fromStart)
         {
             List<HtmlNode> kids = parent.Children;
+            if (kids == null) return null;
             if (fromStart)
             {
                 for (int i = 0; i < kids.Count; i++) if (!kids[i].IsText) return kids[i];
@@ -1204,20 +1434,76 @@ namespace ZonderqOS.Web
             return null;
         }
 
+        /// <summary>The first/last element sibling with the same tag.</summary>
+        private static HtmlNode FirstOfType(HtmlNode n, bool fromStart)
+        {
+            HtmlNode parent = n.Parent;
+            if (parent?.Children == null) return n;
+            List<HtmlNode> kids = parent.Children;
+            if (fromStart)
+            {
+                for (int i = 0; i < kids.Count; i++)
+                    if (!kids[i].IsText && kids[i].Tag == n.Tag) return kids[i];
+            }
+            else
+            {
+                for (int i = kids.Count - 1; i >= 0; i--)
+                    if (!kids[i].IsText && kids[i].Tag == n.Tag) return kids[i];
+            }
+            return n;
+        }
+
+        private static bool MatchNth(CssNth q, HtmlNode n)
+        {
+            HtmlNode parent = n.Parent;
+            if (parent?.Children == null) return false;
+            bool ofType = q.Kind >= 2, fromEnd = q.Kind == 1 || q.Kind == 3;
+            int pos = 0, after = 0;
+            bool found = false;
+            foreach (HtmlNode c in parent.Children)
+            {
+                if (c.IsText) continue;
+                if (ofType && c.Tag != n.Tag) continue;
+                if (found) { after++; continue; }
+                pos++;
+                if (ReferenceEquals(c, n)) found = true;
+            }
+            if (!found) return false;
+            int index = fromEnd ? after + 1 : pos;
+            if (q.A == 0) return index == q.B;
+            long diff = (long)index - q.B;
+            return diff % q.A == 0 && diff / q.A >= 0;
+        }
+
         private static bool MatchAttribute(CssAttributeTest t, string v)
         {
             if (v == null) return false;
+            StringComparison cmp = t.CaseInsensitive ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
             switch (t.Op)
             {
                 case '\0': return true;
-                case '=': return v == t.Value;
-                case '~': return HasWord(v, t.Value);
-                case '^': return t.Value.Length > 0 && v.StartsWith(t.Value, StringComparison.Ordinal);
-                case '$': return t.Value.Length > 0 && v.EndsWith(t.Value, StringComparison.Ordinal);
-                case '*': return t.Value.Length > 0 && v.IndexOf(t.Value, StringComparison.Ordinal) >= 0;
-                case '|': return v == t.Value || v.StartsWith(t.Value + "-", StringComparison.Ordinal);
+                case '=': return string.Equals(v, t.Value, cmp);
+                case '~': return t.CaseInsensitive ? HasWordIgnoreCase(v, t.Value) : HasWord(v, t.Value);
+                case '^': return t.Value.Length > 0 && v.StartsWith(t.Value, cmp);
+                case '$': return t.Value.Length > 0 && v.EndsWith(t.Value, cmp);
+                case '*': return t.Value.Length > 0 && v.IndexOf(t.Value, cmp) >= 0;
+                case '|': return string.Equals(v, t.Value, cmp) || v.StartsWith(t.Value + "-", cmp);
                 default: return false;
             }
+        }
+
+        private static bool HasWordIgnoreCase(string list, string word)
+        {
+            int i = 0;
+            while ((i = list.IndexOf(word, i, StringComparison.OrdinalIgnoreCase)) >= 0)
+            {
+                bool startOk = i == 0 || char.IsWhiteSpace(list[i - 1]);
+                int e = i + word.Length;
+                bool endOk = e == list.Length || char.IsWhiteSpace(list[e]);
+                if (startOk && endOk) return true;
+                i = e;
+            }
+            return false;
         }
 
         internal static bool HasWord(string list, string word)
@@ -1285,6 +1571,9 @@ namespace ZonderqOS.Web
         }
 
         private readonly Dictionary<string, string> _box = new Dictionary<string, string>(StringComparer.Ordinal);
+        // Box-model declarations in cascade order: shorthands and longhands must apply in the
+        // order the page wrote them (margin-left before margin means the shorthand wins).
+        private readonly List<string> _boxKeys = new List<string>();
 
         private void Apply(CssComputed s, CssComputed parent, CssDeclaration d, ref Dictionary<string, string> box)
         {
@@ -1301,9 +1590,28 @@ namespace ZonderqOS.Web
                     d.CachedVars = s.Vars;
                 }
             }
+            if (IsBoxModelProperty(prop))
+            {
+                // Kept in cascade order; keywords are resolved in FinishBox with the other sides.
+                (box ??= _box)[prop] = lv;
+                _boxKeys.Remove(prop);
+                _boxKeys.Add(prop);
+                return;
+            }
             if (lv == "inherit")
             {
                 InheritOne(s, parent, prop);
+                return;
+            }
+            if (lv == "initial" || lv == "revert")
+            {
+                InitialOne(s, prop);
+                return;
+            }
+            if (lv == "unset")
+            {
+                if (IsInheritedProperty(prop)) InheritOne(s, parent, prop);
+                else InitialOne(s, prop);
                 return;
             }
             switch (prop)
@@ -1312,14 +1620,23 @@ namespace ZonderqOS.Web
                     switch (lv)
                     {
                         case "none": s.Display = CssDisplay.None; break;
-                        case "inline": case "inline-block": case "inline-flex": case "inline-grid": case "contents": case "inline-table":
+                        case "inline": case "contents": case "inline-table":
                             s.Display = CssDisplay.Inline; break;
-                        case "block": case "flex": case "grid": case "list-item": case "flow-root": case "table":
+                        case "inline-block":
+                            s.Display = CssDisplay.InlineBlock; break;
+                        case "inline-flex":
+                            // Laid out as an atomic block-flex container: no inline-block nesting.
+                            s.Display = CssDisplay.Block; s.Flex = true; break;
+                        case "inline-grid":
+                            s.Display = CssDisplay.Block; s.Grid = true; break;
+                        case "block": case "list-item": case "flow-root": case "table":
                             s.Display = CssDisplay.Block; break;
+                        case "flex":
+                            s.Display = CssDisplay.Block; s.Flex = true; break;
+                        case "grid":
+                            s.Display = CssDisplay.Block; s.Grid = true; break;
                         default: s.Display = CssDisplay.Default; break;
                     }
-                    s.Flex = lv == "flex" || lv == "inline-flex";
-                    s.Grid = lv == "grid";
                     break;
                 case "visibility": s.Invisible = lv == "hidden" || lv == "collapse"; break;
                 case "float":
@@ -1371,13 +1688,23 @@ namespace ZonderqOS.Web
                     s.ListNone = lv == "none" || lv.StartsWith("none ", StringComparison.Ordinal) || lv.EndsWith(" none", StringComparison.Ordinal);
                     break;
                 default:
-                    // Box and position properties are combined in FinishBox (margin + padding, position + offsets).
-                    // Item-only properties matter just inside a flex or grid container (or in one).
-                    if (!(parent.Flex || parent.Grid || s.Flex || s.Grid) &&
-                        (prop == "min-width" || prop == "min-height" || prop == "max-height" || prop == "padding-right" || prop == "box-sizing"))
-                        break;
+                    // Flex, grid and the remaining properties are read by CssFlexData/FinishBox.
                     (box ??= _box)[prop] = lv;
                     break;
+            }
+        }
+
+        /// <summary>Properties that inherit by default (CSS 2.1/3 text and font properties).</summary>
+        private static bool IsInheritedProperty(string prop)
+        {
+            switch (prop)
+            {
+                case "color": case "font-size": case "font-family": case "font-weight": case "font":
+                case "text-align": case "white-space": case "list-style": case "list-style-type":
+                case "visibility":
+                    return true;
+                default:
+                    return false;
             }
         }
 
@@ -1389,7 +1716,119 @@ namespace ZonderqOS.Web
                 case "background-color": case "background": s.Background = parent.Background; break;
                 case "font-size": s.FontPx = parent.FontPx; s.FontSet = parent.FontSet; break;
                 case "font-weight": s.Weight = parent.Weight; break;
+                case "font-family": s.Mono = parent.Mono; break;
+                case "font": s.FontPx = parent.FontPx; s.FontSet = parent.FontSet; s.Weight = parent.Weight; s.Mono = parent.Mono; break;
+                case "text-align": s.Align = parent.Align; break;
+                case "text-decoration": case "text-decoration-line": s.Decoration = parent.Decoration; break;
+                case "white-space": s.Pre = parent.Pre; break;
+                case "list-style": case "list-style-type": s.ListNone = parent.ListNone; break;
+                case "visibility": s.Invisible = parent.Invisible; break;
+                case "display": s.Display = parent.Display; s.Flex = parent.Flex; s.Grid = parent.Grid; break;
+                case "float": s.Float = parent.Float; break;
+                case "clear": s.Clear = parent.Clear; break;
+                case "width": s.Width = parent.Width; s.WidthSet = parent.WidthSet; s.WidthSpec = parent.WidthSpec; break;
+                case "min-width": s.MinWidth = parent.MinWidth; s.MinWidthSet = parent.MinWidthSet; s.MinWidthSpec = parent.MinWidthSpec; break;
+                case "max-width": s.MaxWidth = parent.MaxWidth; s.MaxWidthSet = parent.MaxWidthSet; s.MaxWidthSpec = parent.MaxWidthSpec; break;
+                case "height": s.Height = parent.Height; s.HeightSet = parent.HeightSet; s.HeightSpec = parent.HeightSpec; break;
+                case "min-height": s.MinHeight = parent.MinHeight; s.MinHeightSet = parent.MinHeightSet; s.MinHeightSpec = parent.MinHeightSpec; break;
+                case "max-height": s.MaxHeight = parent.MaxHeight; s.MaxHeightSet = parent.MaxHeightSet; s.MaxHeightSpec = parent.MaxHeightSpec; break;
+                case "margin": InheritMargin(s, parent, true); break;
+                case "margin-top": s.MarginTop = parent.MarginTop; s.MarginTopSet = parent.MarginTopSet; s.MarginTopSpec = parent.MarginTopSpec; break;
+                case "margin-bottom": s.MarginBottom = parent.MarginBottom; s.MarginBottomSet = parent.MarginBottomSet; s.MarginBottomSpec = parent.MarginBottomSpec; break;
+                case "margin-left": s.MarginLeft = parent.MarginLeft; s.MarginLeftAuto = parent.MarginLeftAuto; s.MarginLeftSet = parent.MarginLeftSet; s.MarginLeftSpec = parent.MarginLeftSpec; break;
+                case "margin-right": s.MarginRight = parent.MarginRight; s.MarginRightAuto = parent.MarginRightAuto; s.MarginRightSet = parent.MarginRightSet; s.MarginRightSpec = parent.MarginRightSpec; break;
+                case "padding": InheritPadding(s, parent, true); break;
+                case "padding-top": s.PadTop = parent.PadTop; s.PadTopSpec = parent.PadTopSpec; break;
+                case "padding-bottom": s.PadBottom = parent.PadBottom; s.PadBottomSpec = parent.PadBottomSpec; break;
+                case "padding-left": s.PadLeft = parent.PadLeft; s.PadLeftSpec = parent.PadLeftSpec; break;
+                case "padding-right": s.PadRight = parent.PadRight; s.PadRightSpec = parent.PadRightSpec; break;
+                case "border": InheritBorder(s, parent, true); break;
+                case "border-width": s.BorderTop = parent.BorderTop; s.BorderRight = parent.BorderRight; s.BorderBottom = parent.BorderBottom; s.BorderLeft = parent.BorderLeft; break;
+                case "border-style": s.BorderStyle = parent.BorderStyle; break;
+                case "border-color": s.BorderColor = parent.BorderColor; s.BorderColorSet = parent.BorderColorSet; break;
+                case "border-top": s.BorderTop = parent.BorderTop; s.BorderStyle = parent.BorderStyle; s.BorderColor = parent.BorderColor; s.BorderColorSet = parent.BorderColorSet; break;
+                case "border-right": s.BorderRight = parent.BorderRight; s.BorderStyle = parent.BorderStyle; s.BorderColor = parent.BorderColor; s.BorderColorSet = parent.BorderColorSet; break;
+                case "border-bottom": s.BorderBottom = parent.BorderBottom; s.BorderStyle = parent.BorderStyle; s.BorderColor = parent.BorderColor; s.BorderColorSet = parent.BorderColorSet; break;
+                case "border-left": s.BorderLeft = parent.BorderLeft; s.BorderStyle = parent.BorderStyle; s.BorderColor = parent.BorderColor; s.BorderColorSet = parent.BorderColorSet; break;
+                case "box-sizing": s.BorderBox = parent.BorderBox; break;
             }
+        }
+
+        /// <summary>Resets a property to its initial value (the property was not in InheritFrom).</summary>
+        private static void InitialOne(CssComputed s, string prop)
+        {
+            switch (prop)
+            {
+                case "color": s.Color = 0; break;
+                case "background-color": case "background": s.Background = 0; break;
+                case "font-size": s.FontPx = 16; s.FontSet = false; break;
+                case "font-weight": s.Weight = 0; break;
+                case "font-family": case "font": s.Mono = false; break;
+                case "text-align": s.Align = CssAlign.Default; break;
+                case "text-decoration": case "text-decoration-line": s.Decoration = CssDecoration.Default; break;
+                case "white-space": s.Pre = false; break;
+                case "list-style": case "list-style-type": s.ListNone = false; break;
+                case "visibility": s.Invisible = false; break;
+                case "display": s.Display = CssDisplay.Default; s.Flex = false; s.Grid = false; break;
+                case "float": s.Float = CssFloat.None; break;
+                case "clear": s.Clear = false; break;
+                case "width": s.Width = -1; s.WidthSet = false; s.WidthSpec = null; break;
+                case "min-width": s.MinWidth = -1; s.MinWidthSet = false; s.MinWidthSpec = null; break;
+                case "max-width": s.MaxWidth = -1; s.MaxWidthSet = false; s.MaxWidthSpec = null; break;
+                case "height": s.Height = -1; s.HeightSet = false; s.HeightSpec = null; break;
+                case "min-height": s.MinHeight = -1; s.MinHeightSet = false; s.MinHeightSpec = null; break;
+                case "max-height": s.MaxHeight = -1; s.MaxHeightSet = false; s.MaxHeightSpec = null; break;
+                case "margin": s.MarginTop = s.MarginBottom = -1; s.MarginTopSet = s.MarginBottomSet = false; s.MarginLeft = s.MarginRight = 0; s.MarginLeftAuto = s.MarginRightAuto = false; s.MarginTopSpec = s.MarginBottomSpec = s.MarginLeftSpec = s.MarginRightSpec = null; break;
+                case "margin-top": s.MarginTop = -1; s.MarginTopSet = false; s.MarginTopSpec = null; break;
+                case "margin-bottom": s.MarginBottom = -1; s.MarginBottomSet = false; s.MarginBottomSpec = null; break;
+                case "margin-left": s.MarginLeft = 0; s.MarginLeftAuto = false; s.MarginLeftSet = false; s.MarginLeftSpec = null; break;
+                case "margin-right": s.MarginRight = 0; s.MarginRightAuto = false; s.MarginRightSet = false; s.MarginRightSpec = null; break;
+                case "padding": s.PadTop = s.PadBottom = s.PadLeft = s.PadRight = 0; s.PadTopSpec = s.PadBottomSpec = s.PadLeftSpec = s.PadRightSpec = null; break;
+                case "padding-top": s.PadTop = 0; s.PadTopSpec = null; break;
+                case "padding-bottom": s.PadBottom = 0; s.PadBottomSpec = null; break;
+                case "padding-left": s.PadLeft = 0; s.PadLeftSpec = null; break;
+                case "padding-right": s.PadRight = 0; s.PadRightSpec = null; break;
+                case "border": InheritBorder(s, null, false); break;
+                case "border-width": s.BorderTop = s.BorderRight = s.BorderBottom = s.BorderLeft = 0; break;
+                case "border-style": s.BorderStyle = CssBorderStyle.None; break;
+                case "border-color": s.BorderColor = 0; s.BorderColorSet = false; break;
+                case "border-top": case "border-right": case "border-bottom": case "border-left": s.BorderStyle = CssBorderStyle.None; break;
+                case "box-sizing": s.BorderBox = false; break;
+            }
+        }
+
+        private static void InheritMargin(CssComputed s, CssComputed parent, bool inherit)
+        {
+            if (inherit)
+            {
+                s.MarginTop = parent.MarginTop; s.MarginBottom = parent.MarginBottom;
+                s.MarginLeft = parent.MarginLeft; s.MarginRight = parent.MarginRight;
+                s.MarginTopSet = parent.MarginTopSet; s.MarginBottomSet = parent.MarginBottomSet;
+                s.MarginLeftSet = parent.MarginLeftSet; s.MarginRightSet = parent.MarginRightSet;
+                s.MarginLeftAuto = parent.MarginLeftAuto; s.MarginRightAuto = parent.MarginRightAuto;
+                s.MarginTopSpec = parent.MarginTopSpec; s.MarginBottomSpec = parent.MarginBottomSpec;
+                s.MarginLeftSpec = parent.MarginLeftSpec; s.MarginRightSpec = parent.MarginRightSpec;
+            }
+            else
+            {
+                s.MarginTop = s.MarginBottom = -1; s.MarginLeft = s.MarginRight = 0;
+                s.MarginLeftAuto = s.MarginRightAuto = false;
+                s.MarginTopSpec = s.MarginBottomSpec = s.MarginLeftSpec = s.MarginRightSpec = null;
+            }
+        }
+
+        private static void InheritPadding(CssComputed s, CssComputed parent, bool inherit)
+        {
+            if (!inherit) { s.PadTop = s.PadBottom = s.PadLeft = s.PadRight = 0; s.PadTopSpec = s.PadBottomSpec = s.PadLeftSpec = s.PadRightSpec = null; return; }
+            s.PadTop = parent.PadTop; s.PadBottom = parent.PadBottom; s.PadLeft = parent.PadLeft; s.PadRight = parent.PadRight;
+            s.PadTopSpec = parent.PadTopSpec; s.PadBottomSpec = parent.PadBottomSpec; s.PadLeftSpec = parent.PadLeftSpec; s.PadRightSpec = parent.PadRightSpec;
+        }
+
+        private static void InheritBorder(CssComputed s, CssComputed parent, bool inherit)
+        {
+            if (!inherit) { s.BorderTop = s.BorderRight = s.BorderBottom = s.BorderLeft = 0; s.BorderStyle = CssBorderStyle.None; s.BorderColor = 0; s.BorderColorSet = false; return; }
+            s.BorderTop = parent.BorderTop; s.BorderRight = parent.BorderRight; s.BorderBottom = parent.BorderBottom; s.BorderLeft = parent.BorderLeft;
+            s.BorderStyle = parent.BorderStyle; s.BorderColor = parent.BorderColor; s.BorderColorSet = parent.BorderColorSet;
         }
 
         private static uint BackgroundColor(string v, bool shorthand, uint current)
@@ -1462,61 +1901,116 @@ namespace ZonderqOS.Web
             }
         }
 
-        /// <summary>Margins, padding, width and positioning, from this element's own declarations.</summary>
-        private static void FinishBox(CssComputed s, Dictionary<string, string> p, CssComputed parent)
+        /// <summary>Margins, padding, borders, sizes and positioning, in the order the page wrote them.</summary>
+        private void FinishBox(CssComputed s, Dictionary<string, string> p, CssComputed parent, HtmlNode n)
         {
+            s.Indent = 0;
             if (p == null)
                 return;
             if (s.Flex || s.Grid || parent.Flex || parent.Grid || CssFlexData.HasFlexKey(p))
                 s.Fx = CssFlexData.Parse(p, s);
             float fp = s.FontPx;
-            int top = -1, bottom = -1, left = 0, padLeft = 0, padTop = 0, padBottom = 0;
-            bool autoLeft = false, autoRight = false;
-            if (p.TryGetValue("margin", out string m))
+            for (int i = 0; i < _boxKeys.Count; i++)
             {
-                string[] q = Sides(m);
-                top = CssValues.LengthPx(q[0], fp, 16, -1);
-                bottom = CssValues.LengthPx(q[2], fp, 16, -1);
-                left = CssValues.LengthPx(q[3], fp, 16, 0);
-                autoLeft = q[3] == "auto";
-                autoRight = q[1] == "auto";
+                string prop = _boxKeys[i];
+                string v = p[prop];
+                // Keywords keep their place in the cascade: margin-left:inherit after margin:5px wins.
+                if (v == "inherit") { InheritOne(s, parent, prop); continue; }
+                if (v == "initial" || v == "revert") { InitialOne(s, prop); continue; }
+                if (v == "unset") { if (IsInheritedProperty(prop)) InheritOne(s, parent, prop); else InitialOne(s, prop); continue; }
+                switch (prop)
+                {
+                    case "margin":
+                    {
+                        string[] q = Sides(v);
+                        ParseMarginSide(s, q[0], fp, 0);
+                        ParseMarginSide(s, q[1], fp, 1);
+                        ParseMarginSide(s, q[2], fp, 2);
+                        ParseMarginSide(s, q[3], fp, 3);
+                        s.MarginTopSet = s.MarginBottomSet = s.MarginLeftSet = s.MarginRightSet = true;
+                        break;
+                    }
+                    case "margin-top": ParseMarginSide(s, v, fp, 0); s.MarginTopSet = true; break;
+                    case "margin-right": ParseMarginSide(s, v, fp, 1); s.MarginRightSet = true; break;
+                    case "margin-bottom": ParseMarginSide(s, v, fp, 2); s.MarginBottomSet = true; break;
+                    case "margin-left": ParseMarginSide(s, v, fp, 3); s.MarginLeftSet = true; break;
+                    case "padding":
+                    {
+                        string[] q = Sides(v);
+                        ParsePaddingSide(s, q[0], fp, 0);
+                        ParsePaddingSide(s, q[1], fp, 1);
+                        ParsePaddingSide(s, q[2], fp, 2);
+                        ParsePaddingSide(s, q[3], fp, 3);
+                        break;
+                    }
+                    case "padding-top": ParsePaddingSide(s, v, fp, 0); break;
+                    case "padding-right": ParsePaddingSide(s, v, fp, 1); break;
+                    case "padding-bottom": ParsePaddingSide(s, v, fp, 2); break;
+                    case "padding-left": ParsePaddingSide(s, v, fp, 3); break;
+                    case "border": ApplyBorderShorthand(s, v, fp, -1); break;
+                    case "border-top": ApplyBorderShorthand(s, v, fp, 0); break;
+                    case "border-right": ApplyBorderShorthand(s, v, fp, 1); break;
+                    case "border-bottom": ApplyBorderShorthand(s, v, fp, 2); break;
+                    case "border-left": ApplyBorderShorthand(s, v, fp, 3); break;
+                    case "border-width":
+                    {
+                        string[] q = Sides(v);
+                        s.BorderTop = BorderWidth(q[0], fp);
+                        s.BorderRight = BorderWidth(q[1], fp);
+                        s.BorderBottom = BorderWidth(q[2], fp);
+                        s.BorderLeft = BorderWidth(q[3], fp);
+                        break;
+                    }
+                    case "border-top-width": s.BorderTop = BorderWidth(v, fp); break;
+                    case "border-right-width": s.BorderRight = BorderWidth(v, fp); break;
+                    case "border-bottom-width": s.BorderBottom = BorderWidth(v, fp); break;
+                    case "border-left-width": s.BorderLeft = BorderWidth(v, fp); break;
+                    case "border-style": s.BorderStyle = ParseBorderStyle(v); break;
+                    case "border-top-style": ApplyBorderStyleSide(s, v, 0); break;
+                    case "border-right-style": ApplyBorderStyleSide(s, v, 1); break;
+                    case "border-bottom-style": ApplyBorderStyleSide(s, v, 2); break;
+                    case "border-left-style": ApplyBorderStyleSide(s, v, 3); break;
+                    case "border-color": s.BorderColor = BorderColor(v, out bool bcSet); s.BorderColorSet = bcSet; break;
+                    case "border-top-color": s.BorderColor = BorderColor(v, out bool c0); s.BorderColorSet = c0; break;
+                    case "border-right-color": s.BorderColor = BorderColor(v, out bool c1); s.BorderColorSet = c1; break;
+                    case "border-bottom-color": s.BorderColor = BorderColor(v, out bool c2); s.BorderColorSet = c2; break;
+                    case "border-left-color": s.BorderColor = BorderColor(v, out bool c3); s.BorderColorSet = c3; break;
+                    case "width": ParseSize(v, fp, ref s.Width, ref s.WidthSpec, ref s.WidthSet); break;
+                    case "height": ParseSize(v, fp, ref s.Height, ref s.HeightSpec, ref s.HeightSet); break;
+                    case "min-width": ParseSize(v, fp, ref s.MinWidth, ref s.MinWidthSpec, ref s.MinWidthSet); break;
+                    case "max-width": ParseSize(v, fp, ref s.MaxWidth, ref s.MaxWidthSpec, ref s.MaxWidthSet); break;
+                    case "min-height": ParseSize(v, fp, ref s.MinHeight, ref s.MinHeightSpec, ref s.MinHeightSet); break;
+                    case "max-height": ParseSize(v, fp, ref s.MaxHeight, ref s.MaxHeightSpec, ref s.MaxHeightSet); break;
+                    case "box-sizing": s.BorderBox = v == "border-box"; break;
+                }
             }
-            if (p.TryGetValue("margin-top", out string v)) top = CssValues.LengthPx(v, fp, 16, top);
-            if (p.TryGetValue("margin-bottom", out v)) bottom = CssValues.LengthPx(v, fp, 16, bottom);
-            if (p.TryGetValue("margin-left", out v)) { left = CssValues.LengthPx(v, fp, 16, 0); autoLeft = v == "auto"; }
-            if (p.TryGetValue("margin-right", out v)) autoRight = v == "auto";
-            if (p.TryGetValue("padding", out string pad))
-            {
-                string[] q = Sides(pad);
-                padTop = CssValues.LengthPx(q[0], fp, 16, 0);
-                padBottom = CssValues.LengthPx(q[2], fp, 16, 0);
-                padLeft = CssValues.LengthPx(q[3], fp, 16, 0);
-            }
-            if (p.TryGetValue("padding-left", out v)) padLeft = CssValues.LengthPx(v, fp, 16, 0);
-            if (p.TryGetValue("padding-top", out v)) padTop = CssValues.LengthPx(v, fp, 16, 0);
-            if (p.TryGetValue("padding-bottom", out v)) padBottom = CssValues.LengthPx(v, fp, 16, 0);
 
-            s.MarginTop = top < 0 ? -1 : Math.Min(top, 48);
-            s.MarginBottom = bottom < 0 ? -1 : Math.Min(bottom, 48);
-            s.Indent = Math.Max(0, Math.Min(left, 80)) + Math.Max(0, Math.Min(padLeft, 48));
-            s.PadTop = Math.Max(0, Math.Min(padTop, 32));
-            s.PadBottom = Math.Max(0, Math.Min(padBottom, 32));
-            s.CenterBox = autoLeft && autoRight;
+            // Sanity caps: a page cannot push the text column off the screen or exhaust memory.
+            s.MarginTop = s.MarginTop < 0 ? -1 : Math.Min(s.MarginTop, 160);
+            s.MarginBottom = s.MarginBottom < 0 ? -1 : Math.Min(s.MarginBottom, 160);
+            s.MarginLeft = Math.Max(-160, Math.Min(s.MarginLeft, 160));
+            s.MarginRight = Math.Max(-160, Math.Min(s.MarginRight, 160));
+            s.PadTop = Math.Max(0, Math.Min(s.PadTop, 120));
+            s.PadBottom = Math.Max(0, Math.Min(s.PadBottom, 120));
+            s.PadLeft = Math.Max(0, Math.Min(s.PadLeft, 120));
+            s.PadRight = Math.Max(0, Math.Min(s.PadRight, 120));
+            s.BorderTop = Math.Max(0, Math.Min(s.BorderTop, 32));
+            s.BorderRight = Math.Max(0, Math.Min(s.BorderRight, 32));
+            s.BorderBottom = Math.Max(0, Math.Min(s.BorderBottom, 32));
+            s.BorderLeft = Math.Max(0, Math.Min(s.BorderLeft, 32));
+            if (s.BorderStyle == CssBorderStyle.None)
+                s.BorderTop = s.BorderRight = s.BorderBottom = s.BorderLeft = 0;
+            if (s.HasBorder && !s.BorderColorSet)
+                s.BorderColor = s.Color != 0 ? s.Color : 0xFF000000;
 
-            int width = -1;
-            if (p.TryGetValue("width", out v)) width = CssValues.LengthPx(v, fp, 16, -1);
-            if (p.TryGetValue("max-width", out v))
-            {
-                int mw = CssValues.LengthPx(v, fp, 16, -1);
-                if (mw > 0 && (width < 0 || mw < width)) width = mw;
-            }
-            s.Width = width;
+            s.Indent = Math.Max(0, s.MarginLeft) + s.BorderLeft + s.PadLeft;
+            s.CenterBox = s.MarginLeftAuto || s.MarginRightAuto;
 
             // Hidden by position: "visually hidden" helpers and off-screen skip links.
             p.TryGetValue("position", out string pos);
             if (pos == "absolute" || pos == "fixed")
             {
-                bool clipped = (p.TryGetValue("clip", out v) && v != "auto") ||
+                bool clipped = (p.TryGetValue("clip", out string v) && v != "auto") ||
                                (p.TryGetValue("clip-path", out v) && v != "none");
                 bool away = (p.TryGetValue("left", out v) && CssValues.LengthPx(v, fp, 16, 0) <= -500) ||
                             (p.TryGetValue("top", out v) && CssValues.LengthPx(v, fp, 16, 0) <= -500);
@@ -1524,9 +2018,236 @@ namespace ZonderqOS.Web
                             p.TryGetValue("height", out string h) && CssValues.LengthPx(h, fp, 16, 99) <= 1;
                 s.OffScreen = clipped || away || tiny;
             }
-            if (p.TryGetValue("height", out v) && CssValues.LengthPx(v, fp, 16, 99) == 0 &&
+            if (p.TryGetValue("height", out string hv) && CssValues.LengthPx(hv, fp, 16, 99) == 0 &&
                 p.TryGetValue("overflow", out string ov) && ov == "hidden")
                 s.OffScreen = true;
+            _ = n;
+        }
+
+        /// <summary>True for the properties FinishBox replays in cascade order.</summary>
+        private static bool IsBoxModelProperty(string prop)
+        {
+            switch (prop)
+            {
+                case "margin": case "margin-top": case "margin-right": case "margin-bottom": case "margin-left":
+                case "padding": case "padding-top": case "padding-right": case "padding-bottom": case "padding-left":
+                case "border": case "border-top": case "border-right": case "border-bottom": case "border-left":
+                case "border-width": case "border-style": case "border-color":
+                case "border-top-width": case "border-right-width": case "border-bottom-width": case "border-left-width":
+                case "border-top-style": case "border-right-style": case "border-bottom-style": case "border-left-style":
+                case "border-top-color": case "border-right-color": case "border-bottom-color": case "border-left-color":
+                case "width": case "height": case "min-width": case "max-width": case "min-height": case "max-height":
+                case "box-sizing":
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
+        private static void ParseMarginSide(CssComputed s, string v, float fp, int side)
+        {
+            v = v.Trim().ToLowerInvariant();
+            if (v == "auto")
+            {
+                SetMargin(s, side, 0, null, true);
+                return;
+            }
+            if (CssLen.TryPx(v, fp, -1, out int px))
+                SetMargin(s, side, px, null, false);
+            else
+                SetMargin(s, side, 0, v, false);
+        }
+
+        private static void SetMargin(CssComputed s, int side, int px, string spec, bool auto)
+        {
+            px = Math.Max(-160, Math.Min(px, 160));
+            switch (side)
+            {
+                case 0: s.MarginTop = px == 0 && auto ? 0 : px; s.MarginTopSpec = spec; break;
+                case 1: s.MarginRight = px; s.MarginRightSpec = spec; s.MarginRightAuto = auto; break;
+                case 2: s.MarginBottom = px == 0 && auto ? 0 : px; s.MarginBottomSpec = spec; break;
+                default: s.MarginLeft = px; s.MarginLeftSpec = spec; s.MarginLeftAuto = auto; break;
+            }
+        }
+
+        private static void ParsePaddingSide(CssComputed s, string v, float fp, int side)
+        {
+            v = v.Trim().ToLowerInvariant();
+            int px;
+            string spec = null;
+            if (!CssLen.TryPx(v, fp, -1, out px))
+            {
+                px = 0;
+                spec = v;
+            }
+            px = Math.Max(0, Math.Min(px, 120));
+            switch (side)
+            {
+                case 0: s.PadTop = px; s.PadTopSpec = spec; break;
+                case 1: s.PadRight = px; s.PadRightSpec = spec; break;
+                case 2: s.PadBottom = px; s.PadBottomSpec = spec; break;
+                default: s.PadLeft = px; s.PadLeftSpec = spec; break;
+            }
+        }
+
+        private static void ParseSize(string v, float fp, ref int value, ref string spec, ref bool set)
+        {
+            set = true;
+            v = v.Trim().ToLowerInvariant();
+            if (v == "auto" || v == "none" || v == "min-content" || v == "max-content" || v == "fit-content")
+            {
+                value = -1;
+                spec = null;
+                return;
+            }
+            if (CssLen.TryPx(v, fp, -1, out int px))
+            {
+                value = Math.Max(0, Math.Min(px, 20000));
+                spec = null;
+            }
+            else
+            {
+                value = -1;
+                spec = v;
+            }
+        }
+
+        /// <summary>A border/border-&lt;side&gt; shorthand: style, width and colour in any order.</summary>
+        private static void ApplyBorderShorthand(CssComputed s, string v, float fp, int side)
+        {
+            BorderParts(v, fp, out int w, out CssBorderStyle st, out uint col, out bool colSet, out bool styleSet);
+            // A shorthand for one side never changes the other sides' style: border-top:none
+            // clears the top border only, while a plain border:none clears them all.
+            if (styleSet && (side < 0 || st != CssBorderStyle.None)) s.BorderStyle = st;
+            if (st == CssBorderStyle.None)
+            {
+                if (side < 0)
+                {
+                    s.BorderStyle = CssBorderStyle.None;
+                    s.BorderTop = s.BorderRight = s.BorderBottom = s.BorderLeft = 0;
+                }
+                else
+                    SetBorderWidth(s, side, 0);
+            }
+            else
+            {
+                // No width in the value means the initial medium width.
+                int use = w > 0 ? w : 3;
+                if (side < 0) s.BorderTop = s.BorderRight = s.BorderBottom = s.BorderLeft = use;
+                else SetBorderWidth(s, side, use);
+            }
+            if (colSet) { s.BorderColor = col; s.BorderColorSet = true; }
+        }
+
+        private static void ApplyBorderStyleSide(CssComputed s, string v, int side)
+        {
+            CssBorderStyle st = ParseBorderStyle(v);
+            if (st == CssBorderStyle.None)
+            {
+                // Mixed styles are not representable: clear this side, keep the others.
+                SetBorderWidth(s, side, 0);
+                return;
+            }
+            s.BorderStyle = st;
+            if (BorderSideOf(s, side) == 0)
+                SetBorderWidth(s, side, 3);
+        }
+
+        private static int BorderSideOf(CssComputed s, int side)
+        {
+            switch (side)
+            {
+                case 0: return s.BorderTop;
+                case 1: return s.BorderRight;
+                case 2: return s.BorderBottom;
+                case 3: return s.BorderLeft;
+                default: return 0;
+            }
+        }
+
+        private static void SetBorderWidth(CssComputed s, int side, int w)
+        {
+            w = Math.Max(0, Math.Min(w, 32));
+            switch (side)
+            {
+                case 0: s.BorderTop = w; break;
+                case 1: s.BorderRight = w; break;
+                case 2: s.BorderBottom = w; break;
+                case 3: s.BorderLeft = w; break;
+                default:
+                    s.BorderTop = s.BorderRight = s.BorderBottom = s.BorderLeft = w;
+                    break;
+            }
+        }
+
+        private static void BorderParts(string v, float fp, out int width, out CssBorderStyle style, out uint color, out bool colorSet, out bool styleSet)
+        {
+            width = 0;
+            style = CssBorderStyle.None;
+            color = 0;
+            colorSet = false;
+            styleSet = false;
+            bool widthSet = false;
+            foreach (string part in CssStyleSheet.SplitTopLevel(v, ' '))
+            {
+                string t = part.Trim();
+                if (t.Length == 0) continue;
+                CssBorderStyle st = ParseBorderStyle(t);
+                if (st != CssBorderStyle.None || t == "none" || t == "hidden")
+                {
+                    style = st;
+                    styleSet = true;
+                    continue;
+                }
+                if (t == "thin" || t == "medium" || t == "thick" || char.IsDigit(t[0]) || t[0] == '.' || t[0] == '-')
+                {
+                    width = BorderWidth(t, fp);
+                    widthSet = true;
+                    continue;
+                }
+                if (CssValues.Color(t, out uint c))
+                {
+                    color = c;
+                    colorSet = true;
+                }
+            }
+            if (!widthSet && styleSet && style != CssBorderStyle.None)
+                width = 3;   // the initial border-width is medium
+            if (style == CssBorderStyle.None)
+                width = 0;
+        }
+
+        private static CssBorderStyle ParseBorderStyle(string v)
+        {
+            switch (v.Trim())
+            {
+                case "none": case "hidden": return CssBorderStyle.None;
+                case "solid": return CssBorderStyle.Solid;
+                case "dashed": return CssBorderStyle.Dashed;
+                case "dotted": return CssBorderStyle.Dotted;
+                case "double": case "groove": case "ridge": case "inset": case "outset": return CssBorderStyle.Double;
+                default: return CssBorderStyle.None;
+            }
+        }
+
+        private static int BorderWidth(string v, float fp)
+        {
+            v = v.Trim().ToLowerInvariant();
+            switch (v)
+            {
+                case "thin": return 1;
+                case "medium": return 3;
+                case "thick": return 5;
+            }
+            return Math.Max(0, Math.Min(CssValues.LengthPx(v, fp, 16, 0), 32));
+        }
+
+        private static uint BorderColor(string v, out bool set)
+        {
+            set = true;
+            v = v.Trim().ToLowerInvariant();
+            if (v == "currentcolor") { set = false; return 0; }
+            return CssValues.Color(v, out uint c) ? c : 0;
         }
 
         /// <summary>Expands a 1-4 value box shorthand to top, right, bottom, left.</summary>

@@ -30,5 +30,6 @@
     <Compile Include="../../source/Web/WebGridLayout.cs" Link="Web/WebGridLayout.cs" />
     <Compile Include="Program.cs" />
     <Compile Include="LayoutTests.cs" />
+    <Compile Include="CssLayoutTests.cs" />
   </ItemGroup>
 </Project>

@@ -262,7 +262,8 @@ namespace ZonderqOS.Web
             {
                 explicitH = true;
                 h = Math.Min(h, 4000);
-                if (!it.Fx.BorderBox) h += Math.Max(0, it.Cs.PadTop) + Math.Max(0, it.Cs.PadBottom);
+                if (!it.Fx.BorderBox) h += Math.Max(0, it.Cs.PadTop) + Math.Max(0, it.Cs.PadBottom) +
+                    it.Cs.BorderTop + it.Cs.BorderBottom;
                 SetOuter(it, Math.Max(h + mv, 0));
                 return;
             }
@@ -270,7 +271,8 @@ namespace ZonderqOS.Web
             if (mh > 0)
             {
                 mh = Math.Min(mh, 4000);
-                if (!it.Fx.BorderBox) mh += Math.Max(0, it.Cs.PadTop) + Math.Max(0, it.Cs.PadBottom);
+                if (!it.Fx.BorderBox) mh += Math.Max(0, it.Cs.PadTop) + Math.Max(0, it.Cs.PadBottom) +
+                    it.Cs.BorderTop + it.Cs.BorderBottom;
                 if (it.Outer < mh + mv) SetOuter(it, mh + mv);
             }
         }

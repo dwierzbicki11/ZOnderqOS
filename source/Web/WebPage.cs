@@ -49,7 +49,7 @@ namespace ZonderqOS.Web
         }
 
         /// <summary>The page has style sheets or style attributes the reader view would ignore.</summary>
-        public bool HasStyles => Document.StyleSources.Count > 0;
+        public bool HasStyles => Document.StyleSources.Count > 0 || Document.HasInlineStyle;
 
         private WebPage(WebUrl url, HtmlDocument doc, string charset, long bytes, bool isError)
         {

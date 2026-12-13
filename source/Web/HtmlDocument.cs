@@ -146,17 +146,39 @@ namespace ZonderqOS.Web
         /// <summary>The page's style sheets (screen media only), in document order.</summary>
         public List<HtmlStyleSource> StyleSources { get; }
 
+        /// <summary>Some element carries a non-empty style attribute (page styles apply even with no rules).</summary>
+        public bool HasInlineStyle { get; }
+
         public HtmlDocument(HtmlNode root, string metaCharset, List<HtmlStyleSource> styles = null)
         {
             Root = root;
             MetaCharset = metaCharset;
             StyleSources = styles ?? new List<HtmlStyleSource>();
+            HasInlineStyle = ScanInlineStyle(root);
             HtmlNode title = root.Find("title");
             Title = title != null ? title.InnerText() : string.Empty;
             long css = 0;
             foreach (HtmlStyleSource src in StyleSources)
                 css += 32 + HtmlNode.StringBytes(src.Text) + HtmlNode.StringBytes(src.Href);
             EstimatedBytes = root.EstimateBytes() + css;
+        }
+
+        /// <summary>One walk of the tree at parse time, so the styled path is chosen without rescanning.</summary>
+        private static bool ScanInlineStyle(HtmlNode root)
+        {
+            if (root == null) return false;
+            var stack = new Stack<HtmlNode>();
+            stack.Push(root);
+            while (stack.Count > 0)
+            {
+                HtmlNode n = stack.Pop();
+                if (!string.IsNullOrWhiteSpace(n.GetAttribute("style")))
+                    return true;
+                if (n.Children != null)
+                    foreach (HtmlNode c in n.Children)
+                        if (!c.IsText) stack.Push(c);
+            }
+            return false;
         }
     }
 
