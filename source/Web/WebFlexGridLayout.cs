@@ -81,6 +81,11 @@ namespace ZonderqOS.Web
         /// <summary>True when the element is laid out as a flex or grid container (and does it).</summary>
         private bool TryFlexGrid(HtmlNode n, CssComputed cs)
         {
+            // Inline containers surrounded by text stay in inline flow.
+            // Standalone containers are promoted to block by CanShrinkContainer.
+            if (cs.InlineBox && cs.Display == CssDisplay.Inline)
+                return false;
+
             bool canFlex = cs.Flex && (cs.Display == CssDisplay.Block || cs.Display == CssDisplay.Inline);
             bool canGrid = cs.Grid && cs.Display == CssDisplay.Block;
             if ((!canFlex && !canGrid) || _cell > 0 || _pre > 0 || _css == null ||
@@ -527,7 +532,7 @@ namespace ZonderqOS.Web
                 string src = c.GetAttribute("data-src");
                 if (string.IsNullOrWhiteSpace(src)) src = c.GetAttribute("src");
                 WebImage img = c.Tag == "svg" ? _images.GetInlineSvg(c) : _images.Get(_base, src);
-                if (img != null && img.State == WebImageState.Ready)
+                if (img != null && img.State != WebImageState.Failed && img.NaturalWidth > 0 && img.NaturalHeight > 0)
                 {
                     int ah = PixelAttribute(c, "height");
                     aw = ah > 0 && img.NaturalHeight > 0 ? (int)((long)ah * img.NaturalWidth / img.NaturalHeight) : img.NaturalWidth;

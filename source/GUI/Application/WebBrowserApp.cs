@@ -34,9 +34,9 @@ namespace ZonderqOS.GUI.Apps
 
         private static readonly FontMeasurer Measurer = new FontMeasurer();
 
-        // ---- images: one background thread per page ----
-        private HttpCancellation imageCancel;
-        private WebPage imagesPage;          // the page the image thread works for
+        // ---- images: bounded independent jobs, results published by the GUI ----
+        private WebImageLoadSession imageSession;
+        private WebPage imagesPage;
         private volatile bool imagesRunning;
         private volatile bool imagesDirty;   // an image arrived: redraw (and lay out again if sizes changed)
         private int imagesSeenVersion = -1;
@@ -131,7 +131,7 @@ namespace ZonderqOS.GUI.Apps
             layout = null;
             base.Close();
             closeCallback?.Invoke();
-            CollectGarbage("close");
+
         }
 
         /// <summary>
@@ -184,47 +184,46 @@ namespace ZonderqOS.GUI.Apps
 
         private void StopImages()
         {
-            imageCancel?.Cancel();
-            imageCancel = null;
+            imageSession?.Cancel();
+            imageSession = null;
             imagesPage = null;
             imagesRunning = false;
         }
 
-        /// <summary>Starts loading the current page's waiting images (one thread, document order).</summary>
         private void StartImages()
         {
             WebPage p = page;
-            if (p == null || p.IsError || imagesStopped || loading || (imagesRunning && ReferenceEquals(imagesPage, p)) || !p.Images.HasPending)
+            if (p == null || p.IsError || imagesStopped || loading || layout == null)
                 return;
-            StopImages();
-            var cancel = new HttpCancellation();
-            imageCancel = cancel;
-            imagesPage = p;
-            imagesRunning = true;
-            uint background = layout != null && layout.Styled ? layout.PageBackground : 0xFFFFFFFF;
-            try
+            if (imageSession == null || !ReferenceEquals(imagesPage, p))
             {
-                ZonderqOS.SystemCore.SmpWorkerPool.TryEnqueue(() =>
+                StopImages();
+                imagesPage = p;
+                uint background = layout.Styled ? layout.PageBackground : 0xFFFFFFFF;
+                imageSession = WebFetcher.LoadImages(p, background);
+            }
+            // One viewport ahead/behind is prefetched; distant images remain lazy.
+            // Layout stays untouched: use its existing image runs for demand and priority.
+            p.Images.BeginVisibilityUpdate();
+            int top = Math.Max(0, scrollY - ViewH);
+            long bottom = (long)scrollY + ViewH * 2L;
+            for (int i = layout.FirstLineAtOrBelow(top); i < layout.Lines.Count; i++)
+            {
+                WebLine line = layout.Lines[i];
+                if (line.Y > bottom) break;
+                foreach (WebRun run in line.Runs)
                 {
-                    try
-                    {
-                        WebFetcher.LoadImages(p, background, cancel, () => imagesDirty = true);
-                    }
-                    catch (Exception ex)
-                    {
-                        SystemLogger.Log(SystemLogLevel.Warning, "WEB", "images: " + ex.Message);
-                    }
-                    if (!cancel.IsCancelled)
-                    {
-                        imagesRunning = false;
-                        imagesDirty = true;
-                    }
-                });
+                    if (run.Image == null) continue;
+                    long imageTop = (long)line.Y + line.Height - 2 - run.ImageHeight;
+                    long imageBottom = imageTop + run.ImageHeight;
+                    if (imageBottom < top || imageTop > bottom) continue;
+                    bool visible = imageBottom > scrollY && imageTop < (long)scrollY + ViewH;
+                    p.Images.MarkUsed(run.Image, visible, visible ? 0 : 1);
+                }
             }
-            catch (Exception)
-            {
-                imagesRunning = false;
-            }
+            if (layout.WaitsForImages) p.Images.MarkUnknownSizes();
+            imagesDirty |= imageSession.Pump();
+            imagesRunning = imageSession.IsRunning;
         }
 
         /// <summary>GUI thread: react to images that arrived (redraw, lay out again when sizes became known).</summary>
@@ -233,6 +232,7 @@ namespace ZonderqOS.GUI.Apps
             WebPage p = page;
             if (p == null)
                 return;
+            StartImages();
             int version = p.Images.Version;
             bool finished = !imagesRunning;
             if (version != imagesSeenVersion)
@@ -257,17 +257,16 @@ namespace ZonderqOS.GUI.Apps
             if (finished && imagesDirty)
             {
                 imagesDirty = false;
-                string summary = WebFetcher.ImageSummary;
+                string summary = imageSession?.Summary;
                 if (!string.IsNullOrEmpty(summary) && !loading && statusText.StartsWith("Done", StringComparison.Ordinal) && statusText.IndexOf("images", StringComparison.Ordinal) < 0)
                     statusText += ", " + summary;
                 if (!string.IsNullOrEmpty(summary))
                     SerialLine("[WEB_IMAGES] " + summary + " | pool " + HttpConnectionPool.Describe());
-                CollectGarbage("images");
+                history.Trim();
             }
             else if (!finished)
                 imagesDirty = false;
-            // A new layout may have asked for more images (another width, F7).
-            StartImages();
+
         }
 
         // ---- navigation -------------------------------------------------------
@@ -451,7 +450,7 @@ namespace ZonderqOS.GUI.Apps
                 SerialLine("[WEB_TIMING] " + (newPage.Url?.ToString() ?? "?") + " " + FormatSize(newPage.Bytes) + " in " + timing + " | pool " + HttpConnectionPool.Describe());
                 newPage.LoadMs = 0;
                 // A network load leaves megabytes of buffers behind: free them now.
-                CollectGarbage("load");
+                history.Trim();
             }
         }
 
@@ -548,7 +547,7 @@ namespace ZonderqOS.GUI.Apps
         {
             if (!loading)
             {
-                if (imagesRunning)
+                if (imageSession != null)
                 {
                     StopImages();
                     imagesStopped = true;
@@ -1201,6 +1200,8 @@ namespace ZonderqOS.GUI.Apps
         // F7: the reader view ignores the page's style sheets (the browser's dark theme).
         private void ToggleReaderView()
         {
+            StopImages();
+            page?.Images.TrimDecoded();
             readerView = !readerView;
             int keep = scrollY;
             layout = null;
@@ -1965,13 +1966,13 @@ namespace ZonderqOS.GUI.Apps
         private void DrawImageRun(Canvas canvas, WebRun run, int x, int y, int right, int clipTop, int clipBottom)
         {
             int w = run.Width, h = run.ImageHeight;
-            int[] px = run.Image.PixelsAt(w, h);
             int visibleW = Math.Min(w, right - x - 2);
             if (visibleW <= 0)
                 return;
             int top = Math.Max(y, clipTop), bottom = Math.Min(y + h, clipBottom);
             if (bottom <= top)
                 return;
+            int[] px = run.Image.PixelsAt(w, h);
             if (px == null)
             {
                 // Still loading or failed: a light frame where the image goes.
@@ -1983,7 +1984,7 @@ namespace ZonderqOS.GUI.Apps
                 if (visibleW == w) canvas.DrawFilledRectangle(frame, x + w - 1, top, 1, bottom - top);
                 return;
             }
-            if (visibleW == w)
+            if (visibleW == w && w == run.Image.Width && h == run.Image.Height)
             {
                 canvas.DrawArray(px, x, top, w, bottom - top, (top - y) * w);
                 return;
@@ -1993,7 +1994,11 @@ namespace ZonderqOS.GUI.Apps
                 imageRow = new int[visibleW];
             for (int row = top; row < bottom; row++)
             {
-                Array.Copy(px, (row - y) * w, imageRow, 0, visibleW);
+                if (w == run.Image.Width && h == run.Image.Height)
+                    Array.Copy(px, (row - y) * w, imageRow, 0, visibleW);
+                else
+                    for (int column = 0; column < visibleW; column++)
+                        imageRow[column] = run.Image.PixelAt(column, row - y, w, h);
                 canvas.DrawArray(imageRow, x, row, visibleW, 1);
             }
         }

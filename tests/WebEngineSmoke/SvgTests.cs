@@ -191,6 +191,26 @@ internal static class SvgTests
         string b64 = Convert.ToBase64String(Encoding.UTF8.GetBytes(svgText));
         string pct = "data:image/svg+xml;charset=utf-8," + Uri.EscapeDataString(svgText);
         WebUrl.TryParse("https://svg.test/", out WebUrl u);
+        {
+            var set = new WebImageSet();
+            WebImage image = set.Get(u, "/test.svg");
+            check(WebImageMemory.TryReserve(WebImageMemory.WorkReservationBytes, out WebImageMemory.Lease lease), "svg: reserve worker memory");
+            using (lease)
+            {
+                WebImageDecodeResult decoded = WebImageLoader.Decode(Encoding.UTF8.GetBytes(svgText), 32, 16, 0xFFFFFFFF, lease);
+                check(image.State == WebImageState.Pending && decoded.Svg != null && decoded.Bitmap != null, "svg: worker result is detached");
+                check(set.Publish(image, decoded) && image.State == WebImageState.Ready, "svg: GUI publishes detached result");
+            }
+            check(WebImageMemory.ReservedBytes == 0, "svg: worker lease released");
+            check(image.PixelsAt(64, 32)?.Length == 64 * 32 && set.PixelBytes == 64L * 32 * 4, "svg: rerasterized pixels remain in page budget");
+            set.TrimDecoded();
+            check(image.State == WebImageState.Pending && image.Svg == null && set.PixelBytes == 0, "svg: external cache is reloadable after trim");
+            set.BeginVisibilityUpdate();
+            WebImage unknown = set.Get(u, "/unknown.svg");
+            set.MarkUnknownSizes();
+            check(set.TryClaimNext(out WebImage pending) && pending == unknown, "svg: unknown-size image is eligible without a layout run");
+            set.ReleaseClaim(pending);
+        }
         foreach (string src in new[] { "data:image/svg+xml;base64," + b64, pct })
         {
             WebPage page = WebPage.FromHtml(u, "<p>x <img src=\"" + src + "\" alt=pic> y</p>", "utf-8", 200);

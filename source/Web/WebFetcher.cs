@@ -159,10 +159,10 @@ namespace ZonderqOS.Web
             // bytes already downloaded (a data: URI, so it is not fetched twice).
             WebImageFormat imageFormat = WebImageCodec.Sniff(data);
             if (data.Length <= MaxImageBytes && imageFormat != WebImageFormat.Unknown &&
-                imageFormat != WebImageFormat.Svg && imageFormat != WebImageFormat.Bmp)
+                imageFormat != WebImageFormat.Bmp)
             {
                 string mime = imageFormat == WebImageFormat.Jpeg ? "image/jpeg" : imageFormat == WebImageFormat.Png ? "image/png" :
-                              imageFormat == WebImageFormat.Gif ? "image/gif" : "image/webp";
+                              imageFormat == WebImageFormat.Gif ? "image/gif" : imageFormat == WebImageFormat.Svg ? "image/svg+xml" : "image/webp";
                 string name = finalUrl.Path ?? string.Empty;
                 int slash = name.LastIndexOf('/');
                 if (slash >= 0) name = name.Substring(slash + 1);
@@ -214,69 +214,24 @@ namespace ZonderqOS.Web
 
         public const long MaxImageBytes = 2L * 1024 * 1024;
 
-        /// <summary>
-        /// Loads the page's pending images one by one, in document order, until none is left
-        /// or the load is cancelled. <paramref name="onImage"/> runs after each one.
-        /// Transparent pixels are laid over <paramref name="background"/>.
-        /// </summary>
-        public static void LoadImages(WebPage page, uint background, HttpCancellation cancel, Action onImage)
+        /// <summary>Creates a GUI-pumped image session; no fetch or decode runs on this caller.</summary>
+        public static WebImageLoadSession LoadImages(WebPage page, uint background)
         {
-            WebImageSet set = page.Images;
-            int loaded = 0, failed = 0;
-            long started = Stopwatch.GetTimestamp();
-            long connects0 = HttpConnectionPool.TcpConnects, tls0 = HttpConnectionPool.TlsFullHandshakes + HttpConnectionPool.TlsResumedHandshakes;
-            long requests0 = HttpConnectionPool.Requests, reused0 = HttpConnectionPool.ReusedConnections;
-            WebImage img;
-            while ((img = set.NextPending()) != null)
+            return new WebImageLoadSession(page.Images, background, (image, cancel) =>
             {
-                if (cancel != null && cancel.IsCancelled)
-                    return;
-                byte[] data = img.InlineData;
-                string error = null;
-                if (data == null)
+                if (cancel.IsCancelled) return new WebImageDownload { Retry = true };
+                if (image.InlineData != null) return new WebImageDownload { Data = image.InlineData };
+                HttpDownloadOptions options = NewOptions(RequestKind.Image, page.Url, MaxImageBytes, cancel);
+                options.PoolWaitTimeoutMs = 0;
+                HttpDownloadResult response = HttpStreamClient.DownloadBytes(image.Url.DocumentUrl, options, out byte[] data);
+                return new WebImageDownload
                 {
-                    HttpDownloadOptions options = NewOptions(RequestKind.Image, page.Url, MaxImageBytes, cancel);
-                    try
-                    {
-                        HttpDownloadResult r = HttpStreamClient.DownloadBytes(img.Url.DocumentUrl, options, out data);
-                        if (r != null && r.Error == HttpCancellation.CancelledError)
-                            return;
-                        if (r == null || !r.Success || data == null)
-                        {
-                            error = r?.Error ?? "download failed";
-                            data = null;
-                        }
-                    }
-                    catch (Exception ex)
-                    {
-                        error = ex.Message;
-                        data = null;
-                    }
-                }
-                if (cancel != null && cancel.IsCancelled)
-                    return;
-                if (data == null)
-                {
-                    img.FailReason = error;
-                    img.State = WebImageState.Failed;
-                    set.Touch();
-                    failed++;
-                }
-                else if (WebImageLoader.Finish(set, img, data, background))
-                    loaded++;
-                else
-                    failed++;
-                data = null;
-                onImage?.Invoke();
-            }
-            ImageSummary = loaded + failed == 0 ? string.Empty
-                : "images " + loaded + (failed > 0 ? " (+" + failed + " not shown)" : string.Empty) + " in " + Sec(Ms(started)) +
-                  " (conn " + (HttpConnectionPool.TcpConnects - connects0) + " tls " + (HttpConnectionPool.TlsFullHandshakes + HttpConnectionPool.TlsResumedHandshakes - tls0) +
-                  " reqs " + (HttpConnectionPool.Requests - requests0) + " reused " + (HttpConnectionPool.ReusedConnections - reused0) + ")";
+                    Data = response != null && response.Success ? data : null,
+                    Error = response?.Error,
+                    Retry = response != null && response.Error == HttpStreamClient.PoolBusyError
+                };
+            });
         }
-
-        /// <summary>The last LoadImages run, for the status bar.</summary>
-        public static volatile string ImageSummary = string.Empty;
 
         // ---- style sheets -----------------------------------------------------
 

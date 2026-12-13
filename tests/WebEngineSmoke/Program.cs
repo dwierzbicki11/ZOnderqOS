@@ -179,6 +179,7 @@ internal static class Program
         Forms();
         History();
         Css();
+        ParallelImageDecoders();
         Images();
         Floats();
         LayoutTests.Run(Check);
@@ -799,6 +800,52 @@ internal static class Program
         return null;
     }
 
+    private static void ParallelImageDecoders()
+    {
+        byte[][] inputs = Array.ConvertAll(new[] { PngB64, JpegB64, ProgressiveJpegB64,
+            WebpLossyAlphaB64, WebpLosslessB64, GifB64 }, Convert.FromBase64String);
+        var outputs = new WebBitmap[4, inputs.Length];
+        var workers = new System.Threading.Thread[outputs.GetLength(0)];
+        using var start = new System.Threading.Barrier(workers.Length);
+        for (int i = 0; i < workers.Length; i++)
+        {
+            int worker = i;
+            workers[i] = new System.Threading.Thread(() =>
+            {
+                start.SignalAndWait();
+                for (int pass = 0; pass < 8; pass++)
+                    for (int j = 0; j < inputs.Length; j++)
+                        outputs[worker, j] = WebImageCodec.DecodeBounded(inputs[j], WebImageCodec.MaxDecodePixels);
+            });
+            workers[i].Start();
+        }
+        foreach (var worker in workers) worker.Join();
+        for (int i = 0; i < inputs.Length; i++)
+        {
+            WebBitmap expected = WebImageCodec.Decode(inputs[i]);
+            int pixels = expected.Width * expected.Height;
+            Check(WebImageCodec.TryGetDecodeMemory(inputs[i], pixels, out long bytes) && bytes >= 4L * pixels,
+                "bounded decoder reserves at least the retained bitmap");
+            Check(WebImageCodec.DecodeBounded(inputs[i], pixels - 1) == null, "bounded decoder enforces the pixel limit");
+            for (int worker = 0; worker < workers.Length; worker++)
+            {
+                WebBitmap output = outputs[worker, i];
+                Check(output != null && output.Width == expected.Width && output.Height == expected.Height &&
+                    output.Pixels.AsSpan().SequenceEqual(expected.Pixels), "parallel decode matches desktop pixels");
+            }
+        }
+
+        byte[] tinyCanvas = (byte[])inputs[3].Clone();
+        tinyCanvas[24] = tinyCanvas[27] = 0;
+        Check(WebImageCodec.ReadSize(tinyCanvas, out int w, out int h) && w == 1 && h == 1 &&
+            !WebImageCodec.TryGetDecodeMemory(tinyCanvas, 1, out _), "WebP admission checks frame size behind VP8X canvas");
+
+        // A 1x1 lossless stream references Huffman group 32, so all 33 groups would be allocated.
+        byte[] manyGroups = Convert.FromBase64String("UklGRmoAAABXRUJQVlA4TF0AAAAvAAAAAISCREREREREREREREREREREREREREREREREREREREREREREREREREREREREREREREREREREREREREREREREREREREREREREREREREREREREREREREREBAAA");
+        Check(WebImageCodec.Decode(manyGroups) != null && WebImageCodec.DecodeBounded(manyGroups, 1) == null,
+            "bounded WebP limits Huffman groups while desktop decode accepts them");
+    }
+
     private static void Images()
     {
         // Decoders.
@@ -938,24 +985,39 @@ internal static class Program
         Check(!l.WaitsForImages && !AllText(l).Contains("[Bee]"), "after loading, the alt text is replaced by the image");
         WebRun a2 = FindImage(l);
         int[] shown = a2.Image.PixelsAt(a2.Width, a2.ImageHeight);
-        Check(shown != null && shown.Length == 120 * 80 && Near(shown[10 * 120 + 10], 200, 30, 40) && Near(shown[40 * 120 + 100], 20, 60, 220),
-            "a small image is scaled up to its box when drawn");
-        Check(page.Images.EstimatedBytes > 120 * 80 * 4 && page.EstimatedBytes > page.Images.EstimatedBytes, "image memory counts towards the page");
+        Check(shown == a2.Image.Pixels && Near(a2.Image.PixelAt(10, 10, 120, 80), 200, 30, 40) && Near(a2.Image.PixelAt(100, 40, 120, 80), 20, 60, 220),
+            "display sampling scales without allocating a second bitmap");
+        Check(page.Images.EstimatedBytes >= page.Images.PixelBytes && page.EstimatedBytes > page.Images.EstimatedBytes, "image memory counts towards the page");
         bool failedSvg = false;
         foreach (WebLine line in l.Lines) foreach (WebRun r in line.Runs)
             if (r.Image != null && r.Image.State == WebImageState.Failed && r.Image.FailReason.Contains("Bmp")) failedSvg = true;
         Check(failedSvg, "a failed image with a declared size keeps its box (drawn as a frame)");
 
-        // Budget: an image that does not fit the page budget fails instead of growing memory.
+        // Budget: visible cache entries are protected; offscreen entries can be evicted.
         var set = new WebImageSet();
         WebImage first = set.Get(u, "/1.jpg");
         first.TargetWidth = 2048; first.TargetHeight = 2048;
         WebImage big = set.Get(u, "/2.jpg");
         first.Pixels = new int[WebImageLoader.PagePixelBudgetBytes / 4 - 10];
         first.State = WebImageState.Ready;
+        first.Visible = true;
         Check(!WebImageLoader.Finish(set, big, Convert.FromBase64String(JpegB64), 0xFFFFFFFF) && big.FailReason.Contains("budget"), "the page image budget is enforced");
+        first.Visible = false;
+        Check(WebImageLoader.Finish(set, big, Convert.FromBase64String(JpegB64), 0xFFFFFFFF) && first.Pixels == null && first.State == WebImageState.Pending,
+            "offscreen least recently used pixels are reclaimed and reloadable");
+        set.BeginVisibilityUpdate();
+        set.MarkUsed(first, true, 0);
+        Check(set.TryClaimNext(out WebImage claimed) && claimed == first && !set.TryClaimNext(out _), "claims deduplicate queued work");
+        set.ReleaseClaim(first);
+        Check(set.TryClaimNext(out claimed) && claimed == first, "cancelled claims can be scheduled again");
+        set.ReleaseClaim(first);
+        Check(WebImageMemory.TryReserve(WebImageMemory.GlobalBudgetBytes, out WebImageMemory.Lease lease), "global image reservation accepts exact budget");
+        Check(!WebImageMemory.TryReserve(1, out _), "global image reservations reject oversubscription");
+        Check(lease.TryResize(1024) && WebImageMemory.ReservedBytes == 1024, "reservation shrink returns capacity");
+        lease.Dispose(); lease.Dispose();
+        Equal(0L, WebImageMemory.ReservedBytes, "reservation retirement is idempotent");
         int count = 0;
-        for (int i = 0; i < 200; i++) if (set.Get(u, "/many" + i + ".png") != null) count++;
+        for (int i = 0; i < 300; i++) if (set.Get(u, "/many" + i + ".png") != null) count++;
         Equal(WebImageSet.MaxImages - 2, count, "at most MaxImages images per page");
     }
 

@@ -1136,7 +1136,7 @@ namespace ZonderqOS.Web
             if (img == null)
                 return false;
             int nw = 0, nh = 0;
-            if (img.State == WebImageState.Ready)
+            if (img.State != WebImageState.Failed && img.NaturalWidth > 0 && img.NaturalHeight > 0)
             {
                 nw = img.NaturalWidth;
                 nh = img.NaturalHeight;
