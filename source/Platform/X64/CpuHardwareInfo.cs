@@ -22,6 +22,7 @@ namespace ZonderqOS.Platform
         public int PhysicalCores;
         public int LogicalProcessors;
         public int ThreadsPerCore;
+        public int SmtMaskWidth;
         public int BaseMHz;
         public int MaxMHz;
         public int BusMHz;
@@ -214,7 +215,10 @@ namespace ZonderqOS.Platform
                 if (logicalAtLevel == 0 || levelType == 0)
                     break;
                 if (levelType == 1)
+                {
                     smtWidth = logicalAtLevel;
+                    info.SmtMaskWidth = a & 0x1F;
+                }
                 else if (levelType == 2)
                     packageLogical = logicalAtLevel;
             }

@@ -20,6 +20,7 @@ namespace ZonderqOS.Platform
         public int PhysicalCores;
         public int LogicalProcessors;
         public int ThreadsPerCore = 1;
+        public int SmtMaskWidth;
         public int BaseMHz;
         public int MaxMHz;
         public int BusMHz;

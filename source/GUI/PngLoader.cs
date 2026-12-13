@@ -125,5 +125,52 @@ namespace ZonderqOS.GUI
             Array.Copy(pixels, image.RawData, width * height);
             return image;
         }
+
+        /// <summary>
+        /// Nearest-neighbor ARGB image scaling. Splits destination rows across
+        /// <see cref="ZonderqOS.SystemCore.SmpWorkerPool.ParallelFor"/> for images
+        /// with at least 16384 destination pixels, and runs sequentially for tiny images.
+        /// </summary>
+        public static int[] ScaleNearestParallel(int[] src, int srcW, int srcH, int dstW, int dstH)
+        {
+            if (src == null || srcW <= 0 || srcH <= 0 || dstW <= 0 || dstH <= 0)
+                return null;
+            if ((long)srcW * srcH > src.Length || (long)dstW * dstH > MaxPixels)
+                return null;
+
+            int dstLen = dstW * dstH;
+            int[] dst = new int[dstLen];
+
+            if (srcW == dstW && srcH == dstH)
+            {
+                Array.Copy(src, dst, dstLen);
+                return dst;
+            }
+
+            if ((long)dstLen >= 16384)
+            {
+                ZonderqOS.SystemCore.SmpWorkerPool.ParallelFor(dstH,
+                    y => ScaleNearestRow(src, srcW, srcH, dst, dstW, dstH, y));
+            }
+            else
+            {
+                for (int y = 0; y < dstH; y++)
+                    ScaleNearestRow(src, srcW, srcH, dst, dstW, dstH, y);
+            }
+
+            return dst;
+        }
+
+        private static void ScaleNearestRow(int[] src, int srcW, int srcH, int[] dst, int dstW, int dstH, int y)
+        {
+            int srcY = (int)((long)y * srcH / dstH);
+            int srcRowOffset = srcY * srcW;
+            int dstRowOffset = y * dstW;
+            for (int x = 0; x < dstW; x++)
+            {
+                int srcX = (int)((long)x * srcW / dstW);
+                dst[dstRowOffset + x] = src[srcRowOffset + srcX];
+            }
+        }
     }
 }

@@ -11,6 +11,11 @@ namespace ZonderqOS.SystemCore
     {
         private const int QueueCapacity = 256;
         private const int MaxWorkers = 16;
+        private const int SpinWaitIterations = 8;
+        private const int SpinWaitCount = 16;
+        private const int MediumSleepIterations = 4;
+        private const int MediumSleepMs = 1;
+        private const int DeepIdleSleepMs = 10;
 
         private static readonly Action[] s_queue = new Action[QueueCapacity];
         private static int s_head;
@@ -147,6 +152,7 @@ namespace ZonderqOS.SystemCore
 
         private static void WorkerLoop()
         {
+            int idleStage = 0;
             while (true)
             {
                 Action? task = null;
@@ -168,6 +174,7 @@ namespace ZonderqOS.SystemCore
 
                 if (task != null)
                 {
+                    idleStage = 0;
                     Interlocked.Increment(ref s_activeWorkers);
                     try
                     {
@@ -184,9 +191,35 @@ namespace ZonderqOS.SystemCore
                 }
                 else
                 {
-                    Thread.Sleep(2);
+                    WaitWakeup(ref idleStage);
                 }
             }
+        }
+
+        private static void WaitWakeup(ref int idleStage)
+        {
+            if (idleStage == 0)
+            {
+                for (int i = 0; i < SpinWaitIterations; i++)
+                {
+                    if (Volatile.Read(ref s_count) > 0)
+                    {
+                        return;
+                    }
+                    Thread.SpinWait(SpinWaitCount);
+                }
+
+                idleStage = 1;
+            }
+
+            if (idleStage <= MediumSleepIterations)
+            {
+                idleStage++;
+                Thread.Sleep(MediumSleepMs);
+                return;
+            }
+
+            Thread.Sleep(DeepIdleSleepMs);
         }
     }
 }

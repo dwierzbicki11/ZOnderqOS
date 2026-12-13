@@ -403,6 +403,18 @@ internal static unsafe class SmpNative
     {
         return SchedulerManager.GetPendingTaskCount(cpuId);
     }
+
+    [UnmanagedCallersOnly(EntryPoint = "RhGetLapicIdForLogicalCpu")]
+    public static uint GetLapicIdForLogicalCpu(uint cpuId)
+    {
+#if ARCH_X64
+        if (Cosmos.Kernel.Boot.Limine.LimineMp.TryGetLapicIdForLogicalCpu(cpuId, out uint lapicId))
+        {
+            return lapicId;
+        }
+#endif
+        return cpuId;
+    }
 }
 """,
         encoding="utf-8",
@@ -686,13 +698,14 @@ def patch_gc(root: Path) -> None:
     private static volatile int s_stwRequested;
     private static volatile int s_stwRelease;
     private static int s_stwParkedCount;
-    private static readonly nuint[] s_stwSavedRsp = new nuint[256];
+    // Stride by 8 nuints (64 bytes) per CPU to avoid false sharing across cache lines.
+    private static readonly nuint[] s_stwSavedRsp = new nuint[256 * 8];
 
     internal static void OnStwIpi(uint cpuId, nuint currentRsp)
     {
-        if (cpuId < (uint)s_stwSavedRsp.Length)
+        if (cpuId < 256)
         {
-            s_stwSavedRsp[cpuId] = currentRsp;
+            s_stwSavedRsp[cpuId * 8] = currentRsp;
         }
         Thread.MemoryBarrier();
         Interlocked.Increment(ref s_stwParkedCount);
@@ -700,9 +713,9 @@ def patch_gc(root: Path) -> None:
         {
             Thread.SpinWait(1);
         }
-        if (cpuId < (uint)s_stwSavedRsp.Length)
+        if (cpuId < 256)
         {
-            s_stwSavedRsp[cpuId] = 0;
+            s_stwSavedRsp[cpuId * 8] = 0;
         }
         Interlocked.Decrement(ref s_stwParkedCount);
     }
@@ -1041,9 +1054,9 @@ def patch_gc(root: Path) -> None:
         if (thread.State == SchedulerThreadState.Running)
         {
             uint threadCpu = thread.CpuId;
-            if (threadCpu < (uint)s_stwSavedRsp.Length)
+            if (threadCpu < 256)
             {
-                savedRsp = s_stwSavedRsp[threadCpu];
+                savedRsp = s_stwSavedRsp[threadCpu * 8];
             }
             if (savedRsp == 0)
             {
@@ -1130,12 +1143,19 @@ def patch_scheduler(root: Path) -> None:
     replace_exact(
         pcs,
         """    internal SpinLock _lock;""",
-        """    internal SpinLock _lock;
+        """    private struct CacheLinePad64
+    {
+        private ulong _p0, _p1, _p2, _p3, _p4, _p5, _p6, _p7;
+    }
+
+    private CacheLinePad64 _padBefore;
+    internal SpinLock _lock;
     internal long BusyTicks;
     internal long IdleTicks;
     internal ulong ContextSwitchCount;
     internal uint PhysicalCoreId;
-    internal uint SmtGroupId;""",
+    internal uint SmtGroupId;
+    private CacheLinePad64 _padAfter;""",
         "PerCpuState telemetry fields",
     )
 
@@ -1470,6 +1490,21 @@ def patch_scheduler(root: Path) -> None:
         if (dstCpu >= onlineCount)
         {
             return;
+        }
+
+        // SMT-aware stealing: if this CPU's physical core already has a busy SMT sibling,
+        // yield stealing to idle physical cores first so we don't contend on SMT unnecessarily.
+        bool dstCoreIdle = IsPhysicalCoreIdle(s_cpuStates[dstCpu].PhysicalCoreId, onlineCount);
+        if (!dstCoreIdle)
+        {
+            for (uint i = 0; i < onlineCount; i++)
+            {
+                if (i != dstCpu && ReferenceEquals(s_cpuStates[i].CurrentThread, s_cpuStates[i].IdleThread) &&
+                    IsPhysicalCoreIdle(s_cpuStates[i].PhysicalCoreId, onlineCount))
+                {
+                    return;
+                }
+            }
         }
 
         uint busiestCpu = dstCpu;

@@ -54,6 +54,10 @@ namespace ZonderqOS.SystemCore
         [LibraryImport("*", EntryPoint = "RhGetPendingTaskCount")]
         [SuppressGCTransition]
         private static partial int NativeGetPendingTaskCount(uint cpuId);
+
+        [LibraryImport("*", EntryPoint = "RhGetLapicIdForLogicalCpu")]
+        [SuppressGCTransition]
+        private static partial uint NativeGetLapicIdForLogicalCpu(uint cpuId);
 #else
         private static uint NativeGetCurrentCpuId() => 0;
         private static uint NativeGetSchedulerCpuCount() => 1;
@@ -66,6 +70,7 @@ namespace ZonderqOS.SystemCore
         private static void NativeSetCpuTopology(uint cpuId, uint coreId, uint smtGroup) { }
         private static void NativeSetThreadAffinity(uint threadId, ulong mask) { }
         private static int NativeGetPendingTaskCount(uint cpuId) => 0;
+        private static uint NativeGetLapicIdForLogicalCpu(uint cpuId) => cpuId;
 #endif
 
         public static bool IsAvailable => NativeAccountingAvailable() == 1;
@@ -137,10 +142,23 @@ namespace ZonderqOS.SystemCore
             CpuHardwareInfo hw = CpuHardwareInfo.Detect();
             uint cpuCount = CpuCount;
             int threadsPerCore = hw.ThreadsPerCore > 0 ? hw.ThreadsPerCore : 1;
+            int smtMaskWidth = hw.SmtMaskWidth;
+            if (smtMaskWidth <= 0 && threadsPerCore > 1)
+            {
+                int v = threadsPerCore - 1;
+                while (v > 0)
+                {
+                    smtMaskWidth++;
+                    v >>= 1;
+                }
+            }
+
+            uint smtMask = smtMaskWidth > 0 ? ((1u << smtMaskWidth) - 1u) : 0u;
             for (uint cpu = 0; cpu < cpuCount; cpu++)
             {
-                uint coreId = cpu / (uint)threadsPerCore;
-                uint smtGroup = cpu % (uint)threadsPerCore;
+                uint apicId = NativeGetLapicIdForLogicalCpu(cpu);
+                uint coreId = smtMaskWidth > 0 ? (apicId >> smtMaskWidth) : apicId;
+                uint smtGroup = smtMaskWidth > 0 ? (apicId & smtMask) : 0u;
                 NativeSetCpuTopology(cpu, coreId, smtGroup);
             }
         }
