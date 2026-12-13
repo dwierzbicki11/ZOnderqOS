@@ -21,7 +21,7 @@ declare -A KNOWN_BROKEN=(
   [TerminalPerfSmoke]="hand-written GUI stubs predate design system V3/V4"
 )
 # Host pytest files that boot QEMU; they run only with --qemu.
-QEMU_PYTEST=(tests/test_beta_network_qemu.py tests/test_beta_sprint2_storage_qemu.py)
+QEMU_PYTEST=(tests/test_beta_network_qemu.py tests/test_beta_sprint2_storage_qemu.py tests/test_arm64_qemu_boot.py)
 
 RUN_BUILD=0; RUN_QEMU=0; ONLY_SMOKE=()
 while [[ $# -gt 0 ]]; do
@@ -102,15 +102,26 @@ if [[ ${#ONLY_SMOKE[@]} -eq 0 ]]; then
   fi
 fi
 
-# 4. x64 build
+# 4. x64 & ARM64 builds (serialized via tools/zq when present)
 if [[ $RUN_BUILD -eq 1 ]]; then
   step "Cosmos x64 build"
-  if tools/build-cosmos-x64.sh > "$LOG_DIR/build-x64.log" 2>&1; then
+  x64_cmd=(tools/build-cosmos-x64.sh)
+  arm64_cmd=(tools/build-cosmos-arm64.sh)
+  if [[ -x tools/zq ]]; then
+    x64_cmd=(tools/zq build x64)
+    arm64_cmd=(tools/zq build arm64)
+  fi
+  if "${x64_cmd[@]}" > "$LOG_DIR/build-x64.log" 2>&1; then
     record PASS "build x64: $(sha256sum output-x64/ZonderqOS.iso | cut -c1-16)… output-x64/ZonderqOS.iso"
   else
     record FAIL "build x64 (log: $LOG_DIR/build-x64.log)"
   fi
-  record SKIP "build arm64: not verified by this script (no boot-tested ARM64 pipeline)"
+  step "Cosmos ARM64 build"
+  if "${arm64_cmd[@]}" > "$LOG_DIR/build-arm64.log" 2>&1; then
+    record PASS "build arm64: $(sha256sum output-arm64/ZonderqOS.iso | cut -c1-16)… output-arm64/ZonderqOS.iso"
+  else
+    record FAIL "build arm64 (log: $LOG_DIR/build-arm64.log)"
+  fi
 fi
 
 # 5. QEMU
