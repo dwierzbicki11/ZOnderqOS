@@ -1,0 +1,35 @@
+name: Beta release contracts
+
+on:
+  pull_request:
+    branches:
+      - main
+    paths:
+      - 'ZonderqOS.csproj'
+      - 'docs/BETA_RELEASE_CRITERIA.md'
+      - 'docs/beta-readiness.md'
+      - 'docs/RELEASE_READINESS_REPORT.md'
+      - 'tools/release.sh'
+      - 'verify.sh'
+      - 'tests/test_beta_release_contracts.py'
+      - '.github/workflows/beta-release-contracts.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: beta-release-contracts-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  contracts:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Validate Beta release contracts
+        run: python3 -m unittest tests.test_beta_release_contracts -v
