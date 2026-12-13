@@ -299,6 +299,48 @@ namespace ZonderqOS.GUI.Apps
             return true;
         }
 
+        /// <summary>
+        /// Minimizes the focused window without changing the state of a stale
+        /// or background instance. Used by the shell's Alt+F9 shortcut.
+        /// </summary>
+        public bool RequestMinimizeActiveWindow()
+        {
+            if (closingAll || !global::ZonderqOS.SecurityContext.IsAuthenticated)
+                return false;
+
+            Application active = ActiveApplication;
+            if (active == null || active.Window == null)
+                return false;
+
+            // Minimize may synchronously request animation frames. Update the
+            // remaining focus in the same input dispatch so keyboard events
+            // queued behind Alt+F9 never reach the now-hidden window.
+            active.Window.Minimize();
+            if (mouseCapture == active)
+            {
+                mouseCapture = null;
+                desktopGesture = true;
+            }
+            SetActiveStates(ActiveApplication);
+            return true;
+        }
+
+        /// <summary>
+        /// Toggles maximization on the focused window. Used by Alt+F10.
+        /// </summary>
+        public bool RequestToggleMaximizeActiveWindow()
+        {
+            if (closingAll || !global::ZonderqOS.SecurityContext.IsAuthenticated)
+                return false;
+
+            Application active = ActiveApplication;
+            if (active == null || active.Window == null)
+                return false;
+
+            active.Window.ToggleMaximize();
+            return true;
+        }
+
         private static bool CanSwitchTo(Application application)
         {
             return application != null && application.IsRunning && application.Window != null &&

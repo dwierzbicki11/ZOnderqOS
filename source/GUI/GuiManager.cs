@@ -1409,6 +1409,26 @@ namespace ZonderqOS.GUI
                 return true;
             }
 
+            // Standard desktop window controls. Transient overlays retain
+            // keyboard ownership: do not mutate a hidden window while the
+            // command palette, Start or a notification panel is in front.
+            if (key.Key == ConsoleKeyEx.F9 || key.Key == ConsoleKeyEx.F10)
+            {
+                bool overlayVisible = (commandPalette != null && commandPalette.Visible) ||
+                    (notificationCenter != null && notificationCenter.Visible) ||
+                    (startMenu != null && startMenu.Visible) ||
+                    (desktopContextMenu != null && desktopContextMenu.Visible);
+                if (overlayVisible)
+                    return true;
+
+                lastShortcutClickTimestamp = 0;
+                if (key.Key == ConsoleKeyEx.F9)
+                    applicationManager?.RequestMinimizeActiveWindow();
+                else
+                    applicationManager?.RequestToggleMaximizeActiveWindow();
+                return true;
+            }
+
             if (key.Key != ConsoleKeyEx.F4)
                 return false;
 

@@ -36,6 +36,7 @@ namespace ZonderqOS.GUI
         public bool Visible = true;
         public bool IsMinimized;
         public bool IsActive;
+        public bool IsMaximized;
         public int X;
         public int Y;
         public int Width = 100;
@@ -52,6 +53,7 @@ namespace ZonderqOS.GUI
         }
         public void RestoreFromMinimized() { IsMinimized = false; Visible = true; }
         public void Minimize() { IsMinimized = true; Visible = false; }
+        public void ToggleMaximize() { IsMaximized = !IsMaximized; }
         public bool ContainsPoint(int x, int y) => Visible && !IsMinimized &&
             x >= X && x < X + Width && y >= Y && y < Y + Height;
     }
@@ -452,6 +454,35 @@ internal static class Program
         manager.CloseAll();
     }
 
+    private static void WindowStateShortcutsTrackFocus()
+    {
+        var manager = new ApplicationManager();
+        var background = new ClosingApp();
+        var focused = new ClosingApp();
+        manager.Launch(background);
+        manager.Launch(focused);
+
+        Check(manager.RequestToggleMaximizeActiveWindow(),
+            "Alt+F10 handles a focused window");
+        Check(focused.Window.IsMaximized && !background.Window.IsMaximized,
+            "Alt+F10 changes only the focused window");
+        Check(manager.RequestMinimizeActiveWindow(),
+            "Alt+F9 handles a focused window");
+        Check(focused.Window.IsMinimized && manager.ActiveApplication == background,
+            "Alt+F9 transfers focus immediately");
+        Check(background.Window.IsActive && !focused.Window.IsActive,
+            "focus flags follow Alt+F9 in the same dispatch");
+
+        ZonderqOS.SecurityContext.IsAuthenticated = false;
+        Check(!manager.RequestMinimizeActiveWindow() &&
+              !manager.RequestToggleMaximizeActiveWindow(),
+            "logged-out shortcuts cannot mutate session windows");
+        Check(!background.Window.IsMinimized && !background.Window.IsMaximized,
+            "logged-out shortcut leaves focused window unchanged");
+        ZonderqOS.SecurityContext.IsAuthenticated = true;
+        manager.CloseAll();
+    }
+
     private static void ClosingCapturedWindowDoesNotLeakRelease()
     {
         var manager = new ApplicationManager();
@@ -806,6 +837,7 @@ internal static class Program
         FilteredChordKeepsPhysicalGestureOwner();
         SecondButtonCannotOpenContextMenu();
         ShortcutCloseClearsCapturedGesture();
+        WindowStateShortcutsTrackFocus();
         ClosingCapturedWindowDoesNotLeakRelease();
         MouseCallbackClosingOwnerDoesNotLeakRelease();
         MinimizingCapturedWindowDoesNotLeakRelease();
