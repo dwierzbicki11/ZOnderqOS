@@ -124,12 +124,14 @@ fi
 # Stage 4 tool composes Stages 1-3 from the exact pinned HEAD without replaying
 # patches from another Cosmos release.
 stamp_value="$tag_sha"
+BROWSER_PARALLEL_RUNTIME=false
 if [[ "$STAGE4" == true ]]; then
   git -C "$SOURCE" checkout -q -- src
   git -C "$SOURCE" clean -fdq -- src
   python3 "$ROOT/tools/port-cosmos-3095-stage4.py" "$SOURCE" --apply
   if [[ "$SMP3100" == true ]]; then
     python3 "$ROOT/tools/port-cosmos-3100-smp.py" "$SOURCE" --apply
+    BROWSER_PARALLEL_RUNTIME=true
     overlay_hash="$(sha256sum "$ROOT/tools/port-cosmos-3095-native.py" "$ROOT/tools/port-cosmos-3095-stage1.py" "$ROOT/tools/port-cosmos-3095-stage2.py" "$ROOT/tools/port-cosmos-3095-stage3.py" "$ROOT/tools/port-cosmos-3095-stage4.py" "$ROOT/tools/port-cosmos-3100-smp.py" | sha256sum | cut -d' ' -f1)"
     stamp_value="$tag_sha:smp3100-managed:$overlay_hash"
     echo "[SMP3100] Full managed SMP + GC STW overlay applied."
@@ -197,7 +199,7 @@ git -C "$ROOT" archive HEAD | tar -xf - -C "$STAGE"
 # The application branch can target a newer Cosmos SDK than this pinned local
 # build. Retarget only the disposable project snapshot so its resolver and both
 # direct kernel dependencies agree with the exact 3.0.95 package feed.
-python3 - "$STAGE/ZonderqOS.csproj" "$VERSION" <<'PY'
+python3 - "$STAGE/ZonderqOS.csproj" "$VERSION" "$BROWSER_PARALLEL_RUNTIME" <<'PY'
 import pathlib, re, sys
 
 project = pathlib.Path(sys.argv[1])
@@ -217,6 +219,14 @@ for package in ("Cosmos.Kernel", "Cosmos.Kernel.System"):
     )
     if count != 1:
         raise SystemExit(f"[3095-BUILD][ERROR] Expected one pinned {package} package reference.")
+# Enable parallel browser I/O only for the successfully applied SMP overlay.
+# This marker lives only in the disposable staged project and is never inferred
+# from CPU count, an environment opt-in alone, or a stock/old package version.
+if sys.argv[3] == "true":
+    text = text.replace("</Project>", """  <PropertyGroup>
+    <DefineConstants>$(DefineConstants);ZONDERQ_BROWSER_PARALLEL_RUNTIME</DefineConstants>
+  </PropertyGroup>
+</Project>""")
 project.write_text(text)
 if f'Cosmos.Sdk/{version}' not in text or f'Version="{version}"' not in text:
     raise SystemExit("[3095-BUILD][ERROR] Disposable project is not pinned to Cosmos 3.0.95.")

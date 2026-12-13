@@ -19,14 +19,17 @@ namespace ZonderqOS.Web
                 width = c.CanvasWidth;
                 height = c.CanvasHeight;
             }
-            else if (c.Vp8Length > 0)
+            else
             {
-                int p = c.Vp8Offset;
-                if (c.Vp8Length < 10 || d[p + 3] != 0x9d || d[p + 4] != 0x01 || d[p + 5] != 0x2a) return false;
-                width = (d[p + 6] | (d[p + 7] << 8)) & 0x3fff;
-                height = (d[p + 8] | (d[p + 9] << 8)) & 0x3fff;
+                return ReadFrameSize(d, c, out width, out height);
             }
-            else if (c.Vp8lLength > 0)
+            return width > 0 && height > 0;
+        }
+
+        private static bool ReadFrameSize(byte[] d, Chunks c, out int width, out int height)
+        {
+            width = height = 0;
+            if (c.Vp8lLength > 0)
             {
                 int p = c.Vp8lOffset;
                 if (c.Vp8lLength < 5 || d[p] != 0x2f) return false;
@@ -34,25 +37,62 @@ namespace ZonderqOS.Web
                 width = (int)(bits & 0x3fff) + 1;
                 height = (int)((bits >> 14) & 0x3fff) + 1;
             }
+            else if (c.Vp8Length > 0)
+            {
+                int p = c.Vp8Offset;
+                if (c.Vp8Length < 10 || d[p + 3] != 0x9d || d[p + 4] != 0x01 || d[p + 5] != 0x2a) return false;
+                width = (d[p + 6] | (d[p + 7] << 8)) & 0x3fff;
+                height = (d[p + 8] | (d[p + 9] << 8)) & 0x3fff;
+            }
             return width > 0 && height > 0;
+        }
+
+        private const int BoundedHuffmanGroups = 32;
+        private const int DesktopHuffmanGroups = 4096;
+
+        internal static bool TryGetDecodeMemory(byte[] d, long maxPixels, out long bytes)
+        {
+            bytes = 0;
+            if (!FindChunks(d, out Chunks c) || !ReadFrameSize(d, c, out int w, out int h)) return false;
+            long pixels = (long)w * h;
+            if (pixels > maxPixels || pixels > WebImageCodec.MaxDecodePixels) return false;
+
+            bytes = 4 * pixels + 64 * 1024;
+            if (c.Vp8Length > 0)
+            {
+                long mbWidth = (w + 15) / 16;
+                bytes += 387 * mbWidth * ((h + 15) / 16) + 6 * mbWidth;
+                if (c.AlphLength > 0) bytes += pixels;
+            }
+            if (c.Vp8lLength > 0 || (c.AlphLength > 0 && (d[c.AlphOffset] & 3) == 1))
+            {
+                // Two full pixel arrays can coexist with three 4x4-subsampled maps.
+                // Count both pixel arrays here even when one becomes the returned bitmap.
+                long mapPixels = (long)((w + 3) / 4) * ((h + 3) / 4);
+                bytes += 8 * pixels + 12 * mapPixels + (BoundedHuffmanGroups + 4) * 32L * 1024;
+            }
+            return true;
         }
 
         public static WebBitmap Decode(byte[] d) => Decode(d, WebImageCodec.MaxDecodePixels);
 
-        public static WebBitmap Decode(byte[] d, long maxPixels)
+        public static WebBitmap Decode(byte[] d, long maxPixels) => Decode(d, maxPixels, false);
+
+        internal static WebBitmap Decode(byte[] d, long maxPixels, bool bounded)
         {
             if (!FindChunks(d, out Chunks c))
                 return null;
+            int maxGroups = bounded ? BoundedHuffmanGroups : DesktopHuffmanGroups;
             WebBitmap image;
             if (c.Vp8lLength > 0)
             {
-                image = Vp8lDecoder.DecodeImage(d, c.Vp8lOffset, c.Vp8lLength, maxPixels);
+                image = Vp8lDecoder.DecodeImage(d, c.Vp8lOffset, c.Vp8lLength, maxPixels, maxGroups);
             }
             else if (c.Vp8Length > 0)
             {
                 image = Vp8Decoder.Decode(d, c.Vp8Offset, c.Vp8Length, maxPixels);
                 if (image != null && c.AlphLength > 0)
-                    ApplyAlpha(d, c.AlphOffset, c.AlphLength, image);
+                    ApplyAlpha(d, c.AlphOffset, c.AlphLength, image, maxGroups);
             }
             else
             {
@@ -122,7 +162,7 @@ namespace ZonderqOS.Web
 
         // ---- ALPH: the alpha plane of a lossy image -------------------------------------
 
-        private static void ApplyAlpha(byte[] d, int offset, int length, WebBitmap image)
+        private static void ApplyAlpha(byte[] d, int offset, int length, WebBitmap image, int maxGroups)
         {
             if (length < 1) return;
             int header = d[offset];
@@ -137,7 +177,7 @@ namespace ZonderqOS.Web
             }
             else if (compression == 1)
             {
-                int[] argb = Vp8lDecoder.DecodeAlphaStream(d, offset + 1, length - 1, w, h);
+                int[] argb = Vp8lDecoder.DecodeAlphaStream(d, offset + 1, length - 1, w, h, maxGroups);
                 if (argb == null) return;
                 for (int i = 0; i < alpha.Length; i++)
                     alpha[i] = (byte)(argb[i] >> 8);   // the green channel carries alpha
@@ -1327,7 +1367,7 @@ namespace ZonderqOS.Web
                 public int[] Data;
             }
 
-            public static WebBitmap DecodeImage(byte[] d, int offset, int length, long maxPixels)
+            public static WebBitmap DecodeImage(byte[] d, int offset, int length, long maxPixels, int maxGroups)
             {
                 if (length < 5 || d[offset] != 0x2f) return null;
                 var br = new BitReader(d, offset + 1, length - 1);
@@ -1336,17 +1376,17 @@ namespace ZonderqOS.Web
                 br.Read(1);                       // alpha_is_used (a hint only)
                 if (br.Read(3) != 0) return null; // version
                 if ((long)w * h > maxPixels) return null;
-                int[] px = DecodeWithTransforms(br, w, h, maxPixels);
+                int[] px = DecodeWithTransforms(br, w, h, maxPixels, maxGroups);
                 if (px == null) return null;
                 return new WebBitmap { Width = w, Height = h, Pixels = px };
             }
 
             /// <summary>The ALPH chunk's lossless stream: an image stream without the VP8L header.</summary>
-            public static int[] DecodeAlphaStream(byte[] d, int offset, int length, int w, int h)
+            public static int[] DecodeAlphaStream(byte[] d, int offset, int length, int w, int h, int maxGroups)
             {
                 try
                 {
-                    return DecodeWithTransforms(new BitReader(d, offset, length), w, h, (long)w * h);
+                    return DecodeWithTransforms(new BitReader(d, offset, length), w, h, (long)w * h, maxGroups);
                 }
                 catch (Exception)
                 {
@@ -1354,7 +1394,7 @@ namespace ZonderqOS.Web
                 }
             }
 
-            private static int[] DecodeWithTransforms(BitReader br, int w, int h, long maxPixels)
+            private static int[] DecodeWithTransforms(BitReader br, int w, int h, long maxPixels, int maxGroups)
             {
                 var transforms = new Transform[4];
                 int count = 0;
@@ -1371,7 +1411,7 @@ namespace ZonderqOS.Web
                         case 0: // predictor
                         case 1: // cross colour
                             t.Bits = br.Read(3) + 2;
-                            t.Data = DecodeStream(br, SubSample(xsize, t.Bits), SubSample(h, t.Bits), false, maxPixels);
+                            t.Data = DecodeStream(br, SubSample(xsize, t.Bits), SubSample(h, t.Bits), false, maxPixels, maxGroups);
                             if (t.Data == null) return null;
                             break;
                         case 2: // subtract green
@@ -1380,7 +1420,7 @@ namespace ZonderqOS.Web
                         {
                             int colors = br.Read(8) + 1;
                             t.Bits = colors > 16 ? 0 : colors > 4 ? 1 : colors > 2 ? 2 : 3;
-                            int[] palette = DecodeStream(br, colors, 1, false, maxPixels);
+                            int[] palette = DecodeStream(br, colors, 1, false, maxPixels, maxGroups);
                             if (palette == null) return null;
                             var map = new int[256];
                             for (int i = 0; i < colors && i < 256; i++)
@@ -1394,7 +1434,7 @@ namespace ZonderqOS.Web
                     if (br.Eos) return null;
                 }
 
-                int[] data = DecodeStream(br, xsize, h, true, maxPixels);
+                int[] data = DecodeStream(br, xsize, h, true, maxPixels, maxGroups);
                 if (data == null) return null;
                 for (int i = count - 1; i >= 0; i--)
                 {
@@ -1419,7 +1459,7 @@ namespace ZonderqOS.Web
                 return (int)((ag & 0xff00ff00u) | (rb & 0x00ff00ffu));
             }
 
-            private static int[] DecodeStream(BitReader br, int xs, int ys, bool level0, long maxPixels)
+            private static int[] DecodeStream(BitReader br, int xs, int ys, bool level0, long maxPixels, int maxGroups)
             {
                 if ((long)xs * ys > maxPixels) return null;
                 int cacheBits = 0;
@@ -1435,7 +1475,7 @@ namespace ZonderqOS.Web
                 {
                     metaBits = br.Read(3) + 2;
                     metaXs = SubSample(xs, metaBits);
-                    meta = DecodeStream(br, metaXs, SubSample(ys, metaBits), false, maxPixels);
+                    meta = DecodeStream(br, metaXs, SubSample(ys, metaBits), false, maxPixels, maxGroups);
                     if (meta == null) return null;
                     for (int i = 0; i < meta.Length; i++)
                     {
@@ -1443,7 +1483,7 @@ namespace ZonderqOS.Web
                         meta[i] = g;
                         if (g + 1 > groupCount) groupCount = g + 1;
                     }
-                    if (groupCount > 4096) return null;
+                    if (groupCount > maxGroups) return null;
                 }
 
                 int cacheSize = cacheBits > 0 ? 1 << cacheBits : 0;

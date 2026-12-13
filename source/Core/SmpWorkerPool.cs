@@ -16,6 +16,8 @@ namespace ZonderqOS.SystemCore
         private const int MediumSleepIterations = 4;
         private const int MediumSleepMs = 1;
         private const int DeepIdleSleepMs = 10;
+        private const int Initializing = 1;
+        private const int Initialized = 2;
 
         private static readonly Action[] s_queue = new Action[QueueCapacity];
         private static int s_head;
@@ -27,8 +29,10 @@ namespace ZonderqOS.SystemCore
         private static int s_initialized;
         private static long s_completedCount;
         private static int s_activeWorkers;
+        [ThreadStatic]
+        private static bool t_isWorker;
 
-        public static bool IsInitialized => Volatile.Read(ref s_initialized) == 1;
+        public static bool IsInitialized => Volatile.Read(ref s_initialized) == Initialized;
         public static int WorkerCount => s_workers.Length;
         public static int PendingCount => Volatile.Read(ref s_count);
         public static long CompletedCount => Interlocked.Read(ref s_completedCount);
@@ -36,7 +40,7 @@ namespace ZonderqOS.SystemCore
 
         public static void Initialize()
         {
-            if (Interlocked.CompareExchange(ref s_initialized, 1, 0) != 0)
+            if (Interlocked.CompareExchange(ref s_initialized, Initializing, 0) != 0)
             {
                 return;
             }
@@ -57,6 +61,7 @@ namespace ZonderqOS.SystemCore
                 s_workers[i] = t;
                 t.Start();
             }
+            Volatile.Write(ref s_initialized, Initialized);
         }
 
         public static bool TryEnqueue(Action work)
@@ -64,7 +69,7 @@ namespace ZonderqOS.SystemCore
             if (work == null)
                 return false;
 
-            if (!IsInitialized)
+            if (Volatile.Read(ref s_initialized) == 0)
             {
                 work();
                 Interlocked.Increment(ref s_completedCount);
@@ -76,15 +81,7 @@ namespace ZonderqOS.SystemCore
                 Thread.SpinWait(1);
             }
 
-            bool queued = false;
-            if (s_count < QueueCapacity)
-            {
-                s_queue[s_tail] = work;
-                s_tail = (s_tail + 1) % QueueCapacity;
-                Volatile.Write(ref s_count, s_count + 1);
-                queued = true;
-            }
-
+            bool queued = TryAddUnderLock(work);
             Volatile.Write(ref s_queueLock, 0);
 
             if (!queued)
@@ -97,15 +94,41 @@ namespace ZonderqOS.SystemCore
         }
 
         /// <summary>
+        /// Attempts to hand off work to a worker. Returns false if the pool is unavailable,
+        /// the queue lock is busy, or the queue is full. The caller retains rejected work.
+        /// This method never waits for the queue lock or invokes the work itself.
+        /// </summary>
+        public static bool TryEnqueueNonBlocking(Action work)
+        {
+            if (work == null || !IsInitialized || Interlocked.CompareExchange(ref s_queueLock, 1, 0) != 0)
+                return false;
+
+            bool queued = TryAddUnderLock(work);
+            Volatile.Write(ref s_queueLock, 0);
+            return queued;
+        }
+
+        private static bool TryAddUnderLock(Action work)
+        {
+            if (s_count == QueueCapacity)
+                return false;
+
+            s_queue[s_tail] = work;
+            s_tail = (s_tail + 1) % QueueCapacity;
+            Volatile.Write(ref s_count, s_count + 1);
+            return true;
+        }
+
+        /// <summary>
         /// Executes [0, count) across the worker pool and waits until all items finish.
-        /// Uses the calling thread to participate in work so it never deadlocks even on 1 CPU.
+        /// The calling thread participates. Calls from pool workers run serially.
         /// </summary>
         public static void ParallelFor(int count, Action<int> body)
         {
             if (count <= 0 || body == null)
                 return;
 
-            if (!IsInitialized || count == 1 || SmpTelemetry.ActiveCpuCount <= 1)
+            if (!IsInitialized || t_isWorker || count == 1 || SmpTelemetry.ActiveCpuCount <= 1)
             {
                 for (int i = 0; i < count; i++)
                 {
@@ -152,6 +175,7 @@ namespace ZonderqOS.SystemCore
 
         private static void WorkerLoop()
         {
+            t_isWorker = true;
             int idleStage = 0;
             while (true)
             {

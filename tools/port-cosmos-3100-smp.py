@@ -1936,6 +1936,65 @@ def patch_interop_sys_plug(root: Path) -> None:
     )
 
 
+def patch_socket_metadata(root: Path) -> None:
+    """Protect shared socket tables, never the blocking socket operation itself."""
+    p = root / "src/Cosmos.Kernel.Plugs/System/Net/Sockets/SocketPlug.cs"
+    tables = {
+        "_protocolTypes": "ProtocolType", "s_tcpStateMachines": "TcpConnection",
+        "_udpClients": "KernelUdpClient", "_endpoints": "IPEndPoint",
+        "_localEndPoints": "IPEndPoint", "_remoteEndPoints": "IPEndPoint",
+        "s_receiveTimeouts": "int", "s_sendTimeouts": "int",
+    }
+    for name, value in tables.items():
+        replace_exact(p, f"Dictionary<int, {value}> {name} = [];",
+                      f"SocketMetadataMap<{value}> {name} = new();", name)
+    replace_exact(p, "HashSet<int> s_listeningSockets = [];",
+                  "SocketMetadataSet s_listeningSockets = new();", "listening socket metadata")
+    replace_exact(p, "    // Use object memory address as unique ID", """    // Each operation takes a short metadata lock and returns a snapshot/reference.
+    // Never hold it while polling, waiting, sending, receiving or closing a socket.
+    // Wrappers also protect callers in other plugs that access the public tables.
+    public sealed class SocketMetadataMap<T>
+    {
+        private readonly object gate = new();
+        private readonly Dictionary<int, T> values = new();
+        public T this[int key]
+        {
+            get { lock (gate) return values[key]; }
+            set { lock (gate) values[key] = value; }
+        }
+        public bool TryGetValue(int key, out T value)
+        {
+            lock (gate) return values.TryGetValue(key, out value);
+        }
+        public bool ContainsKey(int key) { lock (gate) return values.ContainsKey(key); }
+        public bool TryAdd(int key, T value) { lock (gate) return values.TryAdd(key, value); }
+        public bool Remove(int key) { lock (gate) return values.Remove(key); }
+    }
+
+    internal sealed class SocketMetadataSet
+    {
+        private readonly object gate = new();
+        private readonly HashSet<int> values = new();
+        public bool Contains(int key) { lock (gate) return values.Contains(key); }
+        public bool Add(int key) { lock (gate) return values.Add(key); }
+        public bool Remove(int key) { lock (gate) return values.Remove(key); }
+    }
+
+    // Use object memory address as unique ID""", "synchronized socket metadata wrappers")
+    # The state machine is already visible to the receive worker. Initialize its
+    # endpoints/TCB/status atomically with respect to that worker, but send the
+    # SYN and wait for ESTABLISHED only after releasing the stack lock.
+    replace_exact(p,
+                  "        sm.RemoteEndPoint.Address = new Address4(remoteBytes[0], remoteBytes[1], remoteBytes[2], remoteBytes[3]);",
+                  """        using (NetworkStackLock.Enter())
+        {
+        sm.RemoteEndPoint.Address = new Address4(remoteBytes[0], remoteBytes[1], remoteBytes[2], remoteBytes[3]);""",
+                  "TCP connect initialization lock")
+    replace_exact(p, "        sm.Status = Status.SYN_SENT;\n        sm.SendEmptyPacket(TcpFlags.SYN);",
+                  "        sm.Status = Status.SYN_SENT;\n        }\n        sm.SendEmptyPacket(TcpFlags.SYN);",
+                  "TCP connect release before send and wait")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cosmos_root", type=Path)
@@ -1953,6 +2012,7 @@ def main() -> int:
     patch_scheduler(root)
     patch_irq_context_guard(root)
     patch_interop_sys_plug(root)
+    patch_socket_metadata(root)
     print("[SMP3100] Applied full managed SMP + GC STW overlay on Cosmos v3.0.100")
     return 0
 

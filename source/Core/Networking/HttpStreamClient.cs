@@ -44,6 +44,9 @@ namespace ZonderqOS.SystemCore.Networking
         /// one connection per request with "Connection: close", exactly as OTA needs it. Ignored when ExtraTrustedRoot is set.
         /// </summary>
         public bool ReuseConnections { get; set; } = false;
+        /// <summary>Pool admission wait; -1 uses TimeoutMs, 0 returns PoolBusyError immediately.
+        /// Worker-pool callers should use 0 so a saturated host never occupies a waiting worker.</summary>
+        public int PoolWaitTimeoutMs { get; set; } = -1;
         /// <summary>Cookie store consulted on every hop (null: no cookies are sent or kept, as for OTA).</summary>
         public IHttpCookieStore Cookies { get; set; } = null;
         /// <summary>Host of the top-level page a subresource is loaded for; null for a top-level navigation.</summary>
@@ -106,6 +109,8 @@ namespace ZonderqOS.SystemCore.Networking
     /// </summary>
     public static class HttpStreamClient
     {
+        public const string PoolBusyError = "HTTP connection pool is busy.";
+
         private const int MaxHeaderBytes = 32 * 1024;
         private const int TransferBufferSize = 16 * 1024;
         private const int ReaderBufferSize = 4096;
@@ -402,8 +407,13 @@ namespace ZonderqOS.SystemCore.Networking
                 if (pooled)
                 {
                     key = (target.IsHttps ? "https://" : "http://") + (target.Host ?? string.Empty).ToLowerInvariant() + ":" + target.Port;
-                    conn = HttpConnectionPool.Acquire(key, opts.Cancellation, timeoutMs, forceFresh, out reserved);
+                    conn = HttpConnectionPool.Acquire(key, opts.Cancellation,
+                        opts.PoolWaitTimeoutMs < 0 ? timeoutMs : Math.Min(opts.PoolWaitTimeoutMs, timeoutMs),
+                        forceFresh, out reserved);
                     reused = conn != null;
+                    if (!reused && !reserved)
+                        return new HttpDownloadResult { Success = false, Error = IsCancelled(opts)
+                            ? HttpCancellation.CancelledError : PoolBusyError };
                 }
 
                 if (reused)
@@ -425,6 +435,7 @@ namespace ZonderqOS.SystemCore.Networking
                 {
                     conn = new HttpConnection { Key = key, Counted = reserved, Generation = reserved ? HttpConnectionPool.CurrentGeneration : 0 };
 
+                    opts.Cancellation?.ThrowIfCancelled();
                     string ipText = ResolveHost(target.Host, opts.DnsResolver, out string dnsError);
                     if (string.IsNullOrEmpty(ipText))
                         return new HttpDownloadResult { Success = false, Error = dnsError };

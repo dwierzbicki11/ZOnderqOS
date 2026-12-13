@@ -64,6 +64,48 @@ namespace ZonderqOS.Web
         }
 
         /// <summary>
+        /// Reserves for live managed decoder scratch and the returned ARGB bitmap. The caller
+        /// owns the immutable input, scaling buffers and bitmap accounting after decode. This
+        /// estimate is for concurrent admission, not cumulative allocations or process RSS.
+        /// </summary>
+        public static bool TryGetDecodeMemory(byte[] data, long maxPixels, out long bytes)
+        {
+            bytes = 0;
+            if (!ReadSize(data, out int w, out int h)) return false;
+            long pixels = (long)w * h;
+            if (pixels > maxPixels || pixels > MaxDecodePixels) return false;
+
+            const long overhead = 64 * 1024;
+            switch (Sniff(data))
+            {
+                case WebImageFormat.Jpeg:
+                    if (!WebJpeg.TryGetPlaneBytes(data, w, h, out long planes)) return false;
+                    bytes = 4 * pixels + planes + overhead;
+                    return true;
+                case WebImageFormat.Png:
+                    if (data.Length < 33 || data[8] != 0 || data[9] != 0 || data[10] != 0 || data[11] != 13 ||
+                        data[12] != 'I' || data[13] != 'H' || data[14] != 'D' || data[15] != 'R') return false;
+                    // Up to 8 bytes plus one filter byte per pixel, and two rows per Adam7 pass.
+                    // Include IDAT stream growth/copy and ancillary chunk payload copies.
+                    bytes = 13 * pixels + 56L * w + 4L * data.Length + overhead;
+                    return true;
+                case WebImageFormat.Gif:
+                    bytes = 5 * pixels + data.Length + overhead;
+                    return true;
+                case WebImageFormat.WebP:
+                    return WebWebP.TryGetDecodeMemory(data, maxPixels, out bytes);
+                default:
+                    return false;
+            }
+        }
+
+        public static WebBitmap DecodeBounded(byte[] data, long maxPixels)
+        {
+            if (!TryGetDecodeMemory(data, maxPixels, out _)) return null;
+            return DecodeCore(data, Math.Min(maxPixels, MaxDecodePixels), true);
+        }
+
+        /// <summary>
         /// Decodes a JPEG, PNG, GIF or WebP. Null when the format is not supported, the image is
         /// larger than MaxDecodePixels, or the data is broken beyond use.
         /// </summary>
@@ -74,14 +116,19 @@ namespace ZonderqOS.Web
         {
             if (!ReadSize(data, out int w, out int h) || (long)w * h > maxPixels)
                 return null;
+            return DecodeCore(data, maxPixels, false);
+        }
+
+        private static WebBitmap DecodeCore(byte[] data, long maxPixels, bool bounded)
+        {
             try
             {
                 switch (Sniff(data))
                 {
                     case WebImageFormat.Jpeg: return WebJpeg.Decode(data, maxPixels);
-                    case WebImageFormat.Gif: return WebGif.Decode(data, maxPixels);
-                    case WebImageFormat.Png: return WebPng.Decode(data, maxPixels);
-                    case WebImageFormat.WebP: return WebWebP.Decode(data, maxPixels);
+                    case WebImageFormat.Gif: return WebGif.Decode(data, maxPixels, bounded);
+                    case WebImageFormat.Png: return WebPng.Decode(data, maxPixels, bounded);
+                    case WebImageFormat.WebP: return WebWebP.Decode(data, maxPixels, bounded);
                     default: return null;
                 }
             }
@@ -160,28 +207,56 @@ namespace ZonderqOS.Web
         public static bool ReadSize(byte[] d, out int width, out int height)
         {
             width = height = 0;
+            int p = FrameOffset(d);
+            if (p < 0) return false;
+            height = (d[p + 5] << 8) | d[p + 6];
+            width = (d[p + 7] << 8) | d[p + 8];
+            return width > 0 && height > 0;
+        }
+
+        internal static bool TryGetPlaneBytes(byte[] d, int width, int height, out long bytes)
+        {
+            bytes = 0;
+            int p = FrameOffset(d);
+            if (p < 0 || d[p + 1] > 0xC2 || d.Length - p < 10) return false;
+            int count = d[p + 9];
+            if ((count != 1 && count != 3 && count != 4) || d.Length - p < 10 + count * 3) return false;
+            int hmax = 0, vmax = 0, blocks = 0;
+            for (int i = 0; i < count; i++)
+            {
+                int sampling = d[p + 11 + i * 3];
+                int h = sampling >> 4, v = sampling & 15;
+                if (h < 1 || h > 4 || v < 1 || v > 4) return false;
+                hmax = Math.Max(hmax, h);
+                vmax = Math.Max(vmax, v);
+                blocks += h * v;
+            }
+            // Every padded sample has two coefficient bytes and one reconstructed plane byte.
+            bytes = 192L * blocks * ((width + 8 * hmax - 1) / (8 * hmax)) *
+                ((height + 8 * vmax - 1) / (8 * vmax));
+            return true;
+        }
+
+        private static int FrameOffset(byte[] d)
+        {
             if (d == null || d.Length < 4 || d[0] != 0xFF || d[1] != 0xD8)
-                return false;
+                return -1;
             int p = 2;
-            while (p + 4 <= d.Length)
+            while (p <= d.Length - 4)
             {
                 if (d[p] != 0xFF) { p++; continue; }
                 int m = d[p + 1];
                 if (m == 0xFF) { p++; continue; }
-                if (m == 0xD8 || m == 0x01 || (m >= 0xD0 && m <= 0xD7)) { p += 2; continue; }
-                if (m == 0xD9 || m == 0xDA) return false;
+                if (m == 0x00 || m == 0xD8 || m == 0x01 || (m >= 0xD0 && m <= 0xD7)) { p += 2; continue; }
+                if (m == 0xD9 || m == 0xDA) return -1;
                 int len = (d[p + 2] << 8) | d[p + 3];
-                if (len < 2) return false;
+                if (len < 2) return -1;
                 if (m >= 0xC0 && m <= 0xCF && m != 0xC4 && m != 0xC8 && m != 0xCC)
-                {
-                    if (p + 9 > d.Length) return false;
-                    height = (d[p + 5] << 8) | d[p + 6];
-                    width = (d[p + 7] << 8) | d[p + 8];
-                    return width > 0 && height > 0;
-                }
+                    return d.Length - p >= 9 ? p : -1;
+                if (len > d.Length - p - 2) return -1;
                 p += 2 + len;
             }
-            return false;
+            return -1;
         }
 
         public static WebBitmap Decode(byte[] data) => new Decoder(data, WebImageCodec.MaxDecodePixels).Run();
@@ -749,7 +824,9 @@ namespace ZonderqOS.Web
     {
         public static WebBitmap Decode(byte[] d) => Decode(d, WebImageCodec.MaxDecodePixels);
 
-        public static WebBitmap Decode(byte[] d, long maxPixels)
+        public static WebBitmap Decode(byte[] d, long maxPixels) => Decode(d, maxPixels, false);
+
+        internal static WebBitmap Decode(byte[] d, long maxPixels, bool bounded)
         {
             if (d.Length < 13) return null;
             int w = d[6] | (d[7] << 8), h = d[8] | (d[9] << 8);
@@ -784,6 +861,8 @@ namespace ZonderqOS.Web
                 if (p + 9 > d.Length) return null;
                 int fx = d[p] | (d[p + 1] << 8), fy = d[p + 2] | (d[p + 3] << 8);
                 int fw = d[p + 4] | (d[p + 5] << 8), fh = d[p + 6] | (d[p + 7] << 8);
+                long framePixels = (long)fw * fh;
+                if (bounded && framePixels > (long)w * h) return null;
                 int ff = d[p + 8];
                 p += 9;
                 int[] palette = global;
@@ -800,6 +879,7 @@ namespace ZonderqOS.Web
                 // Concatenate the data sub-blocks.
                 int start = p, total = 0;
                 while (p < d.Length && d[p] != 0) { total += d[p]; p += d[p] + 1; }
+                if (bounded && total > d.Length) return null;
                 var lzw = new byte[total];
                 int o = 0;
                 for (int q = start; q < d.Length && d[q] != 0 && o < total; q += d[q] + 1)
@@ -936,7 +1016,9 @@ namespace ZonderqOS.Web
         public static WebBitmap Decode(byte[] d) => Decode(d, WebImageCodec.MaxDecodePixels);
 
         /// <param name="maxPixels">Larger images are refused (the desktop allows more than web pages).</param>
-        public static WebBitmap Decode(byte[] d, long maxPixels)
+        public static WebBitmap Decode(byte[] d, long maxPixels) => Decode(d, maxPixels, false);
+
+        internal static WebBitmap Decode(byte[] d, long maxPixels, bool bounded)
         {
             if (d == null || d.Length < 33) return null;
             int p = 8;
@@ -953,6 +1035,7 @@ namespace ZonderqOS.Web
                 switch (type)
                 {
                     case "IHDR":
+                        if (bounded && p != 8) return null;
                         width = (d[q] << 24) | (d[q + 1] << 16) | (d[q + 2] << 8) | d[q + 3];
                         height = (d[q + 4] << 24) | (d[q + 5] << 16) | (d[q + 6] << 8) | d[q + 7];
                         depth = d[q + 8];
@@ -1200,7 +1283,8 @@ namespace ZonderqOS.Web
             return t;
         }
 
-        private static Table _fixedLit, _fixedDist;
+        private static readonly Table FixedLit = BuildFixedLit();
+        private static readonly Table FixedDist = BuildFixedDist();
 
         /// <summary>Inflates data[start..] into exactly <paramref name="size"/> bytes (a shorter result is zero-padded). Null on broken data with nothing usable.</summary>
         public static byte[] Inflate(byte[] data, int start, int size)
@@ -1214,7 +1298,7 @@ namespace ZonderqOS.Web
                     last = s.Bits(1);
                     int type = s.Bits(2);
                     if (type == 0) Stored(s);
-                    else if (type == 1) Codes(s, FixedLit(), FixedDist());
+                    else if (type == 1) Codes(s, FixedLit, FixedDist);
                     else if (type == 2) Dynamic(s);
                     else throw new FormatException("inflate: bad block type");
                 } while (last == 0 && s.OutPos < size);
@@ -1243,29 +1327,21 @@ namespace ZonderqOS.Web
             s.OutPos += n;
         }
 
-        private static Table FixedLit()
+        private static Table BuildFixedLit()
         {
-            if (_fixedLit == null)
-            {
-                var l = new byte[288];
-                for (int i = 0; i < 144; i++) l[i] = 8;
-                for (int i = 144; i < 256; i++) l[i] = 9;
-                for (int i = 256; i < 280; i++) l[i] = 7;
-                for (int i = 280; i < 288; i++) l[i] = 8;
-                _fixedLit = Build(l, 0, 288);
-            }
-            return _fixedLit;
+            var lengths = new byte[288];
+            for (int i = 0; i < 144; i++) lengths[i] = 8;
+            for (int i = 144; i < 256; i++) lengths[i] = 9;
+            for (int i = 256; i < 280; i++) lengths[i] = 7;
+            for (int i = 280; i < 288; i++) lengths[i] = 8;
+            return Build(lengths, 0, lengths.Length);
         }
 
-        private static Table FixedDist()
+        private static Table BuildFixedDist()
         {
-            if (_fixedDist == null)
-            {
-                var l = new byte[30];
-                for (int i = 0; i < 30; i++) l[i] = 5;
-                _fixedDist = Build(l, 0, 30);
-            }
-            return _fixedDist;
+            var lengths = new byte[30];
+            for (int i = 0; i < lengths.Length; i++) lengths[i] = 5;
+            return Build(lengths, 0, lengths.Length);
         }
 
         private static void Dynamic(State s)

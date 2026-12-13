@@ -99,7 +99,7 @@ namespace ZonderqOS.SystemCore.Networking
         /// Takes an idle connection for <paramref name="key"/> (null when there is none) or, when the host has
         /// room, reserves a slot for a new one (<paramref name="reserved"/>). When the host is at its limit the call
         /// waits (polling) up to <paramref name="waitMs"/> for a connection to come back; after that it returns
-        /// null without a slot and the caller uses a private connection that is not pooled.
+        /// null without a slot and the caller reports saturation without opening another connection.
         /// </summary>
         internal static HttpConnection Acquire(string key, HttpCancellation cancel, int waitMs, bool forceFresh, out bool reserved)
         {
@@ -110,6 +110,7 @@ namespace ZonderqOS.SystemCore.Networking
             {
                 while (true)
                 {
+                    if (cancel != null && cancel.IsCancelled) return null;
                     lock (Gate)
                     {
                         SweepLocked(ref toClose);

@@ -171,6 +171,7 @@ namespace ZonderqOS.SystemCore.Networking
             if (sample.Length >= 32)
             {
                 Span<ulong> seenMask = stackalloc ulong[4];
+                seenMask.Clear();
                 int distinctBytes = 0;
                 for (int i = 0; i < sample.Length; i++)
                 {
@@ -214,15 +215,6 @@ namespace ZonderqOS.SystemCore.Networking
             {
                 EnsureInitializedAndReseededLocked();
                 return s_secureRandom;
-            }
-        }
-
-        internal static DigestRandomGenerator GetSharedRandomGenerator()
-        {
-            lock (Sync)
-            {
-                EnsureInitializedAndReseededLocked();
-                return s_generator;
             }
         }
 
@@ -405,6 +397,11 @@ namespace ZonderqOS.SystemCore.Networking
                 if (bytes == null)
                     throw new ArgumentNullException(nameof(bytes));
                 CryptoRandom.Fill(bytes, 0, bytes.Length);
+            }
+
+            public override void NextBytes(Span<byte> bytes)
+            {
+                CryptoRandom.Fill(bytes);
             }
 
             public override void NextBytes(byte[] bytes, int start, int len)

@@ -311,6 +311,7 @@ internal static class Program
         TestTimeoutAndCancel();
         TestConcurrency();
         TestLimits();
+        TestPoolAdmission();
         if (idleWait) TestIdleExpiry();
         TestResumption();
         if (network) TestNetwork();
@@ -659,6 +660,54 @@ internal static class Program
         }
     }
 
+    private static void TestPoolAdmission()
+    {
+        Section("pool admission: saturation never opens private connections");
+        HttpConnectionPool.CloseAll();
+        using (var srv = new Srv())
+        {
+            string key = "http://127.0.0.1:" + srv.Port;
+            var held = new List<HttpConnection>();
+            try
+            {
+                for (int i = 0; i < HttpConnectionPool.MaxConnectionsPerHost; i++)
+                {
+                    HttpConnectionPool.Acquire(key, null, 0, false, out bool reserved);
+                    Check(reserved, "reserve host slot " + i);
+                    held.Add(new HttpConnection { Key = key, Counted = reserved,
+                        Generation = HttpConnectionPool.CurrentGeneration });
+                }
+                foreach (int wait in new[] { 0, 40 })
+                {
+                    var opts = Opts(true);
+                    opts.PoolWaitTimeoutMs = wait;
+                    var clock = Stopwatch.StartNew();
+                    var result = Get(srv.Url("/cl"), opts, out _);
+                    Check(!result.Success && result.Error == HttpStreamClient.PoolBusyError,
+                        "saturated pool reports busy with wait " + wait, result.Error);
+                    Check(clock.ElapsedMilliseconds < 1000, "pool wait is bounded " + wait);
+                    Check(srv.Accepted == 0, "saturation opened no private connection");
+                }
+                var cancelled = new HttpCancellation();
+                cancelled.Cancel();
+                var cancelledOpts = Opts(true);
+                cancelledOpts.Cancellation = cancelled;
+                cancelledOpts.PoolWaitTimeoutMs = 0;
+                var cancelledResult = Get(srv.Url("/cl"), cancelledOpts, out _);
+                Check(cancelledResult.Error == HttpCancellation.CancelledError,
+                    "cancelled admission preserves cancellation error", cancelledResult.Error);
+            }
+            finally
+            {
+                foreach (var connection in held) HttpConnectionPool.Discard(connection);
+            }
+            Check(HttpConnectionPool.OpenConnections == 0, "reservations returned after saturation");
+            Check(Get(srv.Url("/cl"), Opts(true), out _).Success,
+                "request succeeds after a slot becomes available");
+        }
+        HttpConnectionPool.CloseAll();
+    }
+
     private static void TestLimits()
     {
         Section("limits: 4 per host (waiters queue), 8 idle in total");
@@ -793,6 +842,48 @@ internal static class Program
                     Check(!resumed[0] && resumed[1] && resumed[2], "TLS 1.2: 2nd and 3rd handshake resume the session");
                 else
                     Check(!resumed[0] && !resumed[1], "TLS 1.3: BouncyCastle 2.7.0 offers no resumable session: always a full verified handshake");
+
+                // Separate servers make handshakes overlap instead of queuing in
+                // openssl s_server's single-connection loop.
+                int parallelFailures = 0;
+                var parallel = new List<Thread>();
+                for (int worker = 0; worker < 4; worker++)
+                {
+                    int workerPort = port + (ver == "-tls1_2" ? 100 : 200) + worker;
+                    procs.Add(Process.Start(new ProcessStartInfo("openssl", "s_server -accept " + workerPort + " -cert " + dir + "/c.pem -key " + dir + "/k.pem " + ver + " -www -quiet") { RedirectStandardOutput = true, RedirectStandardError = true }));
+                    parallel.Add(new Thread(() =>
+                    {
+                        try
+                        {
+                            for (int request = 0; request < 4; request++)
+                            {
+                                using (var tcp = new TcpClient("127.0.0.1", workerPort))
+                                {
+                                    tcp.ReceiveTimeout = 5000;
+                                    tcp.SendTimeout = 5000;
+                                    using (var tls = ManagedTlsConnection.Connect(tcp.GetStream(), "localhost", root, false))
+                                    {
+                                        byte[] w = Encoding.ASCII.GetBytes("GET / HTTP/1.0\r\n\r\n");
+                                        tls.Stream.Write(w, 0, w.Length);
+                                        byte[] response = new byte[100];
+                                        int count = tls.Stream.Read(response, 0, response.Length);
+                                        if (count == 0 || !Encoding.ASCII.GetString(response, 0, count).StartsWith("HTTP/"))
+                                            Interlocked.Increment(ref parallelFailures);
+                                    }
+                                }
+                            }
+                        }
+                        catch (Exception ex)
+                        {
+                            Console.WriteLine("   parallel TLS: " + ex.Message);
+                            Interlocked.Increment(ref parallelFailures);
+                        }
+                    }));
+                }
+                Thread.Sleep(500);
+                foreach (var worker in parallel) worker.Start();
+                foreach (var worker in parallel) worker.Join();
+                Check(parallelFailures == 0, ver + ": 4 workers x 4 simultaneous TLS requests", "failures " + parallelFailures);
 
                 if (ver == "-tls1_2")
                 {

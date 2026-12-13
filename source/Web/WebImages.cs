@@ -1,4 +1,4 @@
-// ZonderqOS Web - the images of a page: registered by the layout, loaded in the background.
+// Image metadata and cache are owned by the UI. Workers only return detached decode results.
 using System;
 using System.Collections.Generic;
 
@@ -6,223 +6,263 @@ namespace ZonderqOS.Web
 {
     public enum WebImageState { Pending, Ready, Failed }
 
-    /// <summary>One image source of a page (shared by every &lt;img&gt; with the same address).</summary>
     public sealed class WebImage
     {
-        public WebUrl Url;              // null for a data: image
-        public byte[] InlineData;       // the bytes of a data: image
+        public WebUrl Url;
+        public byte[] InlineData;
         public volatile WebImageState State;
         public string FailReason;
-
-        /// <summary>The largest size a layout showed it at (0 = unknown): the loader scales to this.</summary>
         public int TargetWidth, TargetHeight;
+        public int NaturalWidth, NaturalHeight, Width, Height;
+        public int[] Pixels;
+        public bool InFlight, Eligible, Visible;
+        public int Priority;
+        internal long LastUsed;
 
-        // Set once, before State becomes Ready.
-        public int NaturalWidth, NaturalHeight;
-        public int Width, Height;       // the size of Pixels
-        public int[] Pixels;            // opaque 0xFFRRGGBB (transparency already laid over the page background)
-
-        private int[] _scaled;
-        private int _scaledW, _scaledH;
-
-        /// <summary>The pixels at w x h (scaled once and kept for the next frames). Null until Ready.</summary>
-        public int[] PixelsAt(int w, int h)
+        // Deliberately never allocates a display-size copy. The renderer samples source pixels.
+        public int[] PixelsAt(int w, int h) => State == WebImageState.Ready && w > 0 && h > 0 ? Pixels : null;
+        public int PixelAt(int x, int y, int displayWidth, int displayHeight)
         {
-            if (State != WebImageState.Ready || Pixels == null || w <= 0 || h <= 0)
-                return null;
-            if (w == Width && h == Height)
-                return Pixels;
-            if (_scaled != null && _scaledW == w && _scaledH == h)
-                return _scaled;
-            _scaled = WebImageCodec.Scale(new WebBitmap { Width = Width, Height = Height, Pixels = Pixels }, w, h, 0xFFFFFFFF);
-            _scaledW = w;
-            _scaledH = h;
-            return _scaled;
+            if (Pixels == null || Width <= 0 || Height <= 0 || displayWidth <= 0 || displayHeight <= 0) return 0;
+            int sx = (int)Math.Min(Width - 1L, Math.Max(0L, (long)x * Width / displayWidth));
+            int sy = (int)Math.Min(Height - 1L, Math.Max(0L, (long)y * Height / displayHeight));
+            return Pixels[sy * Width + sx];
         }
-
-        public long EstimatedBytes =>
-            96 + (Pixels != null ? (long)Pixels.Length * 4 : 0) + (_scaled != null ? (long)_scaled.Length * 4 : 0) +
-            (InlineData != null ? InlineData.Length : 0);
+        public long EstimatedBytes => 128 + (Pixels == null ? 0 : (long)Pixels.Length * 4) + (InlineData == null ? 0 : InlineData.Length);
     }
 
-    /// <summary>The images a page's layouts asked for, in document order.</summary>
+    public sealed class WebImageDecodeResult
+    {
+        public WebBitmap Bitmap;
+        public int NaturalWidth, NaturalHeight;
+        public string Error;
+        public bool Retry;
+        public long Bytes => Bitmap?.Pixels == null ? 0 : (long)Bitmap.Pixels.Length * 4;
+    }
+
+    /// <summary>Global in-flight accounting, including queued downloads and unpublished results.</summary>
+    public static class WebImageMemory
+    {
+        public const long GlobalBudgetBytes = 128L * 1024 * 1024;
+        public const long WorkReservationBytes = 8L * 1024 * 1024;
+        private static readonly object Gate = new object();
+        private static long _reserved;
+        public static long ReservedBytes { get { lock (Gate) return _reserved; } }
+        public static bool TryReserve(long bytes, out Lease lease)
+        {
+            lease = null;
+            lock (Gate)
+            {
+                if (bytes < 0 || bytes > GlobalBudgetBytes - _reserved) return false;
+                _reserved += bytes;
+                lease = new Lease(bytes);
+                return true;
+            }
+        }
+        public sealed class Lease : IDisposable
+        {
+            private long _bytes;
+            private bool _disposed;
+            internal Lease(long bytes) { _bytes = bytes; }
+            public long Bytes { get { lock (Gate) return _bytes; } }
+            public bool TryResize(long bytes)
+            {
+                lock (Gate)
+                {
+                    if (_disposed || bytes < 0 || bytes > GlobalBudgetBytes - (_reserved - _bytes)) return false;
+                    _reserved += bytes - _bytes;
+                    _bytes = bytes;
+                    return true;
+                }
+            }
+            public void Dispose()
+            {
+                lock (Gate)
+                {
+                    if (_disposed) return;
+                    _reserved -= _bytes;
+                    _bytes = 0;
+                    _disposed = true;
+                }
+            }
+        }
+    }
+
     public sealed class WebImageSet
     {
-        public const int MaxImages = 80;
-        public const int MaxInlineBytes = 2 * 1024 * 1024;   // as WebFetcher.MaxImageBytes (an image opened by its address)
-
-        private readonly object _lock = new object();
+        public const int MaxImages = 256;
+        public const int MaxInlineBytes = 2 * 1024 * 1024;
+        public const long SourceBudgetBytes = 8L * 1024 * 1024;
         private readonly List<WebImage> _list = new List<WebImage>();
         private readonly Dictionary<string, WebImage> _byKey = new Dictionary<string, WebImage>(StringComparer.Ordinal);
-        private volatile int _version;
-
-        /// <summary>Changes whenever an image finishes loading (or fails).</summary>
+        private long _sourceBytes, _keyBytes, _clock;
+        private int _version;
         public int Version => _version;
-
         internal void Touch() => _version++;
+        public int Count => _list.Count;
 
-        public int Count { get { lock (_lock) return _list.Count; } }
-
-        /// <summary>The image for an &lt;img&gt; source, or null (unsupported address or too many images).</summary>
         public WebImage Get(WebUrl baseUrl, string src)
         {
-            if (string.IsNullOrWhiteSpace(src))
-                return null;
+            if (string.IsNullOrWhiteSpace(src)) return null;
             src = src.Trim();
-            string key;
-            byte[] inline = null;
             WebUrl url = null;
+            string key;
             if (src.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
             {
-                if (src.Length > MaxInlineBytes * 4 / 3 + 64)
-                    return null;
+                if (src.Length > MaxInlineBytes * 4 / 3 + 64) return null;
                 key = src;
             }
             else
             {
                 url = baseUrl?.Resolve(src);
-                if (url == null || url.IsAbout)
-                    return null;
+                if (url == null || url.IsAbout) return null;
                 key = url.DocumentUrl;
             }
-            lock (_lock)
-            {
-                if (_byKey.TryGetValue(key, out WebImage found))
-                    return found;
-                if (_list.Count >= MaxImages)
-                    return null;
-                if (url == null)
-                {
-                    inline = DecodeDataUri(src);
-                    if (inline == null)
-                        return null;
-                }
-                var img = new WebImage { Url = url, InlineData = inline };
-                _list.Add(img);
-                _byKey[key] = img;
-                return img;
-            }
+            if (_byKey.TryGetValue(key, out WebImage found)) return found;
+            if (_list.Count >= MaxImages) return null;
+            long keyBytes = (long)key.Length * 2 + 64;
+            if (url != null)
+                keyBytes += 96 + 2L * (url.Scheme.Length + url.Host.Length + url.Path.Length +
+                    (long)(url.Query?.Length ?? 0) + (url.Fragment?.Length ?? 0));
+            long encodedUpperBound = url == null ? (long)src.Length * 3 / 4 : 0;
+            if (keyBytes + encodedUpperBound > SourceBudgetBytes - _sourceBytes) return null;
+            byte[] inline = url == null ? DecodeDataUri(src) : null;
+            if (url == null && (inline == null || inline.Length > MaxInlineBytes)) return null;
+            var img = new WebImage { Url = url, InlineData = inline };
+            _list.Add(img);
+            _byKey.Add(key, img);
+            _keyBytes += keyBytes;
+            _sourceBytes += keyBytes + (inline == null ? 0 : inline.Length);
+            return img;
         }
 
-        /// <summary>The next image waiting to load, or null.</summary>
+        public void BeginVisibilityUpdate()
+        {
+            foreach (WebImage img in _list) { img.Visible = false; img.Eligible = false; img.Priority = int.MaxValue; }
+        }
+        public void MarkUsed(WebImage img, bool visible, int priority)
+        {
+            if (img == null) return;
+            img.Eligible = true;
+            img.Visible |= visible;
+            img.Priority = Math.Min(img.Priority, priority);
+            img.LastUsed = ++_clock;
+        }
+        public bool TryClaimNext(out WebImage image)
+        {
+            image = null;
+            foreach (WebImage img in _list)
+                if (img.State == WebImageState.Pending && !img.InFlight && img.Eligible &&
+                    (image == null || img.Priority < image.Priority)) image = img;
+            if (image == null) return false;
+            image.InFlight = true;
+            return true;
+        }
+        public void ReleaseClaim(WebImage img) { if (img != null) img.InFlight = false; }
+        // Legacy synchronous callers; asynchronous dispatch must use TryClaimNext.
         public WebImage NextPending()
         {
-            lock (_lock)
-            {
-                foreach (WebImage i in _list)
-                    if (i.State == WebImageState.Pending)
-                        return i;
-                return null;
-            }
+            foreach (WebImage img in _list) if (img.State == WebImageState.Pending && !img.InFlight) return img;
+            return null;
         }
-
         public bool HasPending => NextPending() != null;
 
+        public bool Publish(WebImage img, WebImageDecodeResult result)
+        {
+            img.InFlight = false;
+            if (result == null || result.Retry) return false;
+            if (result.Bitmap == null || result.Bitmap.Pixels == null)
+            {
+                img.FailReason = result.Error ?? "could not decode";
+                img.State = WebImageState.Failed;
+                Touch();
+                return false;
+            }
+            long needed = result.Bytes;
+            while (PixelBytes + needed > WebImageLoader.PagePixelBudgetBytes)
+            {
+                WebImage oldest = null;
+                foreach (WebImage candidate in _list)
+                    if (candidate != img && candidate.Pixels != null && !candidate.Visible && !candidate.InFlight &&
+                        (oldest == null || candidate.LastUsed < oldest.LastUsed)) oldest = candidate;
+                if (oldest == null)
+                {
+                    img.FailReason = "page image memory budget reached";
+                    img.State = WebImageState.Failed;
+                    Touch();
+                    return false;
+                }
+                oldest.Pixels = null;
+                oldest.State = WebImageState.Pending;
+                oldest.Eligible = false;
+                Touch();
+            }
+            img.Pixels = result.Bitmap.Pixels;
+            img.Width = result.Bitmap.Width; img.Height = result.Bitmap.Height;
+            img.NaturalWidth = result.NaturalWidth; img.NaturalHeight = result.NaturalHeight;
+            img.FailReason = null;
+            img.State = WebImageState.Ready;
+            img.LastUsed = ++_clock;
+            Touch();
+            return true;
+        }
+        public void TrimDecoded()
+        {
+            foreach (WebImage img in _list)
+                if (img.Pixels != null) { img.Pixels = null; img.State = WebImageState.Pending; img.Eligible = false; }
+            Touch();
+        }
         public long EstimatedBytes
         {
-            get
-            {
-                lock (_lock)
-                {
-                    long total = 0;
-                    foreach (WebImage i in _list) total += i.EstimatedBytes;
-                    return total;
-                }
-            }
+            get { long total = _keyBytes; foreach (WebImage img in _list) total += img.EstimatedBytes; return total; }
         }
-
         public long PixelBytes
         {
-            get
-            {
-                lock (_lock)
-                {
-                    long total = 0;
-                    foreach (WebImage i in _list) if (i.Pixels != null) total += (long)i.Pixels.Length * 4;
-                    return total;
-                }
-            }
+            get { long total = 0; foreach (WebImage img in _list) if (img.Pixels != null) total += (long)img.Pixels.Length * 4; return total; }
         }
-
-        /// <summary>The bytes of a base64 data: URI with an image type (null otherwise).</summary>
         public static byte[] DecodeDataUri(string src)
         {
+            if (src == null || !src.StartsWith("data:", StringComparison.OrdinalIgnoreCase) || src.Length > MaxInlineBytes * 4 / 3 + 64) return null;
             int comma = src.IndexOf(',');
-            if (comma < 0)
-                return null;
+            if (comma < 5) return null;
             string head = src.Substring(5, comma - 5).ToLowerInvariant();
-            if (!head.StartsWith("image/") || !head.EndsWith(";base64"))
-                return null;
-            try
-            {
-                return Convert.FromBase64String(src.Substring(comma + 1).Trim());
-            }
-            catch (FormatException)
-            {
-                return null;
-            }
+            if (!head.StartsWith("image/") || !head.EndsWith(";base64")) return null;
+            try { return Convert.FromBase64String(src.Substring(comma + 1).Trim()); }
+            catch (FormatException) { return null; }
         }
     }
 
-    /// <summary>Turns downloaded bytes into a ready image, within the page's pixel budget.</summary>
     public static class WebImageLoader
     {
-        /// <summary>Decoded pixels kept for one page.</summary>
         public const long PagePixelBudgetBytes = 16L * 1024 * 1024;
-        /// <summary>The widest an image without a declared size is kept at.</summary>
         public const int MaxNaturalWidth = 1024;
 
-        /// <summary>Decodes, scales and stores; returns false (and marks the image Failed) when it cannot be shown.</summary>
+        public static WebImageDecodeResult Decode(byte[] data, int targetWidth, int targetHeight, uint background, WebImageMemory.Lease lease = null)
+        {
+            var result = new WebImageDecodeResult();
+            WebImageFormat format = WebImageCodec.Sniff(data);
+            if (format == WebImageFormat.Svg || format == WebImageFormat.Unknown || format == WebImageFormat.Bmp)
+            { result.Error = format == WebImageFormat.Unknown ? "unknown format" : format + " is not supported"; return result; }
+            if (!WebImageCodec.ReadSize(data, out int nw, out int nh)) { result.Error = "broken header"; return result; }
+            if ((long)nw * nh > WebImageCodec.MaxDecodePixels) { result.Error = "too large (" + nw + "x" + nh + ")"; return result; }
+            int w = targetWidth, h = targetHeight;
+            if (w <= 0 || h <= 0) { w = Math.Min(nw, MaxNaturalWidth); h = Math.Max(1, (int)((long)nh * w / nw)); }
+            if (w > nw || h > nh) { w = nw; h = nh; }
+            if (!WebImageCodec.TryGetDecodeMemory(data, WebImageCodec.MaxDecodePixels, out long decodeBytes))
+            { result.Error = "unsupported or oversized decoder memory"; return result; }
+            long required = decodeBytes + (data == null ? 0 : data.Length) + (long)w * h * 4;
+            if (required > WebImageMemory.GlobalBudgetBytes) { result.Error = "decoder memory budget reached"; return result; }
+            if (lease != null && !lease.TryResize(required)) { result.Retry = true; return result; }
+            WebBitmap bmp = WebImageCodec.DecodeBounded(data, WebImageCodec.MaxDecodePixels);
+            if (bmp == null) { result.Error = "could not decode"; return result; }
+            result.Bitmap = new WebBitmap { Width = w, Height = h, Pixels = WebImageCodec.Scale(bmp, w, h, background) };
+            result.NaturalWidth = nw; result.NaturalHeight = nh;
+            return result;
+        }
         public static bool Finish(WebImageSet set, WebImage img, byte[] data, uint background)
         {
-            WebImageFormat format = WebImageCodec.Sniff(data);
-            string reason = null;
-            WebBitmap bmp = null;
-            if (format == WebImageFormat.Svg || format == WebImageFormat.Unknown || format == WebImageFormat.Bmp)
-                reason = format == WebImageFormat.Unknown ? "unknown format" : format + " is not supported";
-            else if (!WebImageCodec.ReadSize(data, out int nw, out int nh))
-                reason = "broken header";
-            else if ((long)nw * nh > WebImageCodec.MaxDecodePixels)
-                reason = "too large (" + nw + "x" + nh + ")";
-            else if ((bmp = WebImageCodec.Decode(data)) == null)
-                reason = "could not decode";
-
-            if (bmp == null)
-            {
-                img.FailReason = reason;
-                img.State = WebImageState.Failed;
-                set.Touch();
-                return false;
-            }
-
-            int w = img.TargetWidth, h = img.TargetHeight;
-            if (w <= 0 || h <= 0)
-            {
-                w = Math.Min(bmp.Width, MaxNaturalWidth);
-                h = Math.Max(1, (int)((long)bmp.Height * w / bmp.Width));
-            }
-            // Never enlarge in memory: a bigger display size is scaled when drawn.
-            if (w > bmp.Width || h > bmp.Height)
-            {
-                w = bmp.Width;
-                h = bmp.Height;
-            }
-            if (set.PixelBytes + (long)w * h * 4 > PagePixelBudgetBytes)
-            {
-                img.FailReason = "page image memory budget reached";
-                img.State = WebImageState.Failed;
-                set.Touch();
-                return false;
-            }
-            img.Pixels = WebImageCodec.Scale(bmp, w, h, background);
-            img.Width = w;
-            img.Height = h;
-            img.NaturalWidth = bmp.Width;
-            img.NaturalHeight = bmp.Height;
-            img.InlineData = null;
-            img.State = WebImageState.Ready;
-            set.Touch();
-            return true;
+            if (!WebImageMemory.TryReserve(WebImageMemory.WorkReservationBytes, out WebImageMemory.Lease lease)) return false;
+            using (lease) return set.Publish(img, Decode(data, img.TargetWidth, img.TargetHeight, background, lease));
         }
     }
 }

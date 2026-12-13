@@ -20,9 +20,6 @@ namespace ZonderqOS.SystemCore.Networking
     /// </summary>
     public sealed class ManagedTlsConnection : IDisposable
     {
-        private static readonly object CryptoLock = new object();
-        private static DigestRandomGenerator s_randomGenerator;
-        private static BcTlsCrypto s_sharedCrypto;
         private readonly TlsClientProtocol protocol;
         private bool disposed;
 
@@ -54,7 +51,7 @@ namespace ZonderqOS.SystemCore.Networking
             if (string.IsNullOrWhiteSpace(serverHost))
                 throw new ArgumentException("Server host is required for TLS verification.", nameof(serverHost));
 
-            BcTlsCrypto crypto = GetOrCreateSharedCrypto();
+            BcTlsCrypto crypto = CreateCrypto();
             string host = serverHost.Trim();
             string cacheKey = host + "|" + (extraTrustedRoot == null ? string.Empty : extraTrustedRoot.SubjectDN + "#" + extraTrustedRoot.SerialNumber);
             bool resume = allowResumption;
@@ -85,22 +82,11 @@ namespace ZonderqOS.SystemCore.Networking
             try { protocol.Close(); } catch { }
         }
 
-        private static BcTlsCrypto GetOrCreateSharedCrypto()
+        private static BcTlsCrypto CreateCrypto()
         {
-            lock (CryptoLock)
-            {
-                // Fail-closed gate: throws CryptographicException before any TLS ClientHello
-                // if hardware-backed CSPRNG (RDSEED/RDRAND -> KernelRandom) cannot be verified.
-                CryptoRandom.EnsureVerifiedCsprng();
-
-                if (s_sharedCrypto == null)
-                {
-                    s_randomGenerator = CryptoRandom.GetSharedRandomGenerator();
-                    s_sharedCrypto = new BcTlsCrypto(CryptoRandom.GetSharedSecureRandom());
-                }
-
-                return s_sharedCrypto;
-            }
+            // Keep provider caches local to each handshake. Only the synchronized,
+            // fail-closed random source is shared across parallel TLS connections.
+            return new BcTlsCrypto(CryptoRandom.GetSharedSecureRandom());
         }
 
         private sealed class ZonderqTlsClient : DefaultTlsClient
