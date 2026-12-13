@@ -33,8 +33,8 @@ namespace ZonderqOS.SystemCore
                  " SMT=" + (hw.SmtSupported ? "YES" : "NO"), toConsole);
 
             // 1. Single-thread vs Multi-thread Compute Scaling + Parallel Execution Proof
-            const int WorkItems = 8;
-            const int InnerIters = 250_000;
+            const int WorkItems = 16;
+            const int InnerIters = 2_000_000;
 
             long t1Start = Stopwatch.GetTimestamp();
             ulong seqChecksum = 0;
@@ -62,12 +62,18 @@ namespace ZonderqOS.SystemCore
 
             long tNStart = Stopwatch.GetTimestamp();
             int nextChunk = 0;
+            int readyBarrier = 0;
             Thread[] workers = new Thread[threadCount];
             for (int t = 0; t < threadCount; t++)
             {
                 int slot = t;
                 workers[t] = new Thread(() =>
                 {
+                    Interlocked.Increment(ref readyBarrier);
+                    while (Volatile.Read(ref readyBarrier) < threadCount)
+                    {
+                        Thread.SpinWait(1);
+                    }
                     startTs[slot] = Stopwatch.GetTimestamp();
                     observedCpu[slot] = SmpTelemetry.CurrentCpuId;
                     ulong acc = 0;

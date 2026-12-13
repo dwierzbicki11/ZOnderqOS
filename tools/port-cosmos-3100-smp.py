@@ -1349,13 +1349,13 @@ def patch_scheduler(root: Path) -> None:
                 continue;
             }
             PerCpuState? st = s_cpuStates[i];
-            if (st != null && ReferenceEquals(st.CurrentThread, st.IdleThread) && IsPhysicalCoreIdle(st.PhysicalCoreId, onlineCount))
+            if (st != null && ReferenceEquals(st.CurrentThread, st.IdleThread) && GetPendingTaskCount(i) == 0 && IsPhysicalCoreIdle(st.PhysicalCoreId, onlineCount))
             {
                 return i;
             }
         }
 
-        // Pass 2: Prefer any idle logical CPU
+        // Pass 2: Prefer any idle logical CPU with empty runqueue
         for (uint i = 0; i < onlineCount; i++)
         {
             if (i < 64 && (mask & (1UL << (int)i)) == 0)
@@ -1363,7 +1363,7 @@ def patch_scheduler(root: Path) -> None:
                 continue;
             }
             PerCpuState? st = s_cpuStates[i];
-            if (st != null && ReferenceEquals(st.CurrentThread, st.IdleThread))
+            if (st != null && ReferenceEquals(st.CurrentThread, st.IdleThread) && GetPendingTaskCount(i) == 0)
             {
                 return i;
             }
