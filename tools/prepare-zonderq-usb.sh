@@ -112,7 +112,7 @@ if [[ "$CURRENT_LABEL" != "ZONDERQDATA" ]]; then
     mkfs.vfat -F 32 -n "ZONDERQDATA" "$PART4"
     sync
 else
-    printf 'Existing ZONDERQDATA partition found on %s. Formatting pominiete, zachowywanie istniejacych danych uzytkownika.\n' "$PART4"
+    printf 'Existing ZONDERQDATA partition found on %s. Formatting skipped; existing user data will be preserved.\n' "$PART4"
 fi
 
 # Mount ZONDERQDATA to seed Slot A and Limine A/B config

@@ -9,6 +9,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 GUI = (ROOT / "source/GUI/GuiManager.cs").read_text(encoding="utf-8")
 TASKS = (ROOT / "source/GUI/Application/TaskManagerModernApp.cs").read_text(encoding="utf-8")
+APP_MANAGER = (ROOT / "source/GUI/Application/ApplicationManager.cs").read_text(encoding="utf-8")
 
 
 class GuiMemoryLifecycle(unittest.TestCase):
@@ -31,6 +32,16 @@ class GuiMemoryLifecycle(unittest.TestCase):
                      "wallpaperCanvas = null;", "cursorDamageRenderer = null;",
                      "canvas = null;", "applicationManager = null;"):
             self.assertIn(code, last)
+
+    def test_one_failing_application_does_not_abort_session_cleanup(self):
+        body = APP_MANAGER.split("public void CloseAll()", 1)[1].split(
+            "public bool CycleWindow(", 1)[0]
+        self.assertIn("applications.RemoveAt(last);", body)
+        self.assertIn(
+            "try\n                        {\n                            application.Close();\n"
+            "                        }\n                        catch (System.Exception closeError)",
+            body)
+        self.assertIn("Application cleanup warning:", body)
 
     def test_task_manager_formats_telemetry_on_sample_not_each_frame(self):
         # Prevent regression to per-frame string construction in the

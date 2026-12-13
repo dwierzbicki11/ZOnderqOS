@@ -9,8 +9,8 @@ ELF_PATH="$ROOT_DIR/output-x64/ZonderqOS.elf"
 OUT_DIR="${1:-/tmp/zonderq_ram_soak_60min}"
 
 if [[ ! -f "$ISO_PATH" || ! -f "$ELF_PATH" ]]; then
-    echo "[SOAK] Brak $ISO_PATH lub $ELF_PATH. Uruchamiam cosmos build -a x64..."
-    cosmos build -a x64
+    echo "[SOAK] Missing $ISO_PATH or $ELF_PATH. Building the x86_64 ISO through the shared queue..."
+    "$ROOT_DIR/tools/zq" build x64
 fi
 
 COMMIT_SHA="$(git rev-parse HEAD)"
@@ -32,7 +32,7 @@ echo "[SOAK] Branch: $BRANCH_NAME ($COMMIT_SHA)"
 echo "[SOAK] ISO: $ISO_PATH (sha256=$ISO_SHA256)"
 echo "[SOAK] Out: $OUT_DIR"
 
-python3 -u "$ROOT_DIR/tools/measure_scenarios.py" \
+"$ROOT_DIR/tools/zq" qemu python3 -u "$ROOT_DIR/tools/measure_scenarios.py" \
     --scenario A \
     --smp 1 \
     --ram 8192M \
@@ -68,7 +68,7 @@ for line in serial_log.read_text(errors="ignore").splitlines():
         samples.append(d)
 
 if not samples:
-    raise SystemExit("[SOAK][FAIL] Brak próbek [MEM_SAMPLE] w serial.log")
+    raise SystemExit("[SOAK][FAIL] No [MEM_SAMPLE] records in serial.log")
 
 # One boot / monotonic kernel timer is required for a meaningful soak.
 if any(samples[i]["sec"] <= samples[i - 1]["sec"] for i in range(1, len(samples))):
@@ -78,7 +78,7 @@ t0 = samples[0]["sec"]
 span = samples[-1]["sec"] - t0
 if span < 3600:
     raise SystemExit(
-        f"[SOAK][FAIL] Niepełne 60 min od pierwszej próbki: {span}s < 3600s"
+        f"[SOAK][FAIL] Soak shorter than 60 minutes from the first sample: {span}s < 3600s"
     )
 
 def at_or_after(target_offset):
@@ -86,7 +86,7 @@ def at_or_after(target_offset):
     for sample in samples:
         if sample["sec"] >= target:
             return sample
-    raise SystemExit(f"[SOAK][FAIL] Brak próbki dla T+{target_offset}s")
+    raise SystemExit(f"[SOAK][FAIL] No sample found for T+{target_offset}s")
 
 marks = {
     0: samples[0],
@@ -106,7 +106,7 @@ lines = [
     f"- VM: `-M q35 -accel tcg -cpu Nehalem -smp 1 -m 8192M`",
     f"- Samples captured: `{len(samples)}` (span `{span}s`, >=3600s verified)",
     f"",
-    f"| Czas | sec | Used RAM (MiB) | Przyrost od T=0 (MiB) | p_gc | gc_comm (KB) | gc_heap (KB) | gc_gen | threads |",
+    f"| Time | sec | Used RAM (MiB) | Growth from T=0 (MiB) | p_gc | gc_comm (KB) | gc_heap (KB) | gc_gen | threads |",
     f"|---|---:|---:|---:|---:|---:|---:|---:|---:|",
 ]
 for m in (0, 10, 20, 30, 60):
@@ -128,16 +128,16 @@ span_last30_min = max(1e-6, (marks[60]["sec"] - marks[30]["sec"]) / 60.0)
 
 lines += [
     f"",
-    f"## Przyrosty",
+    f"## Growth",
     f"- T=0 -> T=10: `{d0_10:+.2f} MiB`",
     f"- T=10 -> T=20: `{d10_20:+.2f} MiB`",
     f"- T=20 -> T=30: `{d20_30:+.2f} MiB`",
     f"- T=30 -> T=60: `{d30_60:+.2f} MiB`",
     f"- T=0 -> T=60: `{d0_60:+.2f} MiB`",
-    f"- Średnie tempo (0->60): `{d0_60 / span_min:+.4f} MiB/min`",
-    f"- Tempo w ostatnich 30 min (30->60): `{d30_60 / span_last30_min:+.4f} MiB/min`",
+    f"- Average growth rate (0->60): `{d0_60 / span_min:+.4f} MiB/min`",
+    f"- Growth rate during the final 30 minutes (30->60): `{d30_60 / span_last30_min:+.4f} MiB/min`",
     f"",
-    f"**WERDYKT**: {'PASS' if d0_60 <= 10.0 else 'CHECK'} (delta={d0_60:+.2f} MiB)",
+    f"**RESULT**: {'PASS' if d0_60 <= 10.0 else 'CHECK'} (delta={d0_60:+.2f} MiB)",
 ]
 
 report_path = out_dir / "report.md"

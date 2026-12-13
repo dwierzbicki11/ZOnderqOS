@@ -4,7 +4,7 @@
 set -Eeuo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-ISO="${1:-$ROOT/output-3095/ZonderqOS-3095-disk.iso}"
+ISO="${1:-$ROOT/output-x64/ZonderqOS.iso}"
 SMP="${2:-1}"
 BOOT_TIME="${3:-28}"
 
@@ -32,7 +32,7 @@ fs.makedir("/boot/limine")
 fs.makedir("/var")
 fs.makedir("/var/log")
 
-with open("$ROOT/obj/Debug/net10.0/linux-x64/cosmos/iso_root/boot/ZonderqOS.elf", "rb") as kf:
+with open("$ROOT/output-x64/ZonderqOS.elf", "rb") as kf:
     kbytes = kf.read()
 
 with fs.open("/boot/slot_a/ZonderqOS.elf", "wb") as f:
@@ -46,7 +46,7 @@ with fs.open("/boot/boot_state.cfg", "w") as f:
 limine_cfg = (
     "timeout: 2\ndefault_entry: 1\n\n"
     "/ZOnderqOS\n    protocol: limine\n    resolution: 1366x768x32\n    path: fslabel(ZONDERQDATA):/boot/slot_a/ZonderqOS.elf\n\n"
-    "/ZOnderqOS (Poprzednia wersja / Slot B)\n    protocol: limine\n    resolution: 1366x768x32\n    path: fslabel(ZONDERQDATA):/boot/slot_b/ZonderqOS.elf\n\n"
+    "/ZonderqOS (Previous version / Slot B)\n    protocol: limine\n    resolution: 1366x768x32\n    path: fslabel(ZONDERQDATA):/boot/slot_b/ZonderqOS.elf\n\n"
     "/ZOnderqOS (ISO)\n    protocol: limine\n    resolution: 1366x768x32\n    path: boot():/boot/ZonderqOS.elf\n"
 )
 with fs.open("/boot/limine.conf", "w") as f: f.write(limine_cfg)
@@ -80,6 +80,19 @@ printf '[QEMU-TEST] QEMU run completed. System log from ZONDERQDATA:\n'
 cat "$SERIAL_LOG"
 
 printf '\n[QEMU-TEST] Checking critical success criteria:\n'
-grep -q "Mounted dedicated ZONDERQDATA at '/'" "$SERIAL_LOG" && printf '  [PASS] ZONDERQDATA partition mounted successfully at / \n' || printf '  [FAIL] ZONDERQDATA mount missing\n'
-grep -q "ZonderqOS kernel successfully booted" "$SERIAL_LOG" && printf '  [PASS] ZonderqOS kernel booted successfully in RAM\n' || printf '  [FAIL] Kernel did not report successful boot\n'
-grep -q "PERF_BOOT_INIT_MS=" "$SERIAL_LOG" && printf '  [PASS] Service initialization completed successfully\n' || printf '  [FAIL] PERF_BOOT_INIT_MS measurement missing\n'
+failed=0
+check_log() {
+    local pattern="$1"
+    local description="$2"
+    if grep -Fq "$pattern" "$SERIAL_LOG"; then
+        printf '  [PASS] %s\n' "$description"
+    else
+        printf '  [FAIL] %s\n' "$description"
+        failed=1
+    fi
+}
+
+check_log "Mounted dedicated ZONDERQDATA at '/'" "ZONDERQDATA partition mounted successfully at /"
+check_log "ZonderqOS kernel successfully booted" "ZonderqOS kernel booted successfully in RAM"
+check_log "PERF_BOOT_INIT_MS=" "Service initialization completed successfully"
+exit "$failed"
