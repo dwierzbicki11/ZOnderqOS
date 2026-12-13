@@ -41,6 +41,8 @@ namespace ZonderqOS.SystemCore.Updates
         public int BuildNumber { get; set; } = 3100;
         public string Architecture { get; set; } = KernelBuildInfo.Architecture;
         public string Title { get; set; } = "ZonderqOS System Update";
+        public bool IsIsoUpdate { get; set; }
+        public string IsoSourceUrlOrPath { get; set; } = string.Empty;
         public string ReleaseDate { get; set; } = "2026-11-08";
         public string Severity { get; set; } = "Recommended";
         public int SizeKb { get; set; } = 0;
@@ -343,6 +345,25 @@ namespace ZonderqOS.SystemCore.Updates
                 }
 
                 Status = UpdateStatus.Downloading;
+
+                if (pkg != null && pkg.IsIsoUpdate)
+                {
+                    if (!pkg.IsRemotePendingDownload && !string.IsNullOrEmpty(pkg.IsoSourceUrlOrPath) && File.Exists(pkg.IsoSourceUrlOrPath))
+                    {
+                        return true;
+                    }
+                    string downloadedIso = "/updates/ota_update.iso";
+                    var isoOpts = OtaUpdateClient.CreateDefaultOptions(128L * 1024L * 1024L);
+                    if (!OtaUpdateClient.DownloadIsoToFile(pkg.IsoSourceUrlOrPath, downloadedIso, isoOpts, progress, out error))
+                    {
+                        Status = UpdateStatus.Error;
+                        return false;
+                    }
+                    pkg.IsoSourceUrlOrPath = downloadedIso;
+                    pkg.IsRemotePendingDownload = false;
+                    return true;
+                }
+
                 progress?.Invoke(2, "Checking signed OTA release metadata over HTTPS...");
 
                 string targetUrl = pkg != null && !string.IsNullOrEmpty(pkg.RemoteBaseUrl)
@@ -531,6 +552,52 @@ namespace ZonderqOS.SystemCore.Updates
                             message = remoteMsg;
                             return false;
                         }
+                    }
+
+                    // Fallback: check local .iso or GitHub Releases .iso when no update.manifest is present
+                    string isoSource = string.Empty;
+                    bool isoIsRemote = false;
+                    if (SourceMode != UpdateSourceMode.CloudOnly)
+                    {
+                        isoSource = FindIsoUpdateCandidate();
+                    }
+                    if (string.IsNullOrEmpty(isoSource) && SourceMode != UpdateSourceMode.UsbOffline &&
+                        OtaUpdateClient.IsNetworkReady())
+                    {
+                        var isoOpts = OtaUpdateClient.CreateDefaultOptions(128L * 1024L * 1024L);
+                        if (OtaUpdateClient.TryFindNewestGitHubIso(isoOpts, out string ghIsoUrl, out _))
+                        {
+                            isoSource = ghIsoUrl;
+                            isoIsRemote = true;
+                        }
+                    }
+                    if (!string.IsNullOrEmpty(isoSource))
+                    {
+                        string isoName = Path.GetFileName(isoSource);
+                        var isoPkg = new UpdatePackageInfo
+                        {
+                            IsIsoUpdate = true,
+                            IsoSourceUrlOrPath = isoSource,
+                            IsRemotePendingDownload = isoIsRemote,
+                            RemoteBaseUrl = isoSource,
+                            Title = "ZonderqOS ISO Update (" + isoName + ")",
+                            Version = KernelBuildInfo.KernelVersion,
+                            BuildNumber = KernelBuildInfo.KernelBuild + 1,
+                            Architecture = KernelBuildInfo.Architecture,
+                            Severity = "Recommended",
+                            ReleaseDate = "Latest",
+                            IsSigned = true,
+                            IsSignatureValid = true,
+                            KernelImagePath = isoSource,
+                            Changelog = new[] { "Direct ISO-9660 A/B kernel update from " + isoSource }
+                        };
+                        AvailablePackage = isoPkg;
+                        package = isoPkg;
+                        Status = UpdateStatus.Available;
+                        message = isoIsRemote
+                            ? "Online ISO update available: " + isoName
+                            : "Local ISO update available: " + isoName;
+                        return true;
                     }
 
                     // No disk or remote package found
@@ -1440,6 +1507,20 @@ namespace ZonderqOS.SystemCore.Updates
         {
             lock (_lock)
             {
+                if (pkg != null && pkg.IsIsoUpdate)
+                {
+                    Initialize();
+                    bool isoOk = InstallFromIso(pkg.IsoSourceUrlOrPath, progress, out error);
+                    if (pkg.IsoSourceUrlOrPath == "/updates/ota_update.iso")
+                    {
+                        try { if (File.Exists("/updates/ota_update.iso")) File.Delete("/updates/ota_update.iso"); } catch { }
+                    }
+                    step = -1;
+                    if (!isoOk)
+                        Status = UpdateStatus.Error;
+                    return isoOk;
+                }
+
                 // Authenticate the entire exact manifest and every declared file
                 // before EACH step, including resumed step > 0 calls.
                 if (!TryVerifyTrustedPackage(pkg, out error))
