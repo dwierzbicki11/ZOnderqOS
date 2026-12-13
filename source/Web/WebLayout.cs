@@ -1365,6 +1365,10 @@ namespace ZonderqOS.Web
             int start = 0;
             while (start < word.Length)
             {
+                // The line cap was reached: drop the rest of the word instead of
+                // letting one unbroken token (a long URL, minified text) pass MaxLines.
+                if (_layout.Truncated)
+                    break;
                 // Sum the advance of each character (the system font has no kerning):
                 // linear, and no growing substring per character.
                 int len = 1;

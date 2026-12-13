@@ -143,13 +143,17 @@ namespace ZonderqOS.Web
         /// <summary>Approximate managed memory the tree holds (objects, lists, strings).</summary>
         public long EstimatedBytes { get; }
 
+        /// <summary>True when the node limit cut the document: the page shown is incomplete.</summary>
+        public bool Truncated { get; }
+
         /// <summary>The page's style sheets (screen media only), in document order.</summary>
         public List<HtmlStyleSource> StyleSources { get; }
 
-        public HtmlDocument(HtmlNode root, string metaCharset, List<HtmlStyleSource> styles = null)
+        public HtmlDocument(HtmlNode root, string metaCharset, List<HtmlStyleSource> styles = null, bool truncated = false)
         {
             Root = root;
             MetaCharset = metaCharset;
+            Truncated = truncated;
             StyleSources = styles ?? new List<HtmlStyleSource>();
             HtmlNode title = root.Find("title");
             Title = title != null ? title.InnerText() : string.Empty;
@@ -300,7 +304,9 @@ namespace ZonderqOS.Web
             }
 
             FlushText(text, stack, ref nodes);
-            return new HtmlDocument(root, metaCharset, styles);
+            // The loop stops at MaxNodes, or when the input is truly finished.
+            bool truncated = nodes >= MaxNodes && i < n;
+            return new HtmlDocument(root, metaCharset, styles, truncated);
         }
 
         private static void FlushText(StringBuilder text, List<HtmlNode> stack, ref int nodes)
@@ -453,7 +459,8 @@ namespace ZonderqOS.Web
                 int lt = html.IndexOf("</", p, StringComparison.Ordinal);
                 if (lt < 0) break;
                 if (lt + 2 + tag.Length <= n &&
-                    string.Compare(html, lt + 2, tag, 0, tag.Length, StringComparison.OrdinalIgnoreCase) == 0)
+                    string.Compare(html, lt + 2, tag, 0, tag.Length, StringComparison.OrdinalIgnoreCase) == 0 &&
+                    (lt + 2 + tag.Length == n || IsEndTagDelimiter(html[lt + 2 + tag.Length])))
                 {
                     int gt = html.IndexOf('>', lt);
                     after = gt < 0 ? n : gt + 1;
@@ -464,6 +471,11 @@ namespace ZonderqOS.Web
             after = n;
             return n;
         }
+
+        /// <summary>Only whitespace, '/' or '&gt;' may follow a raw-text end tag name, so
+        /// &lt;/stylex&gt; does not close &lt;style&gt;.</summary>
+        private static bool IsEndTagDelimiter(char c)
+            => c == '>' || c == '/' || c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\f';
 
         private static string CharsetFromMeta(HtmlNode meta)
         {

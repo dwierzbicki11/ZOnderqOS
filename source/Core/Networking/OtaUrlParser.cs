@@ -163,8 +163,64 @@ namespace ZonderqOS.SystemCore.Networking
                 pathAndQuery = clean.Substring(authorityEnd);
             }
 
-            parsed = new ParsedOtaUrl(scheme, host.ToLowerInvariant(), port, pathAndQuery);
+            parsed = new ParsedOtaUrl(scheme, host.ToLowerInvariant(), port, NormalizePathAndQuery(pathAndQuery));
             return true;
+        }
+
+        /// <summary>Removes '.' and '..' segments (RFC 3986 5.2.4) and keeps the query.</summary>
+        public static string NormalizePathAndQuery(string pathAndQuery)
+        {
+            if (string.IsNullOrEmpty(pathAndQuery))
+                return "/";
+            int q = pathAndQuery.IndexOf('?');
+            string path = q >= 0 ? pathAndQuery.Substring(0, q) : pathAndQuery;
+            string query = q >= 0 ? pathAndQuery.Substring(q) : string.Empty;
+            return RemoveDotSegments(path) + query;
+        }
+
+        private static string RemoveDotSegments(string path)
+        {
+            if (string.IsNullOrEmpty(path))
+                return "/";
+            if (path.IndexOf("/.", StringComparison.Ordinal) < 0)
+                return path;
+            string[] parts = path.Split('/');
+            var output = new System.Collections.Generic.List<string>(parts.Length);
+            for (int i = 0; i < parts.Length; i++)
+            {
+                string part = parts[i];
+                bool last = i == parts.Length - 1;
+                if (part == ".")
+                {
+                    if (last) output.Add(string.Empty);
+                    continue;
+                }
+                if (part == "..")
+                {
+                    if (output.Count > 1) output.RemoveAt(output.Count - 1);
+                    if (last) output.Add(string.Empty);
+                    continue;
+                }
+                output.Add(part);
+            }
+            string result = string.Join("/", output);
+            return result.Length == 0 ? "/" : result;
+        }
+
+        /// <summary>True for "scheme:" at the start (letters, digits, '+', '-', '.'), e.g. ftp: or data:.</summary>
+        private static bool HasScheme(string value)
+        {
+            if (value.Length == 0 || !char.IsLetter(value[0]))
+                return false;
+            for (int i = 1; i < value.Length; i++)
+            {
+                char c = value[i];
+                if (c == ':') return true;
+                bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+                          c == '+' || c == '-' || c == '.';
+                if (!ok) return false;
+            }
+            return false;
         }
 
         public static bool TryResolveRedirect(ParsedOtaUrl current, string location, bool allowInsecureHttp,
@@ -186,6 +242,10 @@ namespace ZonderqOS.SystemCore.Networking
             }
 
             string trimmed = location.Trim();
+            string prefix = current.Scheme + "://" + current.HostHeader;
+            string basePath = current.PathAndQuery;
+            int q = basePath.IndexOf('?');
+            string currentPath = q >= 0 ? basePath.Substring(0, q) : basePath;
             string candidate;
             if (trimmed.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ||
                 trimmed.StartsWith("http://", StringComparison.OrdinalIgnoreCase))
@@ -196,19 +256,30 @@ namespace ZonderqOS.SystemCore.Networking
             {
                 candidate = current.Scheme + ":" + trimmed;
             }
+            else if (trimmed[0] == '?')
+            {
+                // Query only: keep the current path (RFC 3986 5.3).
+                candidate = prefix + currentPath + trimmed;
+            }
+            else if (trimmed[0] == '#')
+            {
+                // Fragment only: same document.
+                candidate = prefix + basePath + trimmed;
+            }
             else if (trimmed[0] == '/')
             {
-                candidate = current.Scheme + "://" + current.HostHeader + trimmed;
+                candidate = prefix + trimmed;
+            }
+            else if (HasScheme(trimmed))
+            {
+                error = "Unsupported redirect scheme (only http and https are allowed).";
+                return false;
             }
             else
             {
-                string basePath = current.PathAndQuery;
-                int q = basePath.IndexOf('?');
-                if (q >= 0)
-                    basePath = basePath.Substring(0, q);
-                int lastSlash = basePath.LastIndexOf('/');
-                string dir = lastSlash >= 0 ? basePath.Substring(0, lastSlash + 1) : "/";
-                candidate = current.Scheme + "://" + current.HostHeader + dir + trimmed;
+                int lastSlash = currentPath.LastIndexOf('/');
+                string dir = lastSlash >= 0 ? currentPath.Substring(0, lastSlash + 1) : "/";
+                candidate = prefix + dir + trimmed;
             }
 
             if (!TryParse(candidate, allowInsecureHttp, out ParsedOtaUrl resolved, out error))

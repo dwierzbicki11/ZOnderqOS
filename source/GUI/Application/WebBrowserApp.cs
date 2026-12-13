@@ -80,6 +80,30 @@ namespace ZonderqOS.GUI.Apps
         // One load at a time: a new navigation, Stop or Close cancels the previous one.
         private HttpCancellation loadCancel;
         private int loadingRestoreScroll;
+
+        // One loader thread for the whole app: a navigation is a queue entry, not a new
+        // thread, so fast F5 presses do not pile up stacks (G-3).
+        private sealed class LoadRequest
+        {
+            public int Sequence;
+            public WebUrl Url;
+            public string PostBody;
+            public bool PostHadPassword;
+            public HttpCancellation Cancel;
+            public int LayoutWidth;
+            public bool Styled;
+        }
+
+        private readonly Queue<LoadRequest> loadQueue = new Queue<LoadRequest>();
+        private readonly object loadQueueLock = new object();
+        private Thread loadWorker;
+
+        // Layout for the current page, computed on a worker thread (G-1, G-2).
+        private volatile bool pendingLayoutReady;
+        private WebPage pendingLayoutPage;
+        private int pendingLayoutWidth;
+        private bool pendingLayoutStyled;
+        private bool layoutRunning;
         private string statusText = "Ready";
         private int spinner;
 
@@ -114,11 +138,16 @@ namespace ZonderqOS.GUI.Apps
         public override void Close()
         {
             CancelLoad();
+            lock (loadQueueLock)
+                loadQueue.Clear(); // waiting navigations must not run after close
             // Free the pages now: a cancelled load thread keeps this object alive
             // until its current network read returns.
             history.Clear();
             page = null;
             layout = null;
+            pendingLayoutPage = null;
+            pendingLayoutReady = false;
+            layoutRunning = false;
             loadedPage = null;
             base.Close();
             closeCallback?.Invoke();
@@ -235,13 +264,12 @@ namespace ZonderqOS.GUI.Apps
                 bool due = finished || (now - lastImageLayoutTicks) * 1000 / Stopwatch.Frequency >= ImageRelayoutMs;
                 if (layout != null && layout.WaitsForImages && due)
                 {
-                    // Sizes of images without width/height are known now: lay out again, keeping the place.
-                    int keep = scrollY;
+                    // Sizes of images without width/height are known now: lay out again on a
+                    // worker thread (G-2), keeping the place when the result arrives.
                     p.ReleaseLayout();
                     layout = null;
-                    EnsureLayout();
-                    scrollY = keep;
-                    ClampScroll();
+                    layoutRunning = false;
+                    EnsureLayoutAsync();
                     lastImageLayoutTicks = now;
                 }
                 imageFramePending = true;
@@ -309,52 +337,95 @@ namespace ZonderqOS.GUI.Apps
                 return;
             }
 
-            int seq = loadSequence;
-            int layoutWidth = ViewW;
-            bool styled = !readerView;
             var cancel = new HttpCancellation();
             loadCancel = cancel;
             loading = true;
             statusText = "Connecting to " + url.Host + " ...";
+            lock (loadQueueLock)
+            {
+                loadQueue.Enqueue(new LoadRequest
+                {
+                    Sequence = loadSequence,
+                    Url = url,
+                    PostBody = postBody,
+                    PostHadPassword = postHadPassword,
+                    Cancel = cancel,
+                    LayoutWidth = ViewW,
+                    Styled = !readerView,
+                });
+            }
+            StartLoadWorker();
+        }
+
+        /// <summary>Starts the one loader thread (G-3). It lives until the app closes.</summary>
+        private void StartLoadWorker()
+        {
+            if (loadWorker != null)
+                return;
             try
             {
-                var thread = new Thread(() =>
-                {
-                    WebPage result;
-                    try
-                    {
-                        result = WebFetcher.Load(url, postBody, cancel, postHadPassword);
-                        if (result == null || cancel.IsCancelled)
-                            return; // superseded: drop it without laying it out
-                        // Lay the page out here too, so a big page does not freeze
-                        // the desktop while the GUI thread would compute it.
-                        long ls = Stopwatch.GetTimestamp();
-                        result.GetLayout(layoutWidth, Measurer, styled);
-                        result.LayoutMs = (Stopwatch.GetTimestamp() - ls) * 1000 / Stopwatch.Frequency;
-                    }
-                    catch (Exception ex)
-                    {
-                        result = WebPage.Error(url, "Could not load the page", ex.Message);
-                    }
-                    if (cancel.IsCancelled)
-                        return;
-                    loadedSequence = seq;
-                    loadedPage = result;
-                });
-                thread.IsBackground = true;
-                thread.Name = "web-load";
-                thread.Start();
+                loadWorker = new Thread(LoadWorkerLoop);
+                loadWorker.IsBackground = true;
+                loadWorker.Name = "web-load";
+                loadWorker.Start();
             }
             catch (Exception ex)
             {
+                loadWorker = null;
                 loading = false;
-                FinishLoad(WebPage.Error(url, "Could not start loading", ex.Message));
+                FinishLoad(WebPage.Error(loadingUrl, "Could not start loading", ex.Message));
             }
+        }
+
+        private void LoadWorkerLoop()
+        {
+            while (true)
+            {
+                LoadRequest req = null;
+                lock (loadQueueLock)
+                {
+                    if (loadQueue.Count > 0)
+                        req = loadQueue.Dequeue();
+                }
+                if (req == null)
+                {
+                    Thread.Sleep(10);
+                    continue;
+                }
+                if (req.Cancel.IsCancelled || req.Sequence != loadSequence)
+                    continue; // superseded before it started
+                RunLoad(req);
+            }
+        }
+
+        private void RunLoad(LoadRequest req)
+        {
+            WebPage result;
+            try
+            {
+                result = WebFetcher.Load(req.Url, req.PostBody, req.Cancel, req.PostHadPassword);
+                if (result == null || req.Cancel.IsCancelled)
+                    return; // superseded: drop it without laying it out
+                // Lay the page out here too, so a big page does not freeze
+                // the desktop while the GUI thread would compute it.
+                long ls = Stopwatch.GetTimestamp();
+                result.GetLayout(req.LayoutWidth, Measurer, req.Styled);
+                result.LayoutMs = (Stopwatch.GetTimestamp() - ls) * 1000 / Stopwatch.Frequency;
+            }
+            catch (Exception ex)
+            {
+                result = WebPage.Error(req.Url, "Could not load the page", ex.Message);
+            }
+            if (req.Cancel.IsCancelled || req.Sequence != loadSequence)
+                return;
+            loadedSequence = req.Sequence;
+            loadedPage = result;
         }
 
         public override void Update()
         {
             PollImages();
+            ApplyPendingLayout();
             WebPage arrived = loadedPage;
             if (arrived == null)
                 return;
@@ -396,9 +467,10 @@ namespace ZonderqOS.GUI.Apps
             loadingPostBody = null;
             loadingPostHadPassword = false;
 
-            long layoutStart = Stopwatch.GetTimestamp();
-            EnsureLayout();
-            long layoutMs = (Stopwatch.GetTimestamp() - layoutStart) * 1000 / Stopwatch.Frequency + newPage.LayoutMs;
+            // The loader already laid the page out for the width it saw. Only a window
+            // resized during the load needs work, and that runs on a worker thread (G-1).
+            EnsureLayoutAsync();
+            long layoutMs = newPage.LayoutMs;
             if (loadingRestoreScroll > 0)
                 scrollY = loadingRestoreScroll;
             else if (newPage.Url?.Fragment != null)
@@ -578,7 +650,84 @@ namespace ZonderqOS.GUI.Apps
         {
             if (page == null)
                 return;
+            // A worker is already laying this page out for this width: wait for it
+            // instead of computing the same layout twice at the same time.
+            if (layoutRunning && ReferenceEquals(pendingLayoutPage, page) &&
+                pendingLayoutWidth == ViewW && pendingLayoutStyled == !readerView)
+                return;
             layout = page.GetLayout(ViewW, Measurer, !readerView);
+        }
+
+        /// <summary>
+        /// Lays the page out for the current width without blocking the GUI thread when the
+        /// work has to be done: a cached layout is used at once, a new one is computed on a
+        /// worker thread and installed by <see cref="Update"/> (G-1, G-2).
+        /// </summary>
+        private void EnsureLayoutAsync()
+        {
+            WebPage p = page;
+            if (p == null)
+                return;
+            int width = ViewW;
+            bool styled = !readerView;
+            if (p.HasLayoutFor(width, styled))
+            {
+                layout = p.GetLayout(width, Measurer, styled);
+                return;
+            }
+            if (layoutRunning && ReferenceEquals(pendingLayoutPage, p) &&
+                pendingLayoutWidth == width && pendingLayoutStyled == styled)
+                return; // already being computed
+            pendingLayoutPage = p;
+            pendingLayoutWidth = width;
+            pendingLayoutStyled = styled;
+            pendingLayoutReady = false;
+            layoutRunning = true;
+            if (!SmpWorkerPool.TryEnqueue(() =>
+                {
+                    try
+                    {
+                        p.GetLayout(width, Measurer, styled);
+                    }
+                    catch (Exception ex)
+                    {
+                        SystemLogger.Log(SystemLogLevel.Warning, "WEB", "layout: " + ex.Message);
+                    }
+                    pendingLayoutReady = true;
+                }))
+            {
+                // The pool is full: the call above ran nothing, so do the work now.
+                try
+                {
+                    p.GetLayout(width, Measurer, styled);
+                }
+                catch (Exception ex)
+                {
+                    SystemLogger.Log(SystemLogLevel.Warning, "WEB", "layout: " + ex.Message);
+                }
+                pendingLayoutReady = true;
+            }
+        }
+
+        /// <summary>GUI thread: install a layout that a worker finished.</summary>
+        private void ApplyPendingLayout()
+        {
+            if (!pendingLayoutReady)
+                return;
+            pendingLayoutReady = false;
+            layoutRunning = false;
+            WebPage p = pendingLayoutPage;
+            if (p == null || !ReferenceEquals(p, page))
+                return;
+            layout = p.GetLayout(pendingLayoutWidth, Measurer, pendingLayoutStyled);
+            if (pendingLayoutWidth != ViewW || pendingLayoutStyled != !readerView)
+            {
+                // The window changed again while the worker was busy: lay out once more.
+                EnsureLayoutAsync();
+                return;
+            }
+            ClampScroll();
+            imageFramePending = true;
         }
 
         // F7: the reader view ignores the page's style sheets (the browser's dark theme).

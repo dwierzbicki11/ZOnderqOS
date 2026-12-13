@@ -45,6 +45,7 @@ internal static class Program
     /// </summary>
     private static int Main(string[] args)
     {
+        if (args.Length >= 1 && args[0] == "perf") return BrowserAuditTests.Perf();
         if (args.Length >= 2 && args[0] == "imgcheck")
         {
             // imgcheck file... : decode each and compare with file.rgb (raw RGB from a reference decoder).
@@ -182,6 +183,7 @@ internal static class Program
         LayoutTests.Run(Check);
         Robustness();
         CookieTests.Run(Check);
+        BrowserAuditTests.Run(Check);
         Console.WriteLine(_failures == 0
             ? "WebEngineSmoke: PASS (" + _checks + " checks)"
             : "WebEngineSmoke: FAIL (" + _failures + " of " + _checks + " checks)");

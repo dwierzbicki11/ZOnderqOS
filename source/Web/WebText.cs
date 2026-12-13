@@ -282,6 +282,18 @@ namespace ZonderqOS.Web
                 usedCharset = "utf-8";
                 return Encoding.UTF8.GetString(data, 3, data.Length - 3);
             }
+            // UTF-16 BOMs (a page saved as "Unicode" on Windows). There is no
+            // Encoding.Unicode dependency: decode the pairs directly.
+            if (data.Length >= 2 && data[0] == 0xFF && data[1] == 0xFE)
+            {
+                usedCharset = "utf-16le";
+                return DecodeUtf16(data, 2, bigEndian: false);
+            }
+            if (data.Length >= 2 && data[0] == 0xFE && data[1] == 0xFF)
+            {
+                usedCharset = "utf-16be";
+                return DecodeUtf16(data, 2, bigEndian: true);
+            }
 
             string cs = Normalize(headerCharset) ?? Normalize(SniffMetaCharset(data));
             if (cs == null)
@@ -343,20 +355,41 @@ namespace ZonderqOS.Web
             {
                 byte b = d[i];
                 int extra;
+                int min2 = 0x80, max2 = 0xBF; // allowed range of the second byte
                 if (b < 0x80) { i++; continue; }
-                if ((b & 0xE0) == 0xC0 && b >= 0xC2) extra = 1;
-                else if ((b & 0xF0) == 0xE0) extra = 2;
-                else if ((b & 0xF8) == 0xF0 && b <= 0xF4) extra = 3;
-                else return false;
+                else if (b >= 0xC2 && b <= 0xDF) extra = 1;
+                else if (b == 0xE0) { extra = 2; min2 = 0xA0; } // no overlong form
+                else if (b >= 0xE1 && b <= 0xEC) extra = 2;
+                else if (b == 0xED) { extra = 2; max2 = 0x9F; } // no surrogate
+                else if (b >= 0xEE && b <= 0xEF) extra = 2;
+                else if (b == 0xF0) { extra = 3; min2 = 0x90; } // no overlong form
+                else if (b >= 0xF1 && b <= 0xF3) extra = 3;
+                else if (b == 0xF4) { extra = 3; max2 = 0x8F; } // at most U+10FFFF
+                else return false; // 0x80..0xC1 and 0xF5..0xFF are never lead bytes
                 if (i + extra >= d.Length)
                     return false; // truncated sequence
-                for (int k = 1; k <= extra; k++)
+                byte second = d[i + 1];
+                if (second < min2 || second > max2) return false;
+                for (int k = 2; k <= extra; k++)
                 {
                     if ((d[i + k] & 0xC0) != 0x80) return false;
                 }
                 i += extra + 1;
             }
             return true;
+        }
+
+        /// <summary>UTF-16 with the BOM already skipped; an odd trailing byte is dropped.</summary>
+        private static string DecodeUtf16(byte[] d, int start, bool bigEndian)
+        {
+            int count = (d.Length - start) / 2;
+            var chars = new char[count];
+            for (int i = 0; i < count; i++)
+            {
+                int a = d[start + i * 2], b = d[start + i * 2 + 1];
+                chars[i] = (char)(bigEndian ? (a << 8) | b : (b << 8) | a);
+            }
+            return new string(chars);
         }
 
         private static string DecodeLatin1(byte[] d)
