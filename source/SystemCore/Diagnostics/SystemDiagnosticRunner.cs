@@ -130,9 +130,19 @@ namespace ZonderqOS.SystemCore.Diagnostics
                 case 8:
                     CurrentScenario = "Threads & Task Queues";
                     RunThreadsTaskQueuesTest();
-                    ProgressPercent = 95;
+                    ProgressPercent = 92;
                     break;
                 case 9:
+                    CurrentScenario = "USB Devices";
+                    RunUsbDevicesTest();
+                    ProgressPercent = 95;
+                    break;
+                case 10:
+                    CurrentScenario = "Network Interfaces";
+                    RunNetworkInterfacesTest();
+                    ProgressPercent = 97;
+                    break;
+                case 11:
                     CurrentScenario = "Exporting reports (MD/CSV/JSON)";
                     SaveReports();
                     ProgressPercent = 100;
@@ -324,6 +334,36 @@ namespace ZonderqOS.SystemCore.Diagnostics
                 Reason = "Thread/task-queue telemetry read OK",
                 DurationMs = sw.ElapsedMilliseconds,
                 Metrics = $"currentThread={currentThread},pendingTasks={totalPending}"
+            });
+        }
+
+        private void RunUsbDevicesTest()
+        {
+            var sw = Stopwatch.StartNew();
+            bool ok = InputBusDiagnostics.PrintReport(false);
+            sw.Stop();
+            Results.Add(new DiagnosticResult
+            {
+                Name = "USB Devices",
+                Status = ok ? DiagnosticStatus.Pass : DiagnosticStatus.Fail,
+                Reason = ok ? "USB/input bus enumeration OK" : "USB/input bus enumeration failed",
+                DurationMs = sw.ElapsedMilliseconds,
+                Metrics = "usb_input_bus"
+            });
+        }
+
+        private void RunNetworkInterfacesTest()
+        {
+            var sw = Stopwatch.StartNew();
+            bool ok = NetworkPciDiagnostics.PrintReport(false);
+            sw.Stop();
+            Results.Add(new DiagnosticResult
+            {
+                Name = "Network Interfaces",
+                Status = ok ? DiagnosticStatus.Pass : DiagnosticStatus.Fail,
+                Reason = ok ? "Network PCI enumeration OK" : "Network PCI enumeration failed",
+                DurationMs = sw.ElapsedMilliseconds,
+                Metrics = "network_pci"
             });
         }
 
