@@ -32,8 +32,16 @@ namespace ZonderqOS.Storage
 
         internal DiskDoctor(int sectorSize, ulong blocks, ReadSector read, Action<string> output, bool readData)
         {
-            this.read = read;
-            this.output = output;
+            // The BPB/FSInfo offsets and the FAT32 sector-size contract require a
+            // real logical block size. Fail before allocating sector buffers that
+            // later reads would index out of range on a malformed caller value.
+            if (sectorSize < 512 || sectorSize > 4096 || (sectorSize & (sectorSize - 1)) != 0)
+                throw new ArgumentOutOfRangeException(nameof(sectorSize), sectorSize,
+                    "sector size must be a power of two between 512 and 4096 bytes");
+            if (blocks == 0)
+                throw new ArgumentOutOfRangeException(nameof(blocks), blocks, "partition must contain at least one block");
+            this.read = read ?? throw new ArgumentNullException(nameof(read));
+            this.output = output ?? throw new ArgumentNullException(nameof(output));
             this.readData = readData;
             this.blocks = blocks;
             fat = new byte[sectorSize];
@@ -74,6 +82,14 @@ namespace ZonderqOS.Storage
             catch (IOException ex)
             {
                 Issue("READ_IO", ex.Message);
+                return Finish(false);
+            }
+            catch (Exception ex)
+            {
+                // Storage layers are not obliged to surface every failure as
+                // IOException, and malformed geometry must never escape the
+                // read-only scan. Fail closed as an incomplete scan instead.
+                Issue("SCAN_ERROR", ex.GetType().Name + ": " + ex.Message);
                 return Finish(false);
             }
             finally
@@ -221,7 +237,8 @@ namespace ZonderqOS.Storage
                         WalkChain(cluster, Orphan, 0);
                 }
 
-                Progress(50 + (int)(49UL * (first + count - 2) / clusters));
+                ulong completed = (ulong)first + count;
+                Progress(50 + (int)(49UL * (completed >= 2 ? completed - 2 : 0UL) / clusters));
             }
 
             if (orphaned != 0)
@@ -499,7 +516,7 @@ namespace ZonderqOS.Storage
             }
             catch (Exception ex)
             {
-                throw new IOException($"{area} at partition LBA {lba}: {ex.Message}");
+                throw new IOException($"{area} at partition LBA {lba}: {ex.Message}", ex);
             }
         }
 

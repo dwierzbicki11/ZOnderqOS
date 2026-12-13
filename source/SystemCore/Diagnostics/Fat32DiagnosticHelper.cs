@@ -73,13 +73,26 @@ namespace ZonderqOS.SystemCore.Diagnostics
                     return (false, $"Read {totalRead}/{size} B", $"bytes={totalRead}");
 
                 uint actualSum = 0;
+                uint mismatches = 0;
                 for (int i = 0; i < size; i++)
+                {
                     actualSum += readBuf[i];
+                    // The sum alone misses permuted or compensating corruption;
+                    // the payload is a known pattern, so verify it exactly.
+                    if (readBuf[i] != (byte)((i * 31 + 7) & 0xFF))
+                        mismatches++;
+                }
 
                 if (actualSum != expectedSum)
-                    return (false, "FAT32 checksum mismatch", $"exp={expectedSum},act={actualSum}");
+                    return (false, "FAT32 checksum mismatch", $"exp={expectedSum},act={actualSum},mismatch={mismatches}");
+                if (mismatches != 0)
+                    return (false, "FAT32 data mismatch", $"sum={actualSum},mismatch={mismatches}");
 
                 return (true, "4KB write, read & checksum OK", $"4096B,sum={actualSum}");
+            }
+            catch (IOException ex)
+            {
+                return (false, "FAT32 I/O error: " + ex.Message, "io_error");
             }
             catch (Exception ex)
             {
