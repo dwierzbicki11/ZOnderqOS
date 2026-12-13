@@ -942,17 +942,24 @@ namespace ZonderqOS
             // in well under a second). Pass 2, only if all failed: the full timeout,
             // for slow links.
             int fast = Math.Min(clampedTimeout, DnsFastTimeoutMs);
+            // Overall budget: both passes share timeoutMs instead of every server in
+            // every pass getting a full timeout of its own (worst case fell to
+            // 2 passes x N servers x timeoutMs).
+            long deadlineMs = NowMs() + clampedTimeout;
             for (int pass = 0; pass < 2; pass++)
             {
-                int wait = pass == 0 ? fast : clampedTimeout;
-                if (pass == 1 && wait <= fast)
+                int passWait = pass == 0 ? fast : clampedTimeout;
+                if (pass == 1 && passWait <= fast)
                     break;
                 for (int i = 0; i < servers.Count; i++)
                 {
+                    long remaining = deadlineMs - NowMs();
+                    if (remaining < 250)
+                        break;
                     CosmosAddress server = servers[i];
                     if (server == null || server.IsZero)
                         continue;
-                    string ip = QueryDnsServer(server, trimmed, wait);
+                    string ip = QueryDnsServer(server, trimmed, (int)Math.Min(passWait, remaining));
                     if (ip != null)
                     {
                         DnsCache.Store(trimmed, ip, BoundedDnsCache.DefaultTtlSeconds);
@@ -1041,8 +1048,15 @@ namespace ZonderqOS
             int clampedTimeout = Math.Max(500, Math.Min(timeoutMs, 15000));
             Interlocked.Increment(ref dnsQueries);
 
+            // Overall budget shared by all servers: timeoutMs bounds the whole
+            // lookup, not each server in turn.
+            long deadlineMs = NowMs() + clampedTimeout;
             for (int i = 0; i < servers.Count; i++)
             {
+                long remaining = deadlineMs - NowMs();
+                if (remaining < 250)
+                    break;
+                int wait = (int)Math.Min(clampedTimeout, remaining);
                 CosmosAddress server = servers[i];
                 if (server == null || server.IsZero)
                     continue;
@@ -1054,7 +1068,7 @@ namespace ZonderqOS
                         client.Connect(server);
                         client.SendQuery(trimmed);
                         RecordTx(60 + trimmed.Length, true);
-                        CosmosAddress answer = client.Receive(clampedTimeout);
+                        CosmosAddress answer = client.Receive(wait);
                         if (answer != null && answer.IsIpv4 && !answer.IsZero)
                         {
                             sw.Stop();
@@ -1733,14 +1747,18 @@ namespace ZonderqOS
             }
 
             var sw = System.Diagnostics.Stopwatch.StartNew();
+            // Bounded like every other caller: an unbounded value would overflow
+            // the socket timeouts below. Note Receive/SendTimeout do not bound
+            // Connect itself on Cosmos; that stays a synchronous connect.
+            int clampedTimeout = Math.Max(250, Math.Min(timeoutMs, 30000));
             System.Net.Sockets.TcpClient tcp = null;
             try
             {
                 tcp = new System.Net.Sockets.TcpClient();
                 if (tcp.Client != null)
                 {
-                    tcp.Client.ReceiveTimeout = Math.Max(1000, timeoutMs);
-                    tcp.Client.SendTimeout = Math.Max(1000, timeoutMs);
+                    tcp.Client.ReceiveTimeout = clampedTimeout;
+                    tcp.Client.SendTimeout = clampedTimeout;
                 }
                 tcp.Connect(remoteIp, port);
                 sw.Stop();

@@ -167,13 +167,16 @@ namespace ZonderqOS.SystemCore.Networking
 
             string partPath = destinationPath + ".part";
             TryDeleteFile(partPath);
+            // MaxBytes <= 0 means "use the default cap" here, never unlimited:
+            // a hostile or broken server must not fill the disk without bound.
+            long maxAllowed = opts.MaxBytes > 0 ? opts.MaxBytes : 64L * 1024L * 1024L;
 
             HttpDownloadResult result;
             try
             {
                 using (var fs = new FileStream(partPath, FileMode.Create, FileAccess.Write))
                 {
-                    result = ExecuteGet(url, opts, opts.MaxBytes, fs, onProgress);
+                    result = ExecuteGet(url, opts, maxAllowed, fs, onProgress);
                     fs.Flush();
                 }
 
@@ -425,18 +428,32 @@ namespace ZonderqOS.SystemCore.Networking
                 {
                     conn = new HttpConnection { Key = key, Counted = reserved, Generation = reserved ? HttpConnectionPool.CurrentGeneration : 0 };
 
-                    string ipText = ResolveHost(target.Host, opts.DnsResolver, out string dnsError);
-                    if (string.IsNullOrEmpty(ipText))
+                    List<IPAddress> remoteIps = ResolveHosts(target.Host, opts.DnsResolver, out string dnsError);
+                    if (remoteIps == null || remoteIps.Count == 0)
                         return new HttpDownloadResult { Success = false, Error = dnsError };
 
-                    if (!IPAddress.TryParse(ipText, out IPAddress remoteIp))
-                        return new HttpDownloadResult { Success = false, Error = "Invalid resolved IP address: " + ipText };
-
                     if (tm != null) tm.DnsMs += Lap(ref t0);
-                    if (opts.Cancellation != null && opts.Cancellation.IsCancelled)
-                        return new HttpDownloadResult { Success = false, Error = HttpCancellation.CancelledError };
+                    opts.Cancellation?.ThrowIfCancelled();
 
-                    conn.Tcp = ConnectWithRetry(remoteIp, target.Port, timeoutMs);
+                    // Try every resolved address: with several A records the first one
+                    // may be dead while a later one works. A single address keeps the
+                    // historical two-attempt retry (transient SYN loss on weak links).
+                    Exception connectError = null;
+                    for (int a = 0; a < remoteIps.Count; a++)
+                    {
+                        try
+                        {
+                            conn.Tcp = ConnectWithRetry(remoteIps[a], target.Port, timeoutMs,
+                                remoteIps.Count > 1 ? 1 : 2, opts.Cancellation);
+                            connectError = null;
+                            break;
+                        }
+                        catch (HttpCancelledException) { throw; }
+                        catch (Exception ex) { connectError = ex; }
+                        opts.Cancellation?.ThrowIfCancelled();
+                    }
+                    if (conn.Tcp == null)
+                        throw connectError ?? new SocketException();
                     HttpConnectionPool.CountConnect();
                     if (tm != null) tm.Connects++;
                     conn.Net = conn.Tcp.GetStream();
@@ -476,7 +493,7 @@ namespace ZonderqOS.SystemCore.Networking
                 ioStream.Write(requestBytes, 0, requestBytes.Length);
                 ioStream.Flush();
 
-                reader = new BufferedHttpReader(ioStream, RentReaderBuffer());
+                reader = new BufferedHttpReader(ioStream, RentReaderBuffer(), opts.Cancellation);
                 if (!TryReadResponseHeaders(reader, out int statusCode, out Dictionary<string, string> headers,
                         out List<string> setCookies, out bool http11, out string hdrErr))
                 {
@@ -694,11 +711,12 @@ namespace ZonderqOS.SystemCore.Networking
             return ms >= timeoutMs * 8L / 10;
         }
 
-        private static TcpClient ConnectWithRetry(IPAddress remoteIp, int port, int timeoutMs)
+        private static TcpClient ConnectWithRetry(IPAddress remoteIp, int port, int timeoutMs, int attempts, HttpCancellation cancel)
         {
             Exception lastError = null;
-            for (int attempt = 0; attempt < 2; attempt++)
+            for (int attempt = 0; attempt < attempts; attempt++)
             {
+                cancel?.ThrowIfCancelled();
                 var candidate = new TcpClient();
                 try
                 {
@@ -715,8 +733,11 @@ namespace ZonderqOS.SystemCore.Networking
                     lastError = ex;
                     // Deterministic cleanup of failed SYN_SENT socket in Cosmos SocketPlug.s_tcpStateMachines.
                     SafeCloseTcpClient(candidate);
-                    if (attempt == 0)
+                    if (attempt + 1 < attempts)
+                    {
+                        cancel?.ThrowIfCancelled();
                         Thread.Sleep(150);
+                    }
                 }
             }
             throw lastError ?? new SocketException();
@@ -724,19 +745,26 @@ namespace ZonderqOS.SystemCore.Networking
 
         private static void SafeCloseTcpClient(TcpClient client) => HttpConnectionPool.SafeCloseTcpClient(client);
 
-        private static string ResolveHost(string host, Func<string, string> customResolver, out string error)
+        /// <summary>All IPv4 addresses for a host, in resolver order (at most 4). Empty list: <paramref name="error"/> says why.</summary>
+        private static List<IPAddress> ResolveHosts(string host, Func<string, string> customResolver, out string error)
         {
             error = string.Empty;
+            var result = new List<IPAddress>(2);
             if (OtaUrlParser.IsIPv4Literal(host))
-                return host;
+            {
+                if (IPAddress.TryParse(host, out IPAddress literal))
+                    result.Add(literal);
+                return result;
+            }
 
             if (customResolver != null)
             {
                 string resolved = customResolver(host);
-                if (!string.IsNullOrEmpty(resolved))
-                    return resolved;
-                error = "DNS resolution failed for '" + host + "'.";
-                return null;
+                if (!string.IsNullOrEmpty(resolved) && IPAddress.TryParse(resolved, out IPAddress customIp))
+                    result.Add(customIp);
+                else
+                    error = "DNS resolution failed for '" + host + "'.";
+                return result;
             }
 
             try
@@ -744,17 +772,18 @@ namespace ZonderqOS.SystemCore.Networking
                 IPAddress[] addrs = Dns.GetHostAddresses(host);
                 if (addrs != null)
                 {
-                    for (int i = 0; i < addrs.Length; i++)
+                    for (int i = 0; i < addrs.Length && result.Count < 4; i++)
                     {
                         if (addrs[i] != null && addrs[i].AddressFamily == AddressFamily.InterNetwork)
-                            return addrs[i].ToString();
+                            result.Add(addrs[i]);
                     }
                 }
             }
             catch { }
 
-            error = "DNS resolution failed for '" + host + "'.";
-            return null;
+            if (result.Count == 0)
+                error = "DNS resolution failed for '" + host + "'.";
+            return result;
         }
 
         /// <summary>Maximum Set-Cookie headers kept from one response (the rest are dropped).</summary>
@@ -800,14 +829,14 @@ namespace ZonderqOS.SystemCore.Networking
             while (true)
             {
                 string line = reader.ReadLineAscii(MaxHeaderBytes, ref bytesRead);
-                if (line == null)
-                {
-                    error = "Unexpected EOF while reading HTTP headers.";
-                    return false;
-                }
                 if (bytesRead > MaxHeaderBytes)
                 {
                     error = "HTTP response headers exceed 32 KiB limit.";
+                    return false;
+                }
+                if (line == null)
+                {
+                    error = "Unexpected EOF while reading HTTP headers.";
                     return false;
                 }
                 if (line.Length == 0)
@@ -955,14 +984,16 @@ namespace ZonderqOS.SystemCore.Networking
         private sealed class BufferedHttpReader
         {
             private readonly Stream stream;
+            private readonly HttpCancellation cancel;
             private byte[] buffer;
             private int pos;
             private int len;
 
-            public BufferedHttpReader(Stream stream, byte[] rentedBuffer)
+            public BufferedHttpReader(Stream stream, byte[] rentedBuffer, HttpCancellation cancel)
             {
                 this.stream = stream;
                 this.buffer = rentedBuffer ?? new byte[ReaderBufferSize];
+                this.cancel = cancel;
             }
 
             /// <summary>Bytes taken from the stream so far (0: the peer sent nothing yet).</summary>
@@ -988,6 +1019,10 @@ namespace ZonderqOS.SystemCore.Networking
                     pos += copy;
                     return copy;
                 }
+                // Checked before every refill, so a cancel lands during the headers
+                // and chunk-size lines too, not only at progress callbacks. A read
+                // already blocked on the socket still ends at its socket timeout.
+                cancel?.ThrowIfCancelled();
                 int n = stream.Read(dst, offset, count);
                 if (n > 0) StreamBytes += n;
                 return n;
@@ -1004,7 +1039,7 @@ namespace ZonderqOS.SystemCore.Networking
 
                     totalBytes++;
                     if (totalBytes > maxTotalBytes)
-                        return sb.ToString();
+                        return null; // oversized line: an error for every caller, never a truncated line that still parses
 
                     if (b == '\n')
                     {
@@ -1021,6 +1056,7 @@ namespace ZonderqOS.SystemCore.Networking
             {
                 if (pos >= len)
                 {
+                    cancel?.ThrowIfCancelled();
                     pos = 0;
                     len = stream.Read(buffer, 0, buffer.Length);
                     if (len <= 0)

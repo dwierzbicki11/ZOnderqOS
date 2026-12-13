@@ -248,6 +248,22 @@ internal static class Program
                 case "/hugeheader":
                     Send(s, "HTTP/1.1 200 OK\r\nX-Big: " + new string('y', 40000) + "\r\nContent-Length: 1\r\n\r\nz", null);
                     return false;
+                case "/trickleheaders":
+                    // One header byte every 50 ms for ~10 s: a cancel must land while
+                    // the headers are still arriving, not after they complete.
+                    Send(s, "HTTP/1.1 200 OK\r\nX-Trickle: ", null);
+                    for (int i = 0; i < 200; i++) { s.WriteByte((byte)'x'); s.Flush(); Thread.Sleep(50); }
+                    Send(s, "\r\nContent-Length: 1\r\n\r\nz", null);
+                    return false;
+                case "/longchunkext":
+                    // A valid chunk whose extension alone blows the line budget: the
+                    // line must be rejected, not truncated into a parseable one.
+                    Send(s, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n", null);
+                    Send(s, "", Encoding.ASCII.GetBytes("5;" + new string('x', 5000) + "\r\nhello\r\n0\r\n\r\n"));
+                    return false;
+                case "/hugecl":
+                    Send(s, "HTTP/1.1 200 OK\r\nContent-Length: 70000000\r\n\r\n", Pattern(10));
+                    return false;
                 default:
                     Send(s, "HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n", Pattern(1000));
                     return true;
@@ -309,6 +325,7 @@ internal static class Program
         TestStaleAndRetry();
         TestFailuresCloseConnection();
         TestTimeoutAndCancel();
+        TestCancelDuringHeadersAndStrictLines();
         TestConcurrency();
         TestLimits();
         if (idleWait) TestIdleExpiry();
@@ -590,6 +607,47 @@ internal static class Program
             Check(r.Error == HttpCancellation.CancelledError, "pre-cancelled request");
             Check(srv.Requests == 1, "pre-cancelled request sent nothing", "" + srv.Requests);
         }
+    }
+
+    private static void TestCancelDuringHeadersAndStrictLines()
+    {
+        Section("cancellation during headers, oversized lines, download-to-file cap");
+        HttpConnectionPool.CloseAll();
+        using (var srv = new Srv())
+        {
+            var cancel = new HttpCancellation();
+            var o = Opts(true, 10000);
+            o.Cancellation = cancel;
+            var t = new Thread(() => { Thread.Sleep(600); cancel.Cancel(); });
+            t.Start();
+            var sw = Stopwatch.StartNew();
+            var r = Get(srv.Url("/trickleheaders"), o, out _);
+            sw.Stop();
+            t.Join();
+            Check(!r.Success && r.Error == HttpCancellation.CancelledError, "cancel during headers reports Cancelled", r.Error);
+            Check(sw.ElapsedMilliseconds < 2500, "cancel during headers is prompt, not after the headers", sw.ElapsedMilliseconds + " ms");
+            Check(HttpConnectionPool.OpenConnections == 0, "cancelled during headers closes the connection");
+        }
+        HttpConnectionPool.CloseAll();
+        using (var srv = new Srv())
+        {
+            var r = Get(srv.Url("/longchunkext"), Opts(true), out _);
+            Check(!r.Success, "oversized chunk-size line is rejected, not truncated and accepted", r.Error);
+        }
+        HttpConnectionPool.CloseAll();
+        using (var srv = new Srv())
+        {
+            // MaxBytes = 0 must not mean unlimited for DownloadToFile: the default
+            // 64 MiB cap applies, so a 70 MB declared body is refused up front.
+            var o = Opts(false);
+            o.MaxBytes = 0;
+            string dest = Path.Combine(Path.GetTempPath(), "zonderq-smoke-hugecl.bin");
+            var r = HttpStreamClient.DownloadToFile(srv.Url("/hugecl"), dest, null, o);
+            Check(!r.Success && r.Error != null && r.Error.IndexOf("exceeds maximum allowed size") >= 0,
+                "DownloadToFile with MaxBytes=0 still caps the body", r.Error);
+            Check(!File.Exists(dest), "rejected download-to-file leaves no file");
+        }
+        HttpConnectionPool.CloseAll();
     }
 
     private static void TestConcurrency()

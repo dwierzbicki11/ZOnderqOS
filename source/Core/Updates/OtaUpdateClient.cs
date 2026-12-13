@@ -533,7 +533,10 @@ namespace ZonderqOS.SystemCore.Updates
                 AllowInsecureHttp = src.AllowInsecureHttp,
                 DnsResolver = src.DnsResolver,
                 ExtraTrustedRoot = src.ExtraTrustedRoot,
-                UserAgent = src.UserAgent
+                UserAgent = src.UserAgent,
+                // A cancel set by the caller (UI stop) must reach every OTA download;
+                // dropping it here made updates uncancellable.
+                Cancellation = src.Cancellation
             };
         }
 
