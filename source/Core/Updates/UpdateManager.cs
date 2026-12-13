@@ -2326,5 +2326,52 @@ namespace ZonderqOS.SystemCore.Updates
                 }
             }
         }
+
+        /// <summary>
+        /// Downloads a ZonderqOS .iso over HTTP/HTTPS (or discovers the newest .iso release
+        /// on GitHub when isoUrl is null/empty) and installs its kernel into the inactive A/B slot.
+        /// </summary>
+        public static bool DownloadAndInstallIsoFromUrl(string isoUrl, Action<int, string> progress, out string error)
+        {
+            Initialize();
+            BootSlotManager.Initialize();
+            error = string.Empty;
+
+            if (!OtaUpdateClient.TryEnsureNetworkConnected())
+            {
+                error = "Network is not connected. Run 'dhcp' or configure network first.";
+                return false;
+            }
+
+            var opts = OtaUpdateClient.CreateDefaultOptions(128L * 1024L * 1024L);
+            if (string.IsNullOrEmpty(isoUrl))
+            {
+                progress?.Invoke(2, "Checking GitHub Releases for latest ISO...");
+                if (!OtaUpdateClient.TryFindNewestGitHubIso(opts, out isoUrl, out error))
+                {
+                    return false;
+                }
+            }
+
+            string downloadedIso = "/updates/ota_update.iso";
+            try
+            {
+                if (!OtaUpdateClient.DownloadIsoToFile(isoUrl, downloadedIso, opts, progress, out error))
+                {
+                    return false;
+                }
+
+                return InstallFromIso(downloadedIso, progress, out error);
+            }
+            finally
+            {
+                try
+                {
+                    if (File.Exists(downloadedIso))
+                        File.Delete(downloadedIso);
+                }
+                catch { }
+            }
+        }
     }
 }

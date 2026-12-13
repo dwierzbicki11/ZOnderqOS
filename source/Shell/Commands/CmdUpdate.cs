@@ -135,21 +135,50 @@ namespace ZonderqOS.Commands
                 if (!RequireRootPrivilege(subcmd, "Root permissions are required to install an ISO update."))
                     return;
 
-                string isoPath = args.Length > 2 ? args[2] : UpdateManager.FindIsoUpdateCandidate();
-                if (string.IsNullOrEmpty(isoPath))
-                {
-                    WriteMessage.WriteError("No ISO path given and no .iso found in /updates, /, or USB drives.", "UPDATE");
-                    CommandIO.WriteLine("Usage: zupdate iso [/path/to/ZonderqOS.iso]");
-                    CommandIO.LastCommandSuccess = false;
-                    return;
-                }
-
+                string arg = args.Length > 2 ? args[2] : string.Empty;
                 string inactiveSlot = BootSlotManager.GetInactiveSlot();
-                CommandIO.WriteLine("Installing update from ISO: " + isoPath + " -> Slot " + inactiveSlot + "...");
-                bool ok = UpdateManager.InstallFromIso(isoPath, (pct, status) =>
+                bool ok;
+                string isoErr;
+
+                if (!string.IsNullOrEmpty(arg) &&
+                    (arg.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ||
+                     arg.StartsWith("http://", StringComparison.OrdinalIgnoreCase)))
                 {
-                    CommandIO.WriteLine(string.Format("  [{0,3}%] {1}", pct, status));
-                }, out string isoErr);
+                    CommandIO.WriteLine("Downloading & installing ISO over network: " + arg + " -> Slot " + inactiveSlot + "...");
+                    ok = UpdateManager.DownloadAndInstallIsoFromUrl(arg, (pct, status) =>
+                    {
+                        CommandIO.WriteLine(string.Format("  [{0,3}%] {1}", pct, status));
+                    }, out isoErr);
+                }
+                else if (string.Equals(arg, "--github", StringComparison.OrdinalIgnoreCase) ||
+                         string.Equals(arg, "--online", StringComparison.OrdinalIgnoreCase))
+                {
+                    CommandIO.WriteLine("Fetching latest GitHub Release ISO over HTTPS -> Slot " + inactiveSlot + "...");
+                    ok = UpdateManager.DownloadAndInstallIsoFromUrl(null, (pct, status) =>
+                    {
+                        CommandIO.WriteLine(string.Format("  [{0,3}%] {1}", pct, status));
+                    }, out isoErr);
+                }
+                else
+                {
+                    string isoPath = !string.IsNullOrEmpty(arg) ? arg : UpdateManager.FindIsoUpdateCandidate();
+                    if (!string.IsNullOrEmpty(isoPath))
+                    {
+                        CommandIO.WriteLine("Installing update from local ISO: " + isoPath + " -> Slot " + inactiveSlot + "...");
+                        ok = UpdateManager.InstallFromIso(isoPath, (pct, status) =>
+                        {
+                            CommandIO.WriteLine(string.Format("  [{0,3}%] {1}", pct, status));
+                        }, out isoErr);
+                    }
+                    else
+                    {
+                        CommandIO.WriteLine("No local .iso found; fetching latest GitHub Release ISO over HTTPS -> Slot " + inactiveSlot + "...");
+                        ok = UpdateManager.DownloadAndInstallIsoFromUrl(null, (pct, status) =>
+                        {
+                            CommandIO.WriteLine(string.Format("  [{0,3}%] {1}", pct, status));
+                        }, out isoErr);
+                    }
+                }
 
                 if (ok)
                 {
@@ -520,7 +549,7 @@ namespace ZonderqOS.Commands
             CommandIO.WriteLine("  zupdate set-url <https://...>  - Set HTTPS OTA release base URL (root)");
             CommandIO.WriteLine("  zupdate verify                 - Verify SHA-256 and package signature");
             CommandIO.WriteLine("  zupdate install                - Install to inactive slot safely");
-            CommandIO.WriteLine("  zupdate iso [path.iso]         - Extract kernel from .iso and install to inactive A/B slot");
+            CommandIO.WriteLine("  zupdate iso [url|path|--github]- Download/extract kernel from .iso and install to A/B slot");
             CommandIO.WriteLine("  zupdate rollback               - Roll back to the previous slot");
             CommandIO.WriteLine("  zupdate history                - Show installed update history");
             CommandIO.WriteLine("  zupdate drives                 - Inspect partitions and update directories");

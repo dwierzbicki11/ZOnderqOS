@@ -59,6 +59,7 @@ namespace ZonderqOS.SystemCore.Updates
         private const long MaxManifestBytes = 1024L * 1024L;
         private const long MaxSignatureBytes = 256L;
         private const long MaxKernelBytes = 64L * 1024L * 1024L;
+        private const long MaxIsoBytes = 128L * 1024L * 1024L;
         private const long MaxPayloadFileBytes = 32L * 1024L * 1024L;
 
         private static Func<bool> isNetworkReadyProvider = () => false;
@@ -393,6 +394,129 @@ namespace ZonderqOS.SystemCore.Updates
                     try { ResetDirectory(stagingDir); } catch { }
                 }
             }
+        }
+
+        public static bool TryFindNewestGitHubIso(HttpDownloadOptions baseOptions, out string isoUrl, out string error)
+        {
+            isoUrl = string.Empty;
+            error = string.Empty;
+            HttpDownloadOptions opts = CloneOptions(baseOptions, MaxReleaseListBytes);
+            HttpDownloadResult dl = HttpStreamClient.DownloadBytes(GitHubReleasesApiUrl, opts, out byte[] body);
+            if (!dl.Success || body == null || body.Length == 0)
+            {
+                error = "GitHub releases lookup failed: " + dl.Error;
+                return false;
+            }
+
+            string found = FindIsoUrl(Encoding.UTF8.GetString(body));
+            if (string.IsNullOrEmpty(found))
+            {
+                error = "No GitHub release carries an .iso asset.";
+                return false;
+            }
+
+            isoUrl = found;
+            return true;
+        }
+
+        public static string FindIsoUrl(string json)
+        {
+            if (string.IsNullOrEmpty(json))
+                return string.Empty;
+
+            const string key = "\"browser_download_url\"";
+            string fallback = string.Empty;
+            int idx = 0;
+            while (true)
+            {
+                int k = json.IndexOf(key, idx, StringComparison.Ordinal);
+                if (k < 0)
+                    break;
+                int colon = json.IndexOf(':', k + key.Length);
+                if (colon < 0)
+                    break;
+                int q1 = json.IndexOf('"', colon + 1);
+                if (q1 < 0)
+                    break;
+                int q2 = json.IndexOf('"', q1 + 1);
+                if (q2 < 0)
+                    break;
+                string url = json.Substring(q1 + 1, q2 - q1 - 1);
+                if (url.StartsWith(GitHubDownloadPrefix, StringComparison.Ordinal) &&
+                    url.EndsWith(".iso", StringComparison.OrdinalIgnoreCase))
+                {
+#if ARCH_ARM64
+                    if (url.IndexOf("arm64", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                        url.IndexOf("rpi4", StringComparison.OrdinalIgnoreCase) >= 0)
+                        return url;
+#else
+                    if (url.IndexOf("arm64", StringComparison.OrdinalIgnoreCase) < 0 &&
+                        url.IndexOf("rpi4", StringComparison.OrdinalIgnoreCase) < 0)
+                        return url;
+#endif
+                    if (string.IsNullOrEmpty(fallback))
+                        fallback = url;
+                }
+                idx = q2 + 1;
+            }
+            return fallback;
+        }
+
+        public static bool DownloadIsoToFile(
+            string isoUrl,
+            string destPath,
+            HttpDownloadOptions baseOptions,
+            Action<int, string> progress,
+            out string error)
+        {
+            error = string.Empty;
+            if (string.IsNullOrEmpty(isoUrl))
+            {
+                error = "ISO URL is empty.";
+                return false;
+            }
+
+            string dir = Path.GetDirectoryName(destPath);
+            if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
+            {
+                Directory.CreateDirectory(dir);
+            }
+            if (File.Exists(destPath))
+            {
+                File.Delete(destPath);
+            }
+
+            HttpDownloadOptions opts = CloneOptions(baseOptions, MaxIsoBytes);
+            if (isoUrl.StartsWith("http://", StringComparison.OrdinalIgnoreCase))
+            {
+                opts.AllowInsecureHttp = true;
+            }
+
+            progress?.Invoke(5, "Downloading ISO over network...");
+            int lastPct = 5;
+            HttpDownloadResult res = HttpStreamClient.DownloadToFile(
+                isoUrl, destPath, null, opts,
+                (received, total) =>
+                {
+                    if (total > 0)
+                    {
+                        int pct = 5 + (int)((received * 50L) / total);
+                        if (pct > lastPct && pct <= 55)
+                        {
+                            lastPct = pct;
+                            progress?.Invoke(pct, "Downloading ISO... " + (received / 1024) + " / " + (total / 1024) + " KiB");
+                        }
+                    }
+                });
+
+            if (!res.Success)
+            {
+                try { if (File.Exists(destPath)) File.Delete(destPath); } catch { }
+                error = "ISO download failed: " + res.Error;
+                return false;
+            }
+
+            return true;
         }
 
         private static HttpDownloadOptions CloneOptions(HttpDownloadOptions src, long maxBytes)
