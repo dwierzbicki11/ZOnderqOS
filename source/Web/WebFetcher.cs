@@ -61,10 +61,12 @@ namespace ZonderqOS.Web
             return options;
         }
 
-        public static WebPage Load(WebUrl url, string postBody = null, HttpCancellation cancel = null)
+        public static WebPage Load(WebUrl url, string postBody = null, HttpCancellation cancel = null, bool containsPassword = false)
         {
             if (url == null)
                 return WebPage.Error(null, "Invalid address", "The address could not be understood.");
+            if (containsPassword && !url.IsHttps)
+                return WebPage.Error(url, "Password submission blocked", "Password form submissions require HTTPS.");
             if (url.IsAbout)
                 return WebPage.About(url);
 
@@ -73,6 +75,7 @@ namespace ZonderqOS.Web
             HttpDownloadOptions options = NewOptions(RequestKind.Page, url, MaxPageBytes, cancel);
             options.Timings = timings;
             options.PostBody = postBody;
+            options.AllowInsecureHttp = !containsPassword;
 
             HttpDownloadResult result;
             byte[] data;

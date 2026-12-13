@@ -173,7 +173,9 @@ def main():
             proc.kill()
 
     log = serial.read_text(errors="ignore")
-    shutil.copyfile(serial, out / "serial.log")
+    serial_output = out / "serial.log"
+    if serial.resolve() != serial_output.resolve():
+        shutil.copyfile(serial, serial_output)
     report = {"screenshots": [str(s) for s in shots],
               "ip_configured": "Configured IP 10.0.2.15" in log,
               "kernel_exceptions": log.count("Unhandled exception")}

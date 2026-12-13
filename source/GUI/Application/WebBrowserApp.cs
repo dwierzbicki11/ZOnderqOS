@@ -323,7 +323,7 @@ namespace ZonderqOS.GUI.Apps
                     WebPage result;
                     try
                     {
-                        result = WebFetcher.Load(url, postBody, cancel);
+                        result = WebFetcher.Load(url, postBody, cancel, postHadPassword);
                         if (result == null || cancel.IsCancelled)
                             return; // superseded: drop it without laying it out
                         // Lay the page out here too, so a big page does not freeze
@@ -822,6 +822,16 @@ namespace ZonderqOS.GUI.Apps
             if (sub == null)
             {
                 statusText = "This form cannot be sent";
+                return;
+            }
+            if (!string.IsNullOrEmpty(sub.Error))
+            {
+                statusText = sub.Error;
+                return;
+            }
+            if (sub.HasPassword && !sub.Url.IsHttps)
+            {
+                statusText = "Password form submissions require HTTPS.";
                 return;
             }
             Navigate(sub.Url, true, 0, sub.PostBody, sub.HasPassword);
