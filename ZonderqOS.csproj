@@ -47,6 +47,7 @@
 
     <!-- Define ZONDERQ_NETWORK_DISABLED only when explicitly opted out at build time. -->
     <DefineConstants Condition="'$(CosmosEnableNetwork)' != 'true'">$(DefineConstants);ZONDERQ_NETWORK_DISABLED</DefineConstants>
+    <DefineConstants Condition="'$(ZonderqSmpTelemetry)' == 'true'">$(DefineConstants);ZONDERQ_SMP_TELEMETRY</DefineConstants>
 
     <!-- An obsolete experimental shim existed locally in some checkouts. Put it
          in DefaultItemExcludes as well as Compile Remove so it cannot re-enter

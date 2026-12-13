@@ -345,6 +345,7 @@ dotnet publish "$STAGE/ZonderqOS.csproj" \
   -p:ZonderqReadOnlyHardwareProbe="$read_only" \
   -p:ZonderqInputDiagnosticBoot="$diagnostic" \
   -p:ZonderqRamRoot=false \
+  -p:ZonderqSmpTelemetry="$SMP3100" \
   -p:ZonderqGuiTestNativeFramebuffer="$GUI_TEST_NATIVE" \
   -o "$output" --no-restore
 

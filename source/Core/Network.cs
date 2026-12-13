@@ -281,7 +281,7 @@ namespace ZonderqOS
 
             try
             {
-                var thread = new Thread(() =>
+                ZonderqOS.SystemCore.SmpWorkerPool.TryEnqueue(() =>
                 {
                     try
                     {
@@ -293,9 +293,6 @@ namespace ZonderqOS
                         try { SystemLogger.LogBuffered(SystemLogLevel.Warning, "NET", lastStatusMessage); } catch { }
                     }
                 });
-                thread.IsBackground = true;
-                thread.Name = "net-autoconfig";
-                thread.Start();
             }
             catch (Exception ex)
             {
@@ -336,7 +333,7 @@ namespace ZonderqOS
 
             try
             {
-                var thread = new Thread(() =>
+                ZonderqOS.SystemCore.SmpWorkerPool.TryEnqueue(() =>
                 {
                     try
                     {
@@ -376,9 +373,6 @@ namespace ZonderqOS
                         Interlocked.Exchange(ref hotplugDhcpInFlight, 0);
                     }
                 });
-                thread.IsBackground = true;
-                thread.Name = "net-hotplug-dhcp";
-                thread.Start();
             }
             catch
             {
@@ -532,7 +526,7 @@ namespace ZonderqOS
 
             try
             {
-                var thread = new Thread(() =>
+                ZonderqOS.SystemCore.SmpWorkerPool.TryEnqueue(() =>
                 {
                     try
                     {
@@ -548,9 +542,6 @@ namespace ZonderqOS
                         Interlocked.Exchange(ref autoReconnectInFlight, 0);
                     }
                 });
-                thread.IsBackground = true;
-                thread.Name = "net-link-reconnect";
-                thread.Start();
             }
             catch
             {

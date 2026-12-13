@@ -491,7 +491,7 @@ namespace ZonderqOS.GUI.Apps
             }
             try
             {
-                var thread = new Thread(() =>
+                ZonderqOS.SystemCore.SmpWorkerPool.TryEnqueue(() =>
                 {
                     try
                     {
@@ -514,9 +514,6 @@ namespace ZonderqOS.GUI.Apps
                         Interlocked.Exchange(ref asyncJobInFlight, 0);
                     }
                 });
-                thread.IsBackground = true;
-                thread.Name = "net-mgr-op";
-                thread.Start();
             }
             catch (Exception ex)
             {

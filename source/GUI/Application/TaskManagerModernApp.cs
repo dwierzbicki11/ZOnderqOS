@@ -190,6 +190,8 @@ namespace ZonderqOS.GUI.Apps
 
         private long lastCpuTimestamp;
         private ulong lastBusyCpuNs;
+        private long[] prevTickBusy = new long[256];
+        private long[] prevTickIdle = new long[256];
         private readonly long managerOpenedAt;
 
         private long clockSecond = -1;
@@ -1120,7 +1122,7 @@ namespace ZonderqOS.GUI.Apps
                 schedulerTickNs = 0;
             }
 
-            onlineCpuCount = cpuCount;
+            onlineCpuCount = SmpTelemetry.IsAvailable ? (uint)SmpTelemetry.ActiveCpuCount : cpuCount;
             bool needThreadSlots = activePage == PagePerformance &&
                 (performanceResource == PerfSystem ||
                  (performanceResource == PerfCpu && cpuGraphMode == CpuGraphLogical));
@@ -1202,20 +1204,47 @@ namespace ZonderqOS.GUI.Apps
             }
             else
             {
-                ulong capacity = elapsedNs * Math.Max(1UL, (ulong)cpuCount);
-                ulong busyDelta = busyTotal >= lastBusyCpuNs ? busyTotal - lastBusyCpuNs : 0;
-                cpuUsagePercent = capacity == 0 ? 0 : (int)Math.Min(100UL, busyDelta * 100UL / capacity);
-                RecordHistory(cpuHistory, ref cpuHistoryCount, ref cpuHistoryWrite, cpuUsagePercent);
-
-                if (needThreadSlots)
+                if (SmpTelemetry.IsAvailable)
                 {
-                    for (int cpu = 0; cpu < logicalCapacity; cpu++)
+                    int activeN = Math.Min(logicalCapacity, Math.Max(1, (int)onlineCpuCount));
+                    int sum = 0;
+                    for (int cpu = 0; cpu < activeN; cpu++)
                     {
-                        int usage = (uint)cpu < cpuCount && elapsedNs > 0
-                            ? (int)Math.Min(100UL, logicalBusyDelta[cpu] * 100UL / elapsedNs)
-                            : 0;
-                        logicalUsage[cpu] = usage;
-                        RecordHistory(logicalHistory[cpu], ref logicalHistoryCount[cpu], ref logicalHistoryWrite[cpu], usage);
+                        long b = SmpTelemetry.GetCpuBusyTicks((uint)cpu);
+                        long idl = SmpTelemetry.GetCpuIdleTicks((uint)cpu);
+                        long db = b >= prevTickBusy[cpu] ? b - prevTickBusy[cpu] : 0;
+                        long di = idl >= prevTickIdle[cpu] ? idl - prevTickIdle[cpu] : 0;
+                        prevTickBusy[cpu] = b;
+                        prevTickIdle[cpu] = idl;
+                        long tot = db + di;
+                        int pct = tot > 0 ? (int)Math.Min(100L, (db * 100L) / tot) : 0;
+                        sum += pct;
+                        if (needThreadSlots)
+                        {
+                            logicalUsage[cpu] = pct;
+                            RecordHistory(logicalHistory[cpu], ref logicalHistoryCount[cpu], ref logicalHistoryWrite[cpu], pct);
+                        }
+                    }
+                    cpuUsagePercent = sum / activeN;
+                    RecordHistory(cpuHistory, ref cpuHistoryCount, ref cpuHistoryWrite, cpuUsagePercent);
+                }
+                else
+                {
+                    ulong capacity = elapsedNs * Math.Max(1UL, (ulong)cpuCount);
+                    ulong busyDelta = busyTotal >= lastBusyCpuNs ? busyTotal - lastBusyCpuNs : 0;
+                    cpuUsagePercent = capacity == 0 ? 0 : (int)Math.Min(100UL, busyDelta * 100UL / capacity);
+                    RecordHistory(cpuHistory, ref cpuHistoryCount, ref cpuHistoryWrite, cpuUsagePercent);
+
+                    if (needThreadSlots)
+                    {
+                        for (int cpu = 0; cpu < logicalCapacity; cpu++)
+                        {
+                            int usage = (uint)cpu < cpuCount && elapsedNs > 0
+                                ? (int)Math.Min(100UL, logicalBusyDelta[cpu] * 100UL / elapsedNs)
+                                : 0;
+                            logicalUsage[cpu] = usage;
+                            RecordHistory(logicalHistory[cpu], ref logicalHistoryCount[cpu], ref logicalHistoryWrite[cpu], usage);
+                        }
                     }
                 }
             }
@@ -2019,8 +2048,11 @@ namespace ZonderqOS.GUI.Apps
                 "GUI APPS", (ulong)app.GuiAppCount, "", "Active windows", SystemTheme.ChartCpu);
             UiComponents.DrawMetricCardNum(canvas, x + cardW + gap, Y + SummaryTop, cardW, SummaryHeight,
                 "THREADS", (ulong)Math.Max(0, app.SchedulerThreadCount), "", app.SchedulerSuffixText, SystemTheme.ChartStorage);
+            string smpBadge = app.OnlineCpuCount > 1
+                ? (app.CpuInfo.SmtSupported ? "SMP+SMT active" : "SMP active")
+                : "Single-core active";
             UiComponents.DrawMetricCardNum(canvas, x + (cardW + gap) * 2, Y + SummaryTop, cardW, SummaryHeight,
-                "CPU LOAD", (ulong)app.CpuUsagePercent, "%", "Single-core active", SystemTheme.Accent, app.CpuUsagePercent);
+                "CPU LOAD", (ulong)app.CpuUsagePercent, "%", smpBadge, SystemTheme.Accent, app.CpuUsagePercent);
             UiComponents.DrawMetricCard(canvas, x + (cardW + gap) * 3, Y + SummaryTop, cardW, SummaryHeight,
                 "HEAP MEMORY", app.MemoryUsageText, app.PressureSuffixText, SystemTheme.ChartMemory);
             RenderTable(canvas, x, width);
@@ -2367,7 +2399,10 @@ namespace ZonderqOS.GUI.Apps
             UiComponents.DrawDashboardCard(canvas, x, cardsY, cardW, cardsH, "PROCESSOR TOPOLOGY (DETECTED vs ONLINE)", SystemTheme.ChartCpu);
             DrawKeyInCard(canvas, x + 12, cardsY + 34, cardW - 24, "Detected Cores", (ulong)Math.Max(1, app.CpuInfo.PhysicalCores), " phys");
             DrawKeyInCard(canvas, x + 12, cardsY + 54, cardW - 24, "Logical CPUs", (ulong)Math.Max(1, app.CpuInfo.LogicalProcessors), " log");
-            DrawKeyInCard(canvas, x + 12, cardsY + 74, cardW - 24, "Active Online", app.OnlineCpuCount, " (No SMP)");
+            string onlineSuffix = app.OnlineCpuCount > 1
+                ? (app.CpuInfo.SmtSupported ? " (SMP+SMT)" : " (SMP)")
+                : " (Single-core)";
+            DrawKeyInCard(canvas, x + 12, cardsY + 74, cardW - 24, "Active Online", app.OnlineCpuCount, onlineSuffix);
             DrawKeyTextInCard(canvas, x + 12, cardsY + 94, cardW - 24, "Base / Max", app.BaseMaxSpeedText);
             if (cardsH >= 134)
                 DrawKeyTextInCard(canvas, x + 12, cardsY + 114, cardW - 24, "Platform", "x86_64 Cosmos Native");

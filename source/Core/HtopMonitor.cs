@@ -6,7 +6,15 @@ using Cosmos.Kernel.System.Diagnostics;
 
 namespace ZonderqOS.SystemCore
 {
-#if ZONDERQ_COSMOS_INPUT_API
+#if ZONDERQ_SMP_TELEMETRY
+    internal static class SchedulerTelemetry
+    {
+        internal static bool HasCpuAccounting => SmpTelemetry.IsAvailable;
+        internal static long CpuBusyTicks(uint cpuId) => SmpTelemetry.GetCpuBusyTicks(cpuId);
+        internal static uint CurrentThreadId() => SmpTelemetry.CurrentThreadId;
+        internal static void EnableCurrentManagedPreemption() { }
+    }
+#elif ZONDERQ_COSMOS_INPUT_API
     // Upstream 3.0.94's stock scheduler has real global BusyCpuTimeNs but
     // does not expose Stage-23 per-logical-CPU accounting or the private
     // RhScheduler* exports. Do not invent per-core load measurements.

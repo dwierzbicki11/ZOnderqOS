@@ -72,6 +72,7 @@ namespace ZonderqOS
                 SystemLogger.Initialize();
                 BootSplash.Advance(60, "LOADING SYSTEM SERVICES");
                 BootSessionHealth.Initialize();
+                SmpWorkerPool.Initialize();
                 SystemGuardian.Initialize();
                 SystemSettings.Load();
                 Network.Initialize();
@@ -245,8 +246,23 @@ namespace ZonderqOS
 #if ZONDERQ_READONLY_HARDWARE_PROBE
         // Completely isolated read-only diagnostic shell: no filesystem,
         // authentication database, startup services or writes to host disks.
+        private static bool s_smpBenchRanInProbe;
         private static void RunReadOnlyInputConsole()
         {
+#if ZONDERQ_SMP_TELEMETRY
+            if (!s_smpBenchRanInProbe)
+            {
+                s_smpBenchRanInProbe = true;
+                try
+                {
+                    SmpBenchmarkSuite.Run(toConsole: false);
+                }
+                catch (Exception ex)
+                {
+                    global::ZonderqOS.Platform.X64.SerialMemoryTelemetry.WriteAscii("[SMP-BENCH] ERROR=" + ex.Message + "\n");
+                }
+            }
+#endif
             Console.Write("input-diag> ");
             string command = Console.ReadLine();
             if (command == null)

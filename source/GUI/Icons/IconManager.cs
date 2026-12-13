@@ -64,8 +64,8 @@ namespace ZonderqOS.GUI.Icons
             {
             }
 
-            for (int i = 0; i < CorePreloadIcons.Length; i++)
-                EnsureSource(CorePreloadIcons[i]);
+            ZonderqOS.SystemCore.SmpWorkerPool.ParallelFor(CorePreloadIcons.Length, i =>
+                EnsureSource(CorePreloadIcons[i]));
         }
 
         /// <summary>

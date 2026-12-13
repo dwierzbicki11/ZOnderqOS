@@ -365,6 +365,42 @@ internal static unsafe class SmpNative
     {
         return SchedulerManager.GetCpuContextSwitchCount(cpuId);
     }
+
+    [UnmanagedCallersOnly(EntryPoint = "RhGetCurrentCpuId")]
+    public static uint GetCurrentCpuId()
+    {
+        return Cosmos.Kernel.Core.CPU.CpuLocal.CurrentCpuId;
+    }
+
+    [UnmanagedCallersOnly(EntryPoint = "RhGetSchedulerCpuCount")]
+    public static uint GetSchedulerCpuCount()
+    {
+        return SchedulerManager.CpuCount;
+    }
+
+    [UnmanagedCallersOnly(EntryPoint = "RhGetManagedApCount")]
+    public static int GetManagedApCount()
+    {
+        return SchedulerManager.ManagedApCount;
+    }
+
+    [UnmanagedCallersOnly(EntryPoint = "RhSetCpuTopology")]
+    public static void SetCpuTopology(uint cpuId, uint coreId, uint smtGroup)
+    {
+        SchedulerManager.SetCpuTopology(cpuId, coreId, smtGroup);
+    }
+
+    [UnmanagedCallersOnly(EntryPoint = "RhSetThreadAffinity")]
+    public static void SetThreadAffinity(uint threadId, ulong mask)
+    {
+        SchedulerManager.SetThreadAffinity(threadId, mask);
+    }
+
+    [UnmanagedCallersOnly(EntryPoint = "RhGetPendingTaskCount")]
+    public static int GetPendingTaskCount(uint cpuId)
+    {
+        return SchedulerManager.GetPendingTaskCount(cpuId);
+    }
 }
 """,
         encoding="utf-8",
@@ -1089,8 +1125,20 @@ def patch_scheduler(root: Path) -> None:
         """    internal SpinLock _lock;
     internal long BusyTicks;
     internal long IdleTicks;
-    internal ulong ContextSwitchCount;""",
+    internal ulong ContextSwitchCount;
+    internal uint PhysicalCoreId;
+    internal uint SmtGroupId;""",
         "PerCpuState telemetry fields",
+    )
+
+    # 1b. SchedulerThread: add internal CpuAffinityMask (default all CPUs)
+    st_path = root / Path("src/Cosmos.Kernel.Core/Scheduler/SchedulerThread.cs")
+    replace_exact(
+        st_path,
+        """    internal AllocContext _allocContext;""",
+        """    internal AllocContext _allocContext;
+    internal ulong CpuAffinityMask = ulong.MaxValue;""",
+        "SchedulerThread CpuAffinityMask",
     )
 
     # 2. SchedulerManager.cs: add s_threadRegistryLock, ManagedApCount, StartManagedAps, ApManagedMain, SelectTargetCpuForNewThread, per-CPU accounting
@@ -1212,22 +1260,10 @@ def patch_scheduler(root: Path) -> None:
             return 0;
         }
 
+        ulong mask = thread != null ? thread.CpuAffinityMask : ulong.MaxValue;
         if (thread != null && (thread.Flags & SchedulerThreadFlags.Pinned) != 0)
         {
             return thread.CpuId < s_cpuCount ? thread.CpuId : 0;
-        }
-
-        // Prefer an idle CPU first so work spreads across cores immediately
-        for (uint i = 0; i < s_cpuCount; i++)
-        {
-            PerCpuState? st = s_cpuStates[i];
-            if (st != null && ReferenceEquals(st.CurrentThread, st.IdleThread))
-            {
-                if (i == 0 || Volatile.Read(ref s_managedApCount) > 0)
-                {
-                    return i;
-                }
-            }
         }
 
         uint onlineCount = 1 + (uint)Volatile.Read(ref s_managedApCount);
@@ -1235,8 +1271,186 @@ def patch_scheduler(root: Path) -> None:
         {
             onlineCount = s_cpuCount;
         }
-        uint picked = Interlocked.Increment(ref s_nextRrCpu) % onlineCount;
-        return picked;
+
+        // Pass 1: Prefer an idle CPU whose physical core has no busy SMT sibling
+        for (uint i = 0; i < onlineCount; i++)
+        {
+            if (i < 64 && (mask & (1UL << (int)i)) == 0)
+            {
+                continue;
+            }
+            PerCpuState? st = s_cpuStates[i];
+            if (st != null && ReferenceEquals(st.CurrentThread, st.IdleThread) && IsPhysicalCoreIdle(st.PhysicalCoreId, onlineCount))
+            {
+                return i;
+            }
+        }
+
+        // Pass 2: Prefer any idle logical CPU
+        for (uint i = 0; i < onlineCount; i++)
+        {
+            if (i < 64 && (mask & (1UL << (int)i)) == 0)
+            {
+                continue;
+            }
+            PerCpuState? st = s_cpuStates[i];
+            if (st != null && ReferenceEquals(st.CurrentThread, st.IdleThread))
+            {
+                return i;
+            }
+        }
+
+        // Pass 3: Round-robin / least-loaded among allowed online CPUs
+        uint start = Interlocked.Increment(ref s_nextRrCpu) % onlineCount;
+        uint bestCpu = start;
+        int bestLoad = int.MaxValue;
+        for (uint offset = 0; offset < onlineCount; offset++)
+        {
+            uint i = (start + offset) % onlineCount;
+            if (i < 64 && (mask & (1UL << (int)i)) == 0)
+            {
+                continue;
+            }
+            int load = s_currentScheduler != null ? s_currentScheduler.GetRunQueueCount(s_cpuStates[i]) : 0;
+            if (!ReferenceEquals(s_cpuStates[i].CurrentThread, s_cpuStates[i].IdleThread))
+            {
+                load++;
+            }
+            if (load < bestLoad)
+            {
+                bestLoad = load;
+                bestCpu = i;
+            }
+        }
+        return bestCpu;
+    }
+
+    private static bool IsPhysicalCoreIdle(uint coreId, uint onlineCount)
+    {
+        if (s_cpuStates == null)
+        {
+            return true;
+        }
+        for (uint i = 0; i < onlineCount; i++)
+        {
+            PerCpuState? st = s_cpuStates[i];
+            if (st != null && st.PhysicalCoreId == coreId && !ReferenceEquals(st.CurrentThread, st.IdleThread))
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    internal static void SetCpuTopology(uint cpuId, uint coreId, uint smtGroup)
+    {
+        if (s_cpuStates == null || cpuId >= (uint)s_cpuStates.Length)
+        {
+            return;
+        }
+        s_cpuStates[cpuId].PhysicalCoreId = coreId;
+        s_cpuStates[cpuId].SmtGroupId = smtGroup;
+    }
+
+    internal static void SetThreadAffinity(uint threadId, ulong mask)
+    {
+        if (s_allThreads == null || mask == 0)
+        {
+            return;
+        }
+        using (s_threadRegistryLock.AcquireIrqSafe())
+        {
+            for (int i = 0; i < s_allThreads.Length; i++)
+            {
+                if (s_allThreads[i] != null && s_allThreads[i]!.Id == threadId)
+                {
+                    s_allThreads[i]!.CpuAffinityMask = mask;
+                    return;
+                }
+            }
+        }
+    }
+
+    internal static int GetPendingTaskCount(uint cpuId)
+    {
+        if (s_cpuStates == null || s_currentScheduler == null || cpuId >= (uint)s_cpuStates.Length)
+        {
+            return 0;
+        }
+        return s_currentScheduler.GetRunQueueCount(s_cpuStates[cpuId]);
+    }
+
+    private static void TryStealWork(uint dstCpu)
+    {
+        if (s_cpuStates == null || s_currentScheduler == null || s_cpuCount <= 1)
+        {
+            return;
+        }
+        uint onlineCount = 1 + (uint)Volatile.Read(ref s_managedApCount);
+        if (onlineCount > s_cpuCount)
+        {
+            onlineCount = s_cpuCount;
+        }
+        if (dstCpu >= onlineCount)
+        {
+            return;
+        }
+
+        uint busiestCpu = dstCpu;
+        int maxQ = 0;
+        for (uint i = 0; i < onlineCount; i++)
+        {
+            if (i == dstCpu)
+            {
+                continue;
+            }
+            int q = s_currentScheduler.GetRunQueueCount(s_cpuStates[i]);
+            if (q > maxQ)
+            {
+                maxQ = q;
+                busiestCpu = i;
+            }
+        }
+
+        if (busiestCpu == dstCpu || maxQ < 1)
+        {
+            return;
+        }
+
+        uint first = dstCpu < busiestCpu ? dstCpu : busiestCpu;
+        uint second = dstCpu < busiestCpu ? busiestCpu : dstCpu;
+        s_cpuStates[first]._lock.Acquire();
+        s_cpuStates[second]._lock.Acquire();
+        try
+        {
+            PerCpuState srcState = s_cpuStates[busiestCpu];
+            PerCpuState dstState = s_cpuStates[dstCpu];
+            int count = s_currentScheduler.GetRunQueueCount(srcState);
+            if (count < 1 || s_currentScheduler.GetRunQueueCount(dstState) > 0)
+            {
+                return;
+            }
+            SchedulerThread? victim = s_currentScheduler.GetRunQueueThread(srcState, count - 1);
+            if (victim == null || (victim.Flags & SchedulerThreadFlags.Pinned) != 0)
+            {
+                return;
+            }
+            if (dstCpu < 64 && (victim.CpuAffinityMask & (1UL << (int)dstCpu)) == 0)
+            {
+                return;
+            }
+            if (victim.State == SchedulerThreadState.Ready || victim.State == SchedulerThreadState.Created)
+            {
+                s_currentScheduler.OnThreadMigrate(victim, srcState, dstState);
+                victim.CpuId = dstCpu;
+                dstState._needReschedule = true;
+            }
+        }
+        finally
+        {
+            s_cpuStates[second]._lock.Release();
+            s_cpuStates[first]._lock.Release();
+        }
     }
 
     internal static long GetCpuBusyTicks(uint cpuId)
@@ -1298,16 +1512,24 @@ def patch_scheduler(root: Path) -> None:
             }
         }
 
-        var idleThread = new SchedulerThread
+        if (state.IdleThread == null)
         {
-            Id = AllocateThreadId(),
-            CpuId = cpuId,
-            State = SchedulerThreadState.Running,
-            Flags = SchedulerThreadFlags.IdleThread | SchedulerThreadFlags.Pinned
-        };
-        RegisterThread(idleThread);
-        state.IdleThread = idleThread;
-        state.CurrentThread = idleThread;
+            var idleThread = new SchedulerThread
+            {
+                Id = AllocateThreadId(),
+                CpuId = cpuId,
+                State = SchedulerThreadState.Running,
+                Flags = SchedulerThreadFlags.IdleThread | SchedulerThreadFlags.Pinned
+            };
+            RegisterThread(idleThread);
+            state.IdleThread = idleThread;
+        }
+        else
+        {
+            state.IdleThread.CpuId = cpuId;
+            state.IdleThread.State = SchedulerThreadState.Running;
+        }
+        state.CurrentThread = state.IdleThread;
 
 #if ARCH_X64
         CpuLocal.InitializeApHalCallback?.Invoke();
@@ -1336,6 +1558,10 @@ def patch_scheduler(root: Path) -> None:
         """        if (ReferenceEquals(state.CurrentThread, state.IdleThread))
         {
             state.IdleTicks++;
+            if ((state.IdleTicks & 3) == 0 && Volatile.Read(ref s_managedApCount) > 0)
+            {
+                TryStealWork(cpuId);
+            }
         }
         else
         {
@@ -1350,9 +1576,18 @@ def patch_scheduler(root: Path) -> None:
 
         // Update timing and check if preemption needed
         bool needsReschedule;
-        using (state._lock.AcquireIrqSafe())
+        state._lock.Acquire();
+        try
         {
             needsReschedule = s_currentScheduler.OnTick(state, state.CurrentThread, elapsedNs);
+        }
+        finally
+        {
+            state._lock.Release();
+        }
+        if (state._needReschedule)
+        {
+            needsReschedule = true;
         }""",
         "OnTimerInterrupt per-cpu busy ticks",
     )

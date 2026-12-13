@@ -187,7 +187,7 @@ namespace ZonderqOS.GUI.Apps
             uint background = layout != null && layout.Styled ? layout.PageBackground : 0xFFFFFFFF;
             try
             {
-                var thread = new Thread(() =>
+                ZonderqOS.SystemCore.SmpWorkerPool.TryEnqueue(() =>
                 {
                     try
                     {
@@ -203,9 +203,6 @@ namespace ZonderqOS.GUI.Apps
                         imagesDirty = true;
                     }
                 });
-                thread.IsBackground = true;
-                thread.Name = "web-images";
-                thread.Start();
             }
             catch (Exception)
             {
