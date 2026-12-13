@@ -8,8 +8,8 @@ Remote branches today: `main`, `feat/storage-gen3`, `fix/alpha-integrity-account
 
 | Workflow | Trigger | Content |
 |---|---|---|
-| `verify.yml` (new) | push/PR to `main` | `./verify.sh`: host pytest + every `tests/*Smoke` and `tests/*.Tests` project |
-| `compile.yml` (to create) | PR to `main` | x64 + ARM64 `-t:Compile` (merges the 10 identical path-filtered compile gates) |
+| `verify.yml` | push to `main`; PR to `main` and `feat/**`; manual dispatch | `./verify.sh`: host pytest + every `tests/*Smoke` and `tests/*.Tests` project |
+| `compile.yml` | PR to `main` and `feat/**`; manual dispatch | x64 + ARM64 `-t:Compile` (merges the 10 identical path-filtered compile gates) |
 | `bootguard-efi.yml` | PR touching `tools/bootguard/**`, `source/Core/Updates/**` | BootGuard C policy tests + OVMF chainload |
 | `qemu.yml` (to create) | nightly + `workflow_dispatch` | x64 ISO build on the pinned Cosmos version + `./verify.sh --qemu` |
 | `release.yml` (later) | `workflow_dispatch` | `tools/release.sh --check` only; signing stays on the maintainer's machine |
@@ -61,8 +61,8 @@ They run on every push to `main` but only matter during branch clean-ups;
 switch them to `workflow_dispatch` only.
 
 ## Order of work
-1. Merge `verify.yml`; keep everything else running for one or two PRs.
-2. Add `compile.yml`; delete group B.
+1. [x] Add `verify.yml`; keep everything else running for one or two PRs.
+2. [x] Add `compile.yml`; delete group B in a separate issue after the new gate is green on a few PRs.
 3. Delete group A once `verify.yml` has covered the same projects on `main`.
 4. Port group C QMP scripts to the current Cosmos inside `qemu.yml`; then delete the 3.0.95/3.0.97 files.
 5. Group D: `workflow_dispatch` only.
