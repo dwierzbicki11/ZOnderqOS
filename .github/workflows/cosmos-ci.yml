@@ -1,0 +1,121 @@
+name: ZonderqOS Cosmos CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cosmos-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  host-tests:
+    name: Python and C# tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '10.0.x'
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install pytest pyfatfs pillow
+
+      - name: Run regression tests
+        run: bash verify.sh
+
+  compile:
+    name: Compile Cosmos ${{ matrix.arch }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x64, arm64]
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Restore dependencies
+        run: |
+          dotnet restore ZonderqOS.csproj \
+            -r linux-${{ matrix.arch }} \
+            -p:CosmosArch=${{ matrix.arch }}
+
+      - name: Compile kernel
+        run: |
+          dotnet msbuild ZonderqOS.csproj \
+            -t:Compile \
+            -p:Configuration=Release \
+            -p:RuntimeIdentifier=linux-${{ matrix.arch }} \
+            -p:CosmosArch=${{ matrix.arch }} \
+            -p:GeneratePackageOnBuild=false
+
+  qemu:
+    name: Kernel boot test
+    needs: compile
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '10.0.x'
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install build tools and QEMU
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            clang lld nasm xorriso binutils \
+            qemu-system-x86 fdisk dosfstools mtools
+
+          python -m pip install pytest pyfatfs pillow
+
+      - name: Build bootable ISO
+        run: bash tools/build-cosmos-x64.sh
+
+      - name: Test kernel boot
+        run: |
+          set -o pipefail
+          bash tools/test-qemu-boot.sh \
+            output-x64/ZonderqOS.iso 1 90 \
+            | tee qemu-boot.log
+
+      - name: Upload diagnostics
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: qemu-boot-logs
+          path: qemu-boot.log
+          retention-days: 7
+          if-no-files-found: ignore
