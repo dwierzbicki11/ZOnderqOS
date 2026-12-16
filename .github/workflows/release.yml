@@ -1,0 +1,132 @@
+name: ZonderqOS release verification and publishing
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/release.yml'
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish a signed release (requires existing matching version tag and secret)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  verify:
+    name: Verify release tooling and candidate (no publication)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '10.0.x'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install release tooling dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y openssl clang lld nasm xorriso binutils
+          python -m pip install pytest pyfatfs pillow
+      - name: Test release and signature contracts
+        run: |
+          mkdir -p release-verification
+          python -m pytest -v -p no:cacheprovider \
+            tests/test_release_pipeline.py tests/test_p0_release_signing.py \
+            tests/test_p0_update_trust_gate.py | tee release-verification/tests.log
+      - name: Build current ISO and ELF
+        run: bash tools/build-cosmos-x64.sh
+      - name: Sign and verify a disposable fixture with an ephemeral key
+        run: |
+          keydir="$(mktemp -d "$RUNNER_TEMP/fixture-key.XXXXXX")"
+          trap 'rm -rf "$keydir"' EXIT
+          openssl genpkey -algorithm ED25519 -out "$keydir/test.pem"
+          openssl pkey -in "$keydir/test.pem" -pubout -out "$keydir/test.pub"
+          python3 tools/build-ota-release.py \
+            --version 1.0.0 --build 1 --arch x86_64 \
+            --kernel output-x64/ZonderqOS.elf \
+            --private-key "$keydir/test.pem" \
+            --out-dir "$keydir/fixture" \
+            --title "CI TEST ONLY"
+          python3 tools/verify-release-bundle.py verify \
+            --bundle "$keydir/fixture" --public-key "$keydir/test.pub"
+          sha256sum output-x64/ZonderqOS.iso output-x64/ZonderqOS.elf > release-verification/SHA256SUMS
+          echo "Dry run: ephemeral key only; no signed OTA asset or GitHub Release published." >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload verification logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-verification-only
+          path: release-verification/
+          retention-days: 7
+          if-no-files-found: ignore
+
+  publish:
+    name: Publish explicitly requested signed release
+    if: github.event_name == 'workflow_dispatch' && inputs.publish
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '10.0.x'
+      - name: Require existing explicitly selected version tag
+        run: |
+          [[ "$GITHUB_REF" == refs/tags/v* ]] || { echo "Select an existing v* tag to publish."; exit 1; }
+          git rev-parse --verify "refs/tags/$GITHUB_REF_NAME^{commit}"
+          test "$(git rev-parse "refs/tags/$GITHUB_REF_NAME^{commit}")" = "$(git rev-parse HEAD)"
+      - name: Install release build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y openssl clang lld nasm xorriso binutils
+      - name: Build and verify signed production release
+        env:
+          RELEASE_PRIVATE_KEY: ${{ secrets.ZONDERQ_RELEASE_PRIVATE_KEY }}
+        run: |
+          [[ -n "$RELEASE_PRIVATE_KEY" ]] || { echo "Missing release signing secret."; exit 1; }
+          keyfile="$(mktemp "$RUNNER_TEMP/zonderq-release.XXXXXX")"
+          trap 'rm -f "$keyfile"' EXIT
+          chmod 600 "$keyfile"
+          printf '%s\n' "$RELEASE_PRIVATE_KEY" > "$keyfile"
+          unset RELEASE_PRIVATE_KEY
+          ZONDERQ_RELEASE_PRIVATE_KEY="$keyfile" bash tools/release.sh
+          outdir="output-release/$GITHUB_REF_NAME"
+          test -s "$outdir/RELEASE-INFO.txt"
+          grep -Fx "version=$GITHUB_REF_NAME" "$outdir/RELEASE-INFO.txt"
+          (cd "$outdir" && sha256sum -c SHA256SUMS)
+      - name: Publish existing version tag with verified artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          outdir="output-release/$GITHUB_REF_NAME"
+          flags=(--verify-tag --title "ZonderqOS $GITHUB_REF_NAME" --generate-notes)
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then flags+=(--prerelease); fi
+          gh release create "$GITHUB_REF_NAME" "${flags[@]}" \
+            "$outdir/ZonderqOS-x86_64.iso" \
+            "$outdir/ZonderqOS-x86_64.elf" \
+            "$outdir/ota/update.manifest" \
+            "$outdir/ota/update.manifest.sig" \
+            "$outdir/ota/ZonderqOS.elf" \
+            "$outdir/SHA256SUMS" "$outdir/RELEASE-INFO.txt"

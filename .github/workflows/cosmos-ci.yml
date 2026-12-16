@@ -40,7 +40,18 @@ jobs:
           python -m pip install pytest pyfatfs pillow
 
       - name: Run regression tests
-        run: bash verify.sh
+        run: |
+          mkdir -p ci-logs
+          TMPDIR="$PWD/ci-logs" bash verify.sh | tee ci-logs/verify-summary.txt
+
+      - name: Upload host test diagnostics
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: host-test-logs
+          path: ci-logs/
+          retention-days: 7
+          if-no-files-found: ignore
 
   compile:
     name: Compile Cosmos ${{ matrix.arch }}
@@ -63,7 +74,7 @@ jobs:
         run: |
           dotnet restore ZonderqOS.csproj \
             -r linux-${{ matrix.arch }} \
-            -p:CosmosArch=${{ matrix.arch }}
+            -p:CosmosArch=${{ matrix.arch }} --configfile NuGet.Config
 
       - name: Compile kernel
         run: |
@@ -74,48 +85,3 @@ jobs:
             -p:CosmosArch=${{ matrix.arch }} \
             -p:GeneratePackageOnBuild=false
 
-  qemu:
-    name: Kernel boot test
-    needs: compile
-    if: github.event_name != 'pull_request'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-
-    steps:
-      - uses: actions/checkout@v6
-
-      - uses: actions/setup-dotnet@v6
-        with:
-          dotnet-version: '10.0.x'
-
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-
-      - name: Install build tools and QEMU
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            clang lld nasm xorriso binutils \
-            qemu-system-x86 fdisk dosfstools mtools
-
-          python -m pip install pytest pyfatfs pillow
-
-      - name: Build bootable ISO
-        run: bash tools/build-cosmos-x64.sh
-
-      - name: Test kernel boot
-        run: |
-          set -o pipefail
-          bash tools/test-qemu-boot.sh \
-            output-x64/ZonderqOS.iso 1 90 \
-            | tee qemu-boot.log
-
-      - name: Upload diagnostics
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: qemu-boot-logs
-          path: qemu-boot.log
-          retention-days: 7
-          if-no-files-found: ignore

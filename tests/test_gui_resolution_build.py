@@ -9,6 +9,14 @@ BUILD = (ROOT / "tools/build-cosmos-3095-local.sh").read_text()
 PROJECT = (ROOT / "ZonderqOS.csproj").read_text()
 SELECTOR = (ROOT / "source/GUI/DisplayModeSelector.cs").read_text()
 LIMINE = (ROOT / "Bootloader/limine.conf").read_text()
+QEMU_WORKFLOW = (ROOT / ".github/workflows/qemu-integration.yml").read_text()
+
+
+def workflow_job(name):
+    match = re.search(rf"(?ms)^  {re.escape(name)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)", QEMU_WORKFLOW)
+    if not match:
+        raise AssertionError(f"Missing QEMU workflow job: {name}")
+    return match.group(1)
 
 
 class IsolatedFramebufferBuildTests(unittest.TestCase):
@@ -37,18 +45,16 @@ class IsolatedFramebufferBuildTests(unittest.TestCase):
                   "tools/smoke-services-qemu.sh", "tools/qmp-gui-*.py",
                   "tests/test_gui_resolution_build.py",
                   "tests/test_qmp_gui_taskmanager.py")
-        for name in ("gui-800-qemu.yml", "gui-hd-qemu.yml"):
-            workflow = (ROOT / ".github/workflows" / name).read_text()
-            for path in common:
-                self.assertIn("- '" + path + "'", workflow, name + ": " + path)
+        for path in common:
+            self.assertIn("- '" + path + "'", QEMU_WORKFLOW, path)
 
     def test_qemu_runners_have_ubuntu_apt_repositories_for_audio_video_tools(self):
         # A hosted ubuntu-latest runner was provisioned as Ubuntu 26.04
         # with only the Microsoft apt source enabled: clang, nasm, QEMU,
         # mtools and OVMF could not be installed (exit 100). Pin the two
         # real framebuffer workflows rather than masking missing QEMU.
-        for name in ("gui-800-qemu.yml", "gui-hd-qemu.yml"):
-            workflow = (ROOT / ".github/workflows" / name).read_text()
+        for name in ("framebuffer-compact", "framebuffer-hd"):
+            workflow = workflow_job(name)
             self.assertIn("runs-on: ubuntu-24.04", workflow, name)
             self.assertNotIn("runs-on: ubuntu-latest", workflow, name)
             self.assertIn("sudo apt-get update", workflow, name)
@@ -56,7 +62,7 @@ class IsolatedFramebufferBuildTests(unittest.TestCase):
             self.assertIn("mtools", workflow, name)
 
     def test_compact_qemu_matrix_uses_real_framebuffer_gates_for_both_modes(self):
-        compact = (ROOT / ".github/workflows/gui-800-qemu.yml").read_text()
+        compact = workflow_job("framebuffer-compact")
         self.assertIn("resolution: ['640x480', '800x600']", compact)
         self.assertIn("ZONDERQ_3095_GUI_TEST_MODE: ${{ matrix.resolution }}", compact)
         self.assertIn("SERVICE_QEMU_EXPECT_FRAMEBUFFER: ${{ matrix.resolution }}", compact)
@@ -67,8 +73,8 @@ class IsolatedFramebufferBuildTests(unittest.TestCase):
 
     def test_hd_qemu_uses_disposable_uefi_gop_and_keeps_bios_default(self):
         smoke = (ROOT / "tools/smoke-services-qemu.sh").read_text()
-        hd = (ROOT / ".github/workflows/gui-hd-qemu.yml").read_text()
-        regular = (ROOT / ".github/workflows/services-qemu.yml").read_text()
+        hd = workflow_job("framebuffer-hd")
+        regular = workflow_job("services")
         self.assertIn('FIRMWARE="${SERVICE_QEMU_FIRMWARE:-bios}"', smoke)
         self.assertIn('[[ "$FIRMWARE" == bios || "$FIRMWARE" == ovmf ]]', smoke)
         self.assertIn('cp "$OVMF_VARS" "$OUT/ovmf-vars.fd"', smoke)
@@ -113,9 +119,8 @@ class IsolatedFramebufferBuildTests(unittest.TestCase):
     def test_qemu_workflows_do_not_mask_failed_guest_probes_with_tee(self):
         # A previous HD probe emitted [SERVICES-QEMU][FAIL] but the workflow
         # appeared green because tee, not the failing guest probe, set status.
-        for filename in ("services-qemu.yml", "gui-800-qemu.yml",
-                         "gui-hd-qemu.yml"):
-            workflow = (ROOT / ".github/workflows" / filename).read_text()
+        for filename in ("services", "framebuffer-compact", "framebuffer-hd"):
+            workflow = workflow_job(filename)
             self.assertIn(
                 "run: |\n          set -euo pipefail\n          bash tools/smoke-services-qemu.sh",
                 workflow, filename)

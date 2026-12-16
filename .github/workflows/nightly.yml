@@ -1,0 +1,63 @@
+name: ZonderqOS nightly RAM soak
+
+on:
+  schedule:
+    - cron: '15 2 * * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/nightly.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly-ram-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  soak:
+    name: 60-minute real QEMU RAM soak
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '10.0.x'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install build and QEMU dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld nasm xorriso binutils qemu-system-x86 fdisk dosfstools mtools
+          python -m pip install pyfatfs pillow
+      - name: Build pinned Cosmos x64 kernel
+        run: bash tools/build-cosmos-x64.sh
+      - name: Measure real 60-minute guest memory trend
+        run: bash tools/qemu-ram-soak-60min.sh "$PWD/nightly-evidence"
+      - name: Enforce soak acceptance criteria
+        run: |
+          test -s nightly-evidence/report.md
+          cat nightly-evidence/report.md >> "$GITHUB_STEP_SUMMARY"
+          grep -F '**RESULT**: PASS' nightly-evidence/report.md
+      - name: Upload telemetry and soak report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: nightly-memory-telemetry
+          path: |
+            nightly-evidence/*.log
+            nightly-evidence/*.json
+            nightly-evidence/*.md
+            nightly-evidence/*.txt
+            nightly-evidence/*.ppm
+          retention-days: 14
+          if-no-files-found: ignore

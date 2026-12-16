@@ -26,7 +26,7 @@ TASKBAR = code("source/GUI/Taskbar.cs")
 NOTIFICATIONS = code("source/GUI/NotificationCenter.cs")
 PROJECT = code("ZonderqOS.csproj")
 QEMU_SMOKE = code("tools/smoke-services-qemu.sh")
-QEMU_WORKFLOW = code(".github/workflows/services-qemu.yml")
+QEMU_WORKFLOW = code(".github/workflows/qemu-integration.yml")
 QMP_LOGIN = code("tools/qmp-gui-login.py")
 COMMAND_PALETTE = code("source/GUI/CommandPalette.cs")
 START_MENU = code("source/GUI/StartMenu.cs")
@@ -3513,8 +3513,9 @@ class TinyStartMenu3095(unittest.TestCase):
             "private static bool UpdateButtonInteractions(", 1)[1])
         self.assertIn("return true;", START_MENU.split(
             "private static bool UpdatePowerInteraction(", 1)[1])
-        self.assertIn("GuiStartMenuSmoke", code(
-            ".github/workflows/gui-responsive-3095.yml"))
+        self.assertIn("bash verify.sh", code(".github/workflows/cosmos-ci.yml"))
+        self.assertIn("tests/*Smoke", code("verify.sh"))
+        self.assertTrue((ROOT / "tests/GuiStartMenuSmoke/GuiStartMenuSmoke.csproj").is_file())
 
 
 
@@ -3680,7 +3681,7 @@ class ImageHeaderPreflight3095(unittest.TestCase):
 
     def test_header_guard_is_bounded_and_in_host_csharp_ci(self):
         guard = code("source/GUI/ImageHeaderGuard.cs")
-        workflow = code(".github/workflows/gui-responsive-3095.yml")
+        workflow = code(".github/workflows/cosmos-ci.yml")
         self.assertIn("public const int MaxDimension = 16384;", guard)
         self.assertIn("public const long MaxPixels = 16L * 1024 * 1024;", guard)
         self.assertIn("width * height <= MaxPixels", guard)
@@ -3688,8 +3689,9 @@ class ImageHeaderPreflight3095(unittest.TestCase):
         self.assertIn("catch (Exception)", guard)
         self.assertIn("ReadBigEndian32(header, 16)", guard)
         self.assertIn("ReadLittleEndian32(header, 18)", guard)
-        self.assertIn("tests/GuiImageHeaderSmoke/GuiImageHeaderSmoke.csproj", workflow)
-        self.assertIn("tests/GuiImageHeaderSmoke/**", workflow)
+        self.assertIn("bash verify.sh", workflow)
+        self.assertIn("tests/*Smoke", code("verify.sh"))
+        self.assertTrue((ROOT / "tests/GuiImageHeaderSmoke/GuiImageHeaderSmoke.csproj").is_file())
 
 
     def test_file_manager_sort_skips_allocation_for_ordered_listing(self):

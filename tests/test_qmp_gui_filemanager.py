@@ -15,7 +15,7 @@ SPEC.loader.exec_module(PROBE)
 class FramebufferProbeTests(unittest.TestCase):
     def test_real_start_taskbar_click_uses_ps2_and_pixel_restoration(self):
         script = (ROOT / "tools/qmp-gui-filemanager.py").read_text()
-        workflow = (ROOT / ".github/workflows/gui-800-qemu.yml").read_text()
+        workflow = (ROOT / ".github/workflows/qemu-integration.yml").read_text()
         self.assertIn('os.environ.get("SERVICE_QEMU_PROBE_START_TASKBAR") == "1"', script)
         self.assertIn("SERVICE_QEMU_PROBE_START_TASKBAR: ${{ matrix.resolution == '800x600' && '1' || '0' }}", workflow)
         self.assertIn('".start-taskbar-before.ppm"', script)
@@ -113,11 +113,11 @@ class FramebufferProbeTests(unittest.TestCase):
         self.assertLess(source.index("if probe_max_drag:"),
                         source.rindex('send_keys(channel, "alt", "f4")'))
         self.assertIn("SERVICE_QEMU_PROBE_MAX_DRAG: ${{ matrix.resolution != '1366x768' && '1' || '0' }}",
-                      (ROOT / ".github/workflows/gui-hd-qemu.yml").read_text())
+                      (ROOT / ".github/workflows/qemu-integration.yml").read_text())
 
     def test_opt_in_modal_alt_f4_uses_real_right_click_and_pixel_restore(self):
         script = (ROOT / "tools/qmp-gui-filemanager.py").read_text()
-        workflow = (ROOT / ".github/workflows/gui-800-qemu.yml").read_text()
+        workflow = (ROOT / ".github/workflows/qemu-integration.yml").read_text()
         self.assertIn('os.environ.get("SERVICE_QEMU_PROBE_MODAL_ALT_F4") == "1"', script)
         self.assertIn('click_mouse(channel, "right")', script)
         self.assertIn('".filemanager-modal-before.ppm"', script)
