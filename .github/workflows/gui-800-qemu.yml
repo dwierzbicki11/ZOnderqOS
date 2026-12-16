@@ -1,4 +1,4 @@
-name: Experimental 640x480/800x600 disk-backed GUI QEMU (stock Cosmos 3.0.95)
+name: Experimental 640x480/800x600 disk-backed GUI QEMU (project-pinned Cosmos SDK)
 
 on:
   pull_request:
@@ -45,12 +45,17 @@ jobs:
       - name: Validate pinned stock runtime and test-only mode contract
         run: |
           set -euo pipefail
-          bash run.sh --check
           bash -n tools/build-cosmos-3095-local.sh
           bash -n tools/smoke-services-qemu.sh
           python3 -m py_compile tools/qmp-gui-login.py tools/qmp-gui-filemanager.py tools/qmp-gui-taskmanager.py
           python3 tests/test_qmp_gui_taskmanager.py
           python3 tests/test_gui_resolution_build.py
+      - name: Resolve the project-pinned Cosmos SDK version
+        run: |
+          set -euo pipefail
+          version="$(sed -n 's/.*Sdk="Cosmos\.Sdk\/\([0-9.]*\)".*/\1/p' ZonderqOS.csproj | head -1)"
+          test -n "$version"
+          echo "ZONDERQ_COSMOS_VERSION=$version" >> "$GITHUB_ENV"
       - name: Build isolated ${{ matrix.resolution }} disk GUI ISO (no production mode change)
         env:
           ZONDERQ_3095_WORK_DIR: ${{ runner.temp }}/zonderqos-cosmos-3095

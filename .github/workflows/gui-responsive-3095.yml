@@ -1,4 +1,4 @@
-name: ZonderqOS Gen3 responsive GUI contract (Cosmos 3.0.95)
+name: ZonderqOS Gen3 responsive GUI contract
 
 on:
   pull_request:
@@ -49,7 +49,7 @@ jobs:
         run: |
           python3 -m py_compile tools/qmp-gui-login.py tools/qmp-gui-filemanager.py tools/qmp-gui-taskmanager.py
           bash -n tools/smoke-services-qemu.sh
-      - name: Validate 3.0.95 GUI layout and desktop bounds (source/math only)
+      - name: Validate GUI layout and desktop bounds (source/math only)
         run: |
           python3 tests/test_3094_responsive_gui.py
           python3 tests/test_gui_compact_apps.py

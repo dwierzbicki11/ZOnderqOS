@@ -29,7 +29,7 @@ jobs:
         with:
           dotnet-version: '10.0.x'
 
-      - name: Install pinned Cosmos and QEMU prerequisites
+      - name: Install Cosmos and QEMU prerequisites
         run: |
           sudo apt-get update
           sudo apt-get install -y git python3 tar clang lld nasm xorriso binutils \
@@ -40,7 +40,7 @@ jobs:
           set -euo pipefail
           git rev-parse HEAD | tee alpha-usb-source-sha.txt
           git status --porcelain
-          bash run.sh --check
+          git diff --exit-code
 
       - name: Validate GUI memory cleanup and input regressions
         run: |
@@ -58,10 +58,10 @@ jobs:
           python3 -m unittest discover -s tests -p 'test_p0_release_signing.py' -v
           dotnet run --project tests/UpdateEngineSmoke/UpdateEngineSmoke.csproj -c Release
 
-      - name: Build full x64 ISO with Cosmos 3.0.97
+      - name: Build full x64 ISO using the project-pinned Cosmos SDK
         run: |
           set -euo pipefail
-          cosmos build -a x64
+          bash tools/build-cosmos-x64.sh
           test -s output-x64/ZonderqOS.iso
 
       - name: Check hybrid ISO and protected ZONDERQDATA partition boundary
@@ -108,7 +108,7 @@ jobs:
       - name: Upload flashable ISO only after every gate succeeded
         uses: actions/upload-artifact@v4
         with:
-          name: ZonderqOS-3097-Alpha-USB-${{ github.sha }}
+          name: ZonderqOS-Alpha-USB-${{ github.sha }}
           retention-days: 7
           if-no-files-found: error
           compression-level: 0

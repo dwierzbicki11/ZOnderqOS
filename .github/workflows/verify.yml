@@ -1,4 +1,4 @@
-name: Verify (pytest + C# Smoke)
+name: Verify (host tests + x64/ARM64 compile)
 
 # Runs the same entry point developers run locally: ./verify.sh
 # Build and QEMU stages stay in their dedicated workflows.
@@ -9,6 +9,10 @@ on:
   pull_request:
     branches:
       - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 concurrency:
   group: verify-${{ github.event.pull_request.number || github.ref }}
@@ -16,7 +20,7 @@ concurrency:
 
 jobs:
   verify:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
@@ -30,5 +34,38 @@ jobs:
         run: python3 -m pip install pytest pyfatfs pillow
       - name: Install OpenSSL / git (release tooling tests)
         run: sudo apt-get update && sudo apt-get install -y openssl
+      - name: Validate consistent Cosmos SDK and package pins
+        run: |
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+          root = ET.parse("ZonderqOS.csproj").getroot()
+          sdk = root.attrib["Sdk"]
+          assert sdk.startswith("Cosmos.Sdk/"), sdk
+          version = sdk.split("/", 1)[1]
+          packages = {p.attrib.get("Include"): p.attrib.get("Version") for p in root.iter("PackageReference")}
+          for name in ("Cosmos.Kernel", "Cosmos.Kernel.System"):
+              assert packages.get(name) == version, f"{name}: expected {version}, got {packages.get(name)}"
+          PY
       - name: ./verify.sh
         run: ./verify.sh
+      - name: Audit runtime English
+        if: always()
+        run: python3 tools/audit-runtime-english.py --ci
+
+  kernel-compile:
+    name: Compile ${{ matrix.arch }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x64, arm64]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Restore architecture-specific dependencies
+        run: dotnet restore ZonderqOS.csproj -r linux-${{ matrix.arch }} -p:CosmosArch=${{ matrix.arch }} --configfile NuGet.Config
+      - name: Compile kernel
+        run: dotnet msbuild ZonderqOS.csproj -t:Compile -p:Configuration=Release -p:RuntimeIdentifier=linux-${{ matrix.arch }} -p:CosmosArch=${{ matrix.arch }} -p:GeneratePackageOnBuild=false

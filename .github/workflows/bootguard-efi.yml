@@ -9,7 +9,7 @@ on:
       - '.github/workflows/bootguard-efi.yml'
   push:
     branches:
-      - fix/p0-update-trust-gate
+      - main
     paths:
       - 'tools/bootguard/**'
       - 'tests/test_bootguard_policy.c'

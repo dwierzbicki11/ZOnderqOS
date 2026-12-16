@@ -1,4 +1,4 @@
-name: Configured services persistent QEMU boot (stock Cosmos 3.0.95)
+name: Configured services persistent QEMU boot
 
 on:
   pull_request:
@@ -8,7 +8,7 @@ on:
       - 'source/Storage/Disk.cs'
       - 'Kernel.cs'
       - 'ZonderqOS.csproj'
-      - 'tools/build-cosmos-3095-local.sh'
+      - 'tools/build-cosmos-x64.sh'
       - 'tools/smoke-services-qemu.sh'
       - 'tools/qmp-gui-login.py'
       - 'tools/qmp-gui-filemanager.py'
@@ -27,30 +27,27 @@ permissions:
 
 jobs:
   persistent-fat-boot:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 110
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '10.0.x'
-      - name: Install exact-tag Cosmos, QEMU and FAT build prerequisites
+      - name: Install Cosmos, QEMU and FAT build prerequisites
         run: |
           sudo apt-get update
           sudo apt-get install -y git python3 tar clang lld nasm xorriso binutils \
             qemu-system-x86 fdisk dosfstools mtools
-      - name: Validate unpatched upstream runtime
+      - name: Validate QEMU probe syntax
         run: |
           set -euo pipefail
-          bash run.sh --check
           bash -n tools/smoke-services-qemu.sh
           python3 -m py_compile tools/qmp-gui-login.py tools/qmp-gui-filemanager.py tools/qmp-gui-taskmanager.py
-      - name: Build stock v3.0.95 disk-backed ISO (no Stage23 patches)
-        env:
-          ZONDERQ_3095_WORK_DIR: ${{ runner.temp }}/zonderqos-cosmos-3095
+      - name: Build disk-backed ISO using the project-pinned Cosmos SDK
         run: |
-          bash tools/build-cosmos-3095-local.sh disk
-          test -s output-3095/ZonderqOS-3095-disk.iso
+          bash tools/build-cosmos-x64.sh
+          test -s output-x64/ZonderqOS.iso
       - name: Boot twice with one dedicated ZONDERQDATA FAT32 image (1 vCPU)
         env:
           SERVICE_QEMU_BOOT_SECONDS: '100'
@@ -61,7 +58,7 @@ jobs:
         run: |
           set -euo pipefail
           bash tools/smoke-services-qemu.sh \
-            output-3095/ZonderqOS-3095-disk.iso services-qemu-output \
+            output-x64/ZonderqOS.iso services-qemu-output \
             2>&1 | tee services-qemu-smoke.log
       - name: Diagnostics
         if: always()
@@ -72,7 +69,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: services-3095-stock-persistent-qemu-diagnostics
+          name: services-stock-persistent-qemu-diagnostics
           if-no-files-found: ignore
           path: |
             services-qemu-smoke.log
