@@ -27,6 +27,7 @@ namespace ZonderqOS.SystemCore
                 {
                     string previous = EnvironmentManager.Get("HOSTNAME");
                     File.WriteAllText(HostnamePath, IsValidHostname(previous) ? previous + "\n" : "ZonderqOS\n");
+                    ZonderqOS.Security.IntegrityGuard.RecordManagedWrite(HostnamePath, string.Empty, 644);
                 }
                 if (!File.Exists(IssuePath))
                     File.WriteAllText(IssuePath, "ZOnderqOS 1.0 Alpha (Cosmos 3.0.95 x64 Native Core)\n");
@@ -92,6 +93,7 @@ namespace ZonderqOS.SystemCore
 
             try
             {
+                string hostnameBefore = ZonderqOS.Security.IntegrityGuard.CaptureBeforeManagedWrite(HostnamePath);
                 File.WriteAllText(HostnameTempPath, value + "\n");
                 if (File.Exists(HostnameBackupPath))
                     File.Delete(HostnameBackupPath);
@@ -109,6 +111,7 @@ namespace ZonderqOS.SystemCore
                 }
 
                 PermissionManager.SetPermission(HostnamePath, "root", 644);
+                ZonderqOS.Security.IntegrityGuard.RecordManagedWrite(HostnamePath, hostnameBefore, 644);
                 EnvironmentManager.Set("HOSTNAME", value);
                 return true;
             }

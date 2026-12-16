@@ -49,10 +49,18 @@ namespace ZonderqOS
                     // Never overwrite an existing account database just because its companion
                     // file is missing. Each database is initialized independently.
                     if (!File.Exists(PasswdPath))
+                    {
                         File.WriteAllText(PasswdPath, "root:x:0:/root\n");
+                        // Pre-write content was "absent": the baseline only adopts
+                        // this if it also recorded the file as absent.
+                        ZonderqOS.Security.IntegrityGuard.RecordManagedWrite(PasswdPath, string.Empty, 644);
+                    }
 
                     if (!File.Exists(ShadowPath))
+                    {
                         File.WriteAllText(ShadowPath, "root:" + BuildCredential("root") + "\n");
+                        ZonderqOS.Security.IntegrityGuard.RecordManagedWrite(ShadowPath, string.Empty, 600);
+                    }
 
                     InvalidateCredentialCache();
                 }
@@ -510,6 +518,8 @@ namespace ZonderqOS
 
                     string passwdEntry = username + ":x:" + uid + ":" + homeDir;
                     string shadowEntry = username + ":" + credential;
+                    string passwdBefore = ZonderqOS.Security.IntegrityGuard.CaptureBeforeManagedWrite(PasswdPath);
+                    string shadowBefore = ZonderqOS.Security.IntegrityGuard.CaptureBeforeManagedWrite(ShadowPath);
 
                     // Neither committed database is overwritten in place. Shadow
                     // is published before passwd, so a power cut between the two
@@ -529,6 +539,10 @@ namespace ZonderqOS
                         InvalidateCredentialCache();
                         RemoveStagingPermissions(PasswdPath);
                         RemoveStagingPermissions(ShadowPath);
+                        // Runs on rollback too: the baseline follows whatever this
+                        // transaction left on disk.
+                        ZonderqOS.Security.IntegrityGuard.RecordManagedWrite(ShadowPath, shadowBefore, 600);
+                        ZonderqOS.Security.IntegrityGuard.RecordManagedWrite(PasswdPath, passwdBefore, 644);
                     }
                 }
 
@@ -707,6 +721,7 @@ namespace ZonderqOS
                     return false;
 
                 lines[entryIndex] = username + ":" + credential;
+                string shadowBefore = ZonderqOS.Security.IntegrityGuard.CaptureBeforeManagedWrite(ShadowPath);
                 try
                 {
                     // Stage, back up and commit: the old hashes stay readable
@@ -720,6 +735,7 @@ namespace ZonderqOS
                 {
                     InvalidateCredentialCache();
                     RemoveStagingPermissions(ShadowPath);
+                    ZonderqOS.Security.IntegrityGuard.RecordManagedWrite(ShadowPath, shadowBefore, 600);
                 }
             }
         }

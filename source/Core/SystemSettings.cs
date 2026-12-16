@@ -283,6 +283,7 @@ namespace ZonderqOS
                 if (File.Exists(SettingsTempPath))
                     File.Delete(SettingsTempPath);
 
+                string settingsBefore = ZonderqOS.Security.IntegrityGuard.CaptureBeforeManagedWrite(SettingsPath);
                 File.WriteAllText(SettingsTempPath, content);
 
                 if (File.Exists(SettingsBackupPath))
@@ -307,6 +308,8 @@ namespace ZonderqOS
 
                 if (File.Exists(SettingsBackupPath))
                     File.Delete(SettingsBackupPath);
+
+                ZonderqOS.Security.IntegrityGuard.RecordManagedWrite(SettingsPath, settingsBefore, 600);
 
                 SecurityLogger.LogEvent("INFO", "System settings updated atomically.");
                 return true;

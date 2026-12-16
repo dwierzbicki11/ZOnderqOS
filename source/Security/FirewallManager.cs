@@ -309,6 +309,7 @@ namespace ZonderqOS.Security
         {
             try
             {
+                string configBefore = ZonderqOS.Security.IntegrityGuard.CaptureBeforeManagedWrite(ConfigPath);
                 using (var sw = new StreamWriter(ConfigPath, false))
                 {
                     sw.WriteLine("# ZOnderqOS Firewall Configuration");
@@ -321,6 +322,7 @@ namespace ZonderqOS.Security
                     }
                 }
                 PermissionManager.SetPermission(ConfigPath, "root", 600);
+                ZonderqOS.Security.IntegrityGuard.RecordManagedWrite(ConfigPath, configBefore, 600);
             }
             catch (Exception ex)
             {
